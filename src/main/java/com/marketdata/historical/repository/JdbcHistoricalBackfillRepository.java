@@ -1,0 +1,324 @@
+package com.marketdata.historical.repository;
+
+import com.marketdata.historical.model.BackfillJobProgress;
+import com.marketdata.historical.model.BackfillChunkFailure;
+import com.marketdata.historical.model.BackfillJobState;
+import com.marketdata.historical.model.HistoricalCandleRecord;
+import com.marketdata.historical.model.HistoricalChunkWindow;
+import com.marketdata.historical.model.HistoricalCoverage;
+import com.marketdata.candle.model.TimeFrame;
+import com.marketdata.historical.model.HistoricalInterval;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.*;
+
+@Repository
+public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepository {
+
+    private final NamedParameterJdbcTemplate jdbcTemplate;
+
+    public JdbcHistoricalBackfillRepository(NamedParameterJdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    private static final RowMapper<BackfillJobProgress> JOB_ROW_MAPPER = new RowMapper<>() {
+        @Override
+        public BackfillJobProgress mapRow(ResultSet rs, int rowNum) throws SQLException {
+            return new BackfillJobProgress(
+                    rs.getObject("job_id", UUID.class),
+                    rs.getLong("instrument_token"),
+                    rs.getString("trading_symbol"),
+                    rs.getBoolean("is_derivative"),
+                    HistoricalInterval.valueOf(rs.getString("timeframe")),
+                    rs.getTimestamp("start_time").toInstant(),
+                    rs.getTimestamp("end_time").toInstant(),
+                    rs.getInt("total_chunks"),
+                    rs.getInt("completed_chunks"),
+                    rs.getLong("total_candles_persisted"),
+                    BackfillJobState.valueOf(rs.getString("state")),
+                    rs.getString("error_message"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getTimestamp("updated_at").toInstant()
+            );
+        }
+    };
+
+    @Override
+    @Transactional
+    public void createJob(BackfillJobProgress job) {
+        String sql = """
+            INSERT INTO historical_backfill_jobs (
+                job_id, instrument_token, trading_symbol, is_derivative, timeframe,
+                start_time, end_time, total_chunks, completed_chunks,
+                total_candles_persisted, state, error_message, created_at, updated_at
+            ) VALUES (
+                :jobId, :token, :symbol, :derivative, :tf,
+                :startTime, :endTime, :totalChunks, :completedChunks,
+                :candlesPersisted, :state, :errorMessage, :createdAt, :updatedAt
+            )
+        """;
+
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("jobId", job.jobId())
+                .addValue("token", job.instrumentToken())
+                .addValue("symbol", job.tradingSymbol())
+                .addValue("derivative", job.derivative())
+                .addValue("tf", job.interval().name())
+                .addValue("startTime", Timestamp.from(job.startTime()))
+                .addValue("endTime", Timestamp.from(job.endTime()))
+                .addValue("totalChunks", job.totalChunks())
+                .addValue("completedChunks", job.completedChunks())
+                .addValue("candlesPersisted", job.totalCandlesPersisted())
+                .addValue("state", job.state().name())
+                .addValue("errorMessage", job.errorMessage())
+                .addValue("createdAt", Timestamp.from(job.createdAt()))
+                .addValue("updatedAt", Timestamp.from(job.updatedAt()));
+
+        jdbcTemplate.update(sql, params);
+    }
+
+    @Override
+    @Transactional
+    public void updateJobProgress(
+            UUID jobId,
+            int completedChunksIncrement,
+            long candlesPersistedIncrement,
+            BackfillJobState state,
+            String errorMessage
+    ) {
+        String sql = """
+            UPDATE historical_backfill_jobs
+            SET completed_chunks = completed_chunks + :chunkInc,
+                total_candles_persisted = total_candles_persisted + :candleInc,
+                state = :state,
+                error_message = :err,
+                updated_at = :now
+            WHERE job_id = :jobId
+        """;
+
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("chunkInc", completedChunksIncrement)
+                .addValue("candleInc", candlesPersistedIncrement)
+                .addValue("state", state.name())
+                .addValue("err", errorMessage)
+                .addValue("now", Timestamp.from(Instant.now()))
+                .addValue("jobId", jobId);
+
+        jdbcTemplate.update(sql, params);
+    }
+
+    @Override
+    @Transactional
+    public void reconcileJobProgress(UUID jobId, BackfillJobState state, String errorMessage) {
+        String sql = """
+            UPDATE historical_backfill_jobs j
+            SET completed_chunks = (
+                    SELECT COUNT(*) FROM historical_chunk_executions c
+                    WHERE c.job_id = j.job_id AND c.status = 'SUCCESS'
+                ),
+                total_candles_persisted = COALESCE((
+                    SELECT SUM(candles_received) FROM historical_chunk_executions c
+                    WHERE c.job_id = j.job_id AND c.status = 'SUCCESS'
+                ), 0),
+                state = :state,
+                error_message = :error,
+                updated_at = :now
+            WHERE j.job_id = :jobId
+            """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("jobId", jobId)
+                .addValue("state", state.name())
+                .addValue("error", errorMessage)
+                .addValue("now", Timestamp.from(Instant.now()));
+        jdbcTemplate.update(sql, params);
+    }
+
+    @Override
+    public Optional<BackfillJobProgress> findJobById(UUID jobId) {
+        String sql = "SELECT * FROM historical_backfill_jobs WHERE job_id = :jobId";
+        List<BackfillJobProgress> list = jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource("jobId", jobId),
+                JOB_ROW_MAPPER
+        );
+        return list.isEmpty() ? Optional.empty() : Optional.of(list.getFirst());
+    }
+
+    @Override
+    public List<BackfillJobProgress> findResumableJobs() {
+        String sql = """
+            SELECT * FROM historical_backfill_jobs
+            WHERE state IN ('SUBMITTED', 'IN_PROGRESS', 'PARTIALLY_FAILED')
+            ORDER BY created_at
+        """;
+        return jdbcTemplate.query(sql, JOB_ROW_MAPPER);
+    }
+
+    @Override
+    public List<HistoricalChunkWindow> findSuccessfulChunks(UUID jobId) {
+        String sql = """
+            SELECT chunk_id, chunk_start_time, chunk_end_time
+            FROM historical_chunk_executions
+            WHERE job_id = :jobId AND status = 'SUCCESS'
+        """;
+        return jdbcTemplate.query(sql, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) ->
+                new HistoricalChunkWindow(
+                        rs.getObject("chunk_id", UUID.class),
+                        rowNum,
+                        rs.getTimestamp("chunk_start_time").toInstant(),
+                        rs.getTimestamp("chunk_end_time").toInstant()
+                ));
+    }
+
+    @Override
+    public HistoricalCoverage findCoverage(long instrumentToken, Instant from, Instant to, TimeFrame timeFrame) {
+        String sql = """
+            SELECT COUNT(*) AS candle_count,
+                   COUNT(*) FILTER (WHERE data_source = 'HISTORICAL') AS historical_count,
+                   COUNT(*) FILTER (WHERE data_source = 'LIVE') AS live_count,
+                   MIN(bucket) AS first_candle,
+                   MAX(bucket) AS last_candle
+            FROM market_candles_1m
+            WHERE instrument_token = :token
+              AND timeframe = :timeframe
+              AND bucket >= :from
+              AND bucket <= :to
+            """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("token", instrumentToken)
+                .addValue("timeframe", timeFrame.getCode())
+                .addValue("from", Timestamp.from(from))
+                .addValue("to", Timestamp.from(to));
+        return jdbcTemplate.queryForObject(sql, params, (rs, rowNum) -> new HistoricalCoverage(
+                instrumentToken,
+                rs.getLong("candle_count"),
+                rs.getLong("historical_count"),
+                rs.getLong("live_count"),
+                rs.getTimestamp("first_candle") == null ? null : rs.getTimestamp("first_candle").toInstant(),
+                rs.getTimestamp("last_candle") == null ? null : rs.getTimestamp("last_candle").toInstant()
+        ));
+    }
+
+    @Override
+    public List<BackfillChunkFailure> findFailedChunks(UUID jobId) {
+        String sql = """
+            SELECT job_id, instrument_token, chunk_start_time, chunk_end_time, failure_reason, executed_at
+            FROM historical_chunk_executions
+            WHERE job_id = :jobId AND status = 'FAILED'
+            ORDER BY chunk_start_time
+            """;
+        return jdbcTemplate.query(sql, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) ->
+                new BackfillChunkFailure(
+                        rs.getObject("job_id", UUID.class),
+                        rs.getLong("instrument_token"),
+                        rs.getTimestamp("chunk_start_time").toInstant(),
+                        rs.getTimestamp("chunk_end_time").toInstant(),
+                        rs.getString("failure_reason"),
+                        rs.getTimestamp("executed_at").toInstant()
+                ));
+    }
+
+    @Override
+    @Transactional
+    public void recordChunkAudit(
+            UUID chunkId,
+            UUID jobId,
+            long token,
+            Instant from,
+            Instant to,
+            int count,
+            long durationMs,
+            String status,
+            String failureReason
+    ) {
+        String sql = """
+            INSERT INTO historical_chunk_executions (
+                chunk_id, job_id, instrument_token, chunk_start_time, chunk_end_time,
+                candles_received, execution_duration_ms, status, failure_reason, executed_at
+            ) VALUES (
+                :chunkId, :jobId, :token, :start, :end,
+                :count, :duration, :status, :reason, :now
+            )
+            ON CONFLICT (job_id, chunk_start_time, chunk_end_time) DO UPDATE SET
+                chunk_id = EXCLUDED.chunk_id,
+                candles_received = EXCLUDED.candles_received,
+                execution_duration_ms = EXCLUDED.execution_duration_ms,
+                status = EXCLUDED.status,
+                failure_reason = EXCLUDED.failure_reason,
+                executed_at = EXCLUDED.executed_at
+        """;
+
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("chunkId", chunkId)
+                .addValue("jobId", jobId)
+                .addValue("token", token)
+                .addValue("start", Timestamp.from(from))
+                .addValue("end", Timestamp.from(to))
+                .addValue("count", count)
+                .addValue("duration", durationMs)
+                .addValue("status", status)
+                .addValue("reason", failureReason)
+                .addValue("now", Timestamp.from(Instant.now()));
+
+        jdbcTemplate.update(sql, params);
+    }
+
+    @Override
+    @Transactional
+    public void batchUpsertHistoricalCandles(Collection<HistoricalCandleRecord> candles) {
+        if (candles == null || candles.isEmpty()) return;
+
+        // Upsert into TimescaleDB Hypertable
+        String sql = """
+            INSERT INTO market_candles_1m (
+                bucket, instrument_token, timeframe, open_price, high_price, low_price,
+                close_price, volume, open_interest, tick_count, is_closed, is_synthetic,
+                data_source, source_provider, source_updated_at
+            ) VALUES (
+                :bucket, :token, :tf, :open, :high, :low,
+                :close, :volume, :oi, 1, TRUE, FALSE, 'HISTORICAL', :provider, NOW()
+            )
+            ON CONFLICT (bucket, instrument_token, timeframe) DO UPDATE SET
+                open_price = EXCLUDED.open_price,
+                high_price = EXCLUDED.high_price,
+                low_price = EXCLUDED.low_price,
+                close_price = EXCLUDED.close_price,
+                volume = EXCLUDED.volume,
+                open_interest = EXCLUDED.open_interest,
+                is_closed = TRUE,
+                is_synthetic = FALSE,
+                data_source = 'HISTORICAL',
+                source_provider = EXCLUDED.source_provider,
+                source_updated_at = NOW()
+            WHERE market_candles_1m.data_source <> 'LIVE'
+               OR market_candles_1m.is_synthetic = TRUE
+        """;
+
+        List<MapSqlParameterSource> batch = new ArrayList<>(candles.size());
+        for (HistoricalCandleRecord c : candles) {
+            MapSqlParameterSource params = new MapSqlParameterSource()
+                    .addValue("bucket", Timestamp.from(c.bucketStartTime()))
+                    .addValue("token", c.instrumentToken())
+                    .addValue("tf", c.interval().getTimeFrameCode())
+                    .addValue("open", c.open())
+                    .addValue("high", c.high())
+                    .addValue("low", c.low())
+                    .addValue("close", c.close())
+                    .addValue("volume", c.volume())
+                    .addValue("oi", c.openInterest(), Types.BIGINT)
+                    .addValue("provider", c.sourceProvider());
+            batch.add(params);
+        }
+
+        jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
+    }
+}

@@ -1,0 +1,31 @@
+<configuration>
+    <property name="LOG_DIR" value="${LOG_FILE_DIRECTORY:-/var/log/market-data}"/>
+    <property name="SERVICE" value="${LOG_SERVICE:-S1}"/>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <target>System.out</target>
+        <encoder class="com.marketdata.observability.logging.JsonLinesEncoder"/>
+    </appender>
+    <appender name="ROLLING_FILE" class="com.marketdata.observability.logging.RetainingRollingFileAppender">
+        <archiveDirectory>${LOG_DIR}</archiveDirectory>
+        <serviceName>${SERVICE}</serviceName>
+        <maxArchiveFiles>10</maxArchiveFiles>
+        <encoder class="com.marketdata.observability.logging.JsonLinesEncoder"/>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_DIR}/${SERVICE}-%d{yyyy-MM-dd}.%i.jsonl</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>10</maxHistory>
+            <totalSizeCap>1GB</totalSizeCap>
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+    </appender>
+    <appender name="ASYNC_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>8192</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>true</neverBlock>
+        <appender-ref ref="ROLLING_FILE"/>
+    </appender>
+    <root level="${LOG_LEVEL:-INFO}">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="ASYNC_FILE"/>
+    </root>
+</configuration>

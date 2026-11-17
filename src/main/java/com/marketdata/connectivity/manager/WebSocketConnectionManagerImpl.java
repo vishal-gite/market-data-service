@@ -1,0 +1,251 @@
+package com.marketdata.connectivity.manager;
+
+import com.marketdata.auth.event.KiteSessionAuthenticatedEvent;
+import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.connection.ConnectionRegistry;
+import com.marketdata.connectivity.connection.ConnectionStateManager;
+import com.marketdata.connectivity.connection.WebSocketConnection;
+import com.marketdata.connectivity.health.ConnectionHealthMonitor;
+import com.marketdata.connectivity.model.ConnectionIdentifier;
+import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.reconnect.ReconnectManager;
+import com.marketdata.connectivity.websocket.KiteWebSocketClient;
+import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
+import com.marketdata.subscription.model.SubscriptionMode;
+import com.marketdata.subscription.model.SubscriptionRecord;
+import com.marketdata.subscription.model.SubscriptionStatus;
+import com.marketdata.subscription.repository.SubscriptionRepository;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
+
+@Service
+public class WebSocketConnectionManagerImpl implements WebSocketConnectionManager {
+
+    private static final Logger log = LoggerFactory.getLogger(WebSocketConnectionManagerImpl.class);
+
+    private final KiteWebSocketClient webSocketClient;
+    private final ConnectionRegistry registry;
+    private final ConnectionStateManager stateManager;
+    private final ReconnectManager reconnectManager;
+    private final ConnectionHealthMonitor healthMonitor;
+    private final KiteAuthService authService;
+    private final SubscriptionRepository subscriptionRepository;
+    private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
+
+    public WebSocketConnectionManagerImpl(
+            KiteWebSocketClient webSocketClient,
+            ConnectionRegistry registry,
+            ConnectionStateManager stateManager,
+            ReconnectManager reconnectManager,
+            ConnectionHealthMonitor healthMonitor,
+            KiteAuthService authService,
+            SubscriptionRepository subscriptionRepository,
+            WebSocketLivenessHealthIndicator livenessHealthIndicator
+    ) {
+        this.webSocketClient = webSocketClient;
+        this.registry = registry;
+        this.stateManager = stateManager;
+        this.reconnectManager = reconnectManager;
+        this.healthMonitor = healthMonitor;
+        this.authService = authService;
+        this.subscriptionRepository = subscriptionRepository;
+        this.livenessHealthIndicator = livenessHealthIndicator;
+    }
+
+    @PostConstruct
+    public void init() {
+        log.info("Bootstrapping WebSocket Connection Manager...");
+        startPrimaryConnection().whenComplete((res, ex) -> {
+            if (ex != null) {
+                log.warn("Initial connection attempt failed. Scheduled reconnect loop will handle recovery.");
+            }
+        });
+    }
+
+    @Override
+    public CompletableFuture<Void> startPrimaryConnection() {
+        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
+
+        if (tokenOpt.isEmpty()) {
+            log.error("CANNOT START WEBSOCKET CONNECTIONS: No valid Kite access token found. Awaiting user login callback.");
+            registry.getAll().forEach(conn ->
+                    stateManager.transitionState(conn, ConnectionState.SUSPENDED, "No active access token"));
+            return CompletableFuture.completedFuture(null);
+        }
+
+        List<CompletableFuture<Void>> connections = registry.getAll().stream()
+                .map(connection -> connectConnection(connection, tokenOpt.get()))
+                .toList();
+        return CompletableFuture.allOf(connections.toArray(new CompletableFuture[0]));
+    }
+
+    @Override
+    public Optional<WebSocketConnection> getConnection(ConnectionIdentifier id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return registry.get(id);
+    }
+
+    @Override
+    public Optional<WebSocketConnection> getPrimaryConnection() {
+        try {
+            return Optional.ofNullable(registry.getPrimary());
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    @EventListener
+    public void onConnectionStateChanged(ConnectionStateManager.ConnectionStateChangedEvent event) {
+        refreshWebSocketLiveness();
+        if (event.newState() == ConnectionState.DISCONNECTED || event.newState() == ConnectionState.FAILED) {
+            WebSocketConnection conn = registry.get(event.connectionId()).orElse(null);
+            if (conn != null) {
+                reconnectManager.scheduleReconnect(conn, this::executeReconnect);
+            }
+        }
+    }
+
+    @EventListener
+    public void onKiteSessionAuthenticated(KiteSessionAuthenticatedEvent event) {
+        log.info("Kite session persisted; starting primary WebSocket connection.");
+        startPrimaryConnection();
+    }
+
+    private void executeReconnect(WebSocketConnection connection) {
+        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
+        if (tokenOpt.isEmpty()) {
+            log.error("Reconnect aborted on [{}]: Access token expired or invalid", connection.getConnectionId());
+            stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Access token expired");
+            return;
+        }
+
+        connectConnection(connection, tokenOpt.get());
+    }
+
+    private CompletableFuture<Void> connectConnection(WebSocketConnection connection, String accessToken) {
+        return webSocketClient.connect(connection, accessToken)
+                .thenRun(() -> {
+                    refreshWebSocketLiveness();
+                    log.info("RECONNECT SUCCESSFUL for [{}]. Restoring subscriptions...", connection.getConnectionId());
+                    replayActiveSubscriptions(connection.getConnectionId());
+                })
+                .exceptionally(ex -> {
+                    log.warn("Connection attempt failed for [{}]: {}", connection.getConnectionId(), ex.getMessage());
+                    reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+                    return null;
+                });
+    }
+
+    private void refreshWebSocketLiveness() {
+        livenessHealthIndicator.updateConnectionState(registry.getAll().stream()
+                .anyMatch(connection -> connection.getState() == ConnectionState.CONNECTED));
+    }
+
+    @Override
+    public void replayActiveSubscriptions(ConnectionIdentifier id) {
+        List<SubscriptionRecord> recordsToReplay = new ArrayList<>();
+        recordsToReplay.addAll(subscriptionRepository.findAllActive());
+        recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.PENDING_ADD));
+        recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.DISPATCHED));
+        recordsToReplay = recordsToReplay.stream()
+                .filter(record -> id.value().equals(record.allocatedConnectionId()))
+                .collect(Collectors.collectingAndThen(
+                        Collectors.toMap(SubscriptionRecord::instrumentToken, record -> record, (left, right) -> left),
+                        map -> new ArrayList<>(map.values())));
+        if (recordsToReplay.isEmpty()) {
+            log.info("No subscriptions registered in database to replay.");
+            return;
+        }
+
+        WebSocketConnection connection = getConnection(id).orElseThrow();
+        if (connection.getSocket() == null || connection.getState() != ConnectionState.CONNECTED) {
+            log.warn("Cannot replay subscriptions on [{}]: socket is not CONNECTED", id);
+            return;
+        }
+
+        Map<SubscriptionMode, List<Long>> modeMap = recordsToReplay.stream()
+                .filter(record -> record.currentMode() != null || record.desiredMode() != null)
+                .collect(Collectors.groupingBy(
+                        record -> record.currentMode() == null ? record.desiredMode() : record.currentMode(),
+                        Collectors.mapping(SubscriptionRecord::instrumentToken, Collectors.toList())
+                ));
+
+        log.info("REPLAYING {} SUBSCRIPTIONS on socket [{}]...", recordsToReplay.size(), id);
+
+        List<Long> allTokens = recordsToReplay.stream().map(SubscriptionRecord::instrumentToken).toList();
+        for (List<Long> batch : chunkList(allTokens, 100)) {
+            webSocketClient.sendSubscribe(connection, batch);
+            subscriptionRepository.updateStatusBatch(
+                    new HashSet<>(batch),
+                    SubscriptionStatus.DISPATCHED,
+                    "Re-dispatched on reconnect to " + id.value()
+            );
+        }
+
+        modeMap.forEach((mode, tokens) ->
+                chunkList(tokens, 100).forEach(batch ->
+                        webSocketClient.sendSetMode(connection, mode.name(), batch)
+                )
+        );
+
+        log.info("Subscription restoration dispatch completed for [{}]", id);
+    }
+
+    @Override
+    public CompletableFuture<Void> forceReconnect(ConnectionIdentifier id) {
+        WebSocketConnection conn = getConnection(id).orElseThrow();
+        log.warn("OPERATOR TRIGGER: Force reconnect requested for [{}]", id);
+
+        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
+        if (tokenOpt.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("No valid Kite access token for reconnect"));
+        }
+        return webSocketClient.disconnect(conn, 1000, "Operator forced reconnect")
+                .thenCompose(v -> connectConnection(conn, tokenOpt.get()));
+    }
+
+    @PreDestroy
+    public void stopAllConnections() {
+        String reason = "Application shutdown";
+        log.info("Stopping all active WebSocket links (Reason: {})", reason);
+        List<CompletableFuture<Void>> futures = new ArrayList<>();
+        for (WebSocketConnection conn : registry.getAll()) {
+            futures.add(webSocketClient.disconnect(conn, 1000, reason));
+        }
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    }
+
+    @Override
+    public CompletableFuture<Void> stopAllConnections(String reason) {
+        log.info("Stopping all active WebSocket links (Reason: {})", reason);
+        List<CompletableFuture<Void>> futures = new ArrayList<>();
+        for (WebSocketConnection conn : registry.getAll()) {
+            futures.add(webSocketClient.disconnect(conn, 1000, reason));
+        }
+        return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+    }
+
+    @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")
+    public void runWatchdogAudit() {
+        healthMonitor.auditLiveness();
+    }
+
+    private <T> List<List<T>> chunkList(List<T> list, int chunkSize) {
+        List<List<T>> chunks = new ArrayList<>();
+        for (int i = 0; i < list.size(); i += chunkSize) {
+            chunks.add(list.subList(i, Math.min(list.size(), i + chunkSize)));
+        }
+        return chunks;
+    }
+}

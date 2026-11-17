@@ -1,0 +1,90 @@
+package com.marketdata.publishing.kafka;
+
+import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.normalization.model.TimestampSource;
+import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
+import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
+import com.marketdata.publishing.model.EventMetadata;
+import com.marketdata.publishing.model.EventType;
+import com.marketdata.publishing.model.MarketEventEnvelope;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.Test;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
+
+class KafkaTickEventPublisherTest {
+
+    @Test
+    void publishesNormalizedEnvelopeToConfiguredTopicPartitionedByInstrumentToken() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        PublishingMetricsRecorder metrics = mock(PublishingMetricsRecorder.class);
+        KafkaTopicProperties topics = new KafkaTopicProperties("marketdata.ticks.normalized", "1m", "dlq", "events");
+        PublisherCircuitBreaker circuitBreaker =
+                new PublisherCircuitBreaker(3, 1000, Clock.systemUTC());
+        RecordMetadata recordMetadata = mock(RecordMetadata.class);
+        when(recordMetadata.topic()).thenReturn("marketdata.ticks.normalized");
+        when(recordMetadata.partition()).thenReturn(2);
+        when(recordMetadata.offset()).thenReturn(17L);
+        @SuppressWarnings("unchecked")
+        SendResult<String, Object> sendResult = mock(SendResult.class);
+        when(sendResult.getRecordMetadata()).thenReturn(recordMetadata);
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(sendResult));
+
+        KafkaTickEventPublisher publisher =
+                new KafkaTickEventPublisher(kafkaTemplate, topics, circuitBreaker, metrics);
+        NormalizedTick tick = NormalizedTick.withoutDepth(
+                12345L,
+                Instant.parse("2026-11-08T10:00:00Z"),
+                new BigDecimal("123.45"),
+                1,
+                10L,
+                new BigDecimal("123.45"),
+                null,
+                null,
+                null,
+                null,
+                TimestampSource.MISSING
+        );
+        MarketEventEnvelope<NormalizedTick> envelope = new MarketEventEnvelope<>(
+                EventMetadata.create(EventType.TICK_NORMALIZED, 12345L, "1234567890", "test-instance"),
+                tick
+        );
+
+        var receipt = publisher.publish(envelope).join();
+
+        ArgumentCaptor<ProducerRecord<String, Object>> recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaTemplate).send(recordCaptor.capture());
+        ProducerRecord<String, Object> sentRecord = recordCaptor.getValue();
+        assertEquals("marketdata.ticks.normalized", sentRecord.topic());
+        assertEquals("12345", sentRecord.key());
+        assertEquals("1234567890", new String(
+                sentRecord.headers().lastHeader("trace-id").value(),
+                java.nio.charset.StandardCharsets.US_ASCII));
+        assertTrue(new String(
+                sentRecord.headers().lastHeader("traceparent").value(),
+                java.nio.charset.StandardCharsets.US_ASCII).matches(
+                "00-000000000000000000000000499602d2-[0-9a-f]{16}-01"));
+        assertSame(envelope, sentRecord.value());
+        assertEquals(17L, receipt.offset());
+        verify(metrics).recordPublishSuccess();
+    }
+}

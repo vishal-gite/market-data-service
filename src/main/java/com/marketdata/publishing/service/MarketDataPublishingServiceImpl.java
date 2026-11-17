@@ -1,0 +1,141 @@
+package com.marketdata.publishing.service;
+
+import com.marketdata.candle.model.CandleBar;
+import com.marketdata.candle.model.TimeFrame;
+import com.marketdata.candle.repository.CandleRepository;
+import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
+import com.marketdata.publishing.kafka.KafkaTickEventPublisher;
+import com.marketdata.publishing.model.EventMetadata;
+import com.marketdata.publishing.model.EventType;
+import com.marketdata.publishing.model.MarketEventEnvelope;
+import com.marketdata.publishing.model.PublishReceipt;
+import com.marketdata.publishing.schema.MarketEventSchemaRegistry;
+import com.marketdata.observability.logging.MdcLoggingContext;
+import com.marketdata.observability.tracing.NumericTraceIdAllocator;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+
+import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
+
+@Service
+public class MarketDataPublishingServiceImpl implements MarketDataPublishingService {
+
+    private static final Logger log = LoggerFactory.getLogger(MarketDataPublishingServiceImpl.class);
+
+    private final KafkaTickEventPublisher tickPublisher;
+    private final KafkaDurableEventPublisher durablePublisher;
+    private final MarketEventSchemaRegistry schemaRegistry;
+    private final CandleRepository candleRepository;
+    private final String instanceId;
+    private final NumericTraceIdAllocator traceIdAllocator;
+
+    public MarketDataPublishingServiceImpl(
+            KafkaTickEventPublisher tickPublisher,
+            KafkaDurableEventPublisher durablePublisher,
+            MarketEventSchemaRegistry schemaRegistry,
+            CandleRepository candleRepository,
+            @Value("${spring.application.name:market-data-service}") String appName,
+            NumericTraceIdAllocator traceIdAllocator
+    ) {
+        this.tickPublisher = tickPublisher;
+        this.durablePublisher = durablePublisher;
+        this.schemaRegistry = schemaRegistry;
+        this.candleRepository = candleRepository;
+        this.instanceId = appName + "-" + System.getenv().getOrDefault("HOSTNAME", "node-1");
+        this.traceIdAllocator = traceIdAllocator;
+    }
+
+    @Override
+    public CompletableFuture<PublishReceipt> publishNormalizedTick(NormalizedTick tick, String traceId) {
+        String resolvedTraceId = resolveTraceId(traceId);
+        EventMetadata metadata = EventMetadata.create(
+                EventType.TICK_NORMALIZED,
+                tick.instrumentToken(),
+                resolvedTraceId,
+                instanceId
+        );
+
+        MarketEventEnvelope<NormalizedTick> envelope = new MarketEventEnvelope<>(metadata, tick);
+        schemaRegistry.validateOrThrow(envelope);
+
+        return tickPublisher.publish(envelope);
+    }
+
+    @Override
+    public CompletableFuture<PublishReceipt> publishFinalizedCandle(CandleBar candle, String traceId) {
+        if (candle.isSynthetic()) {
+            throw new IllegalArgumentException("Synthetic candles cannot be published as finalized market data");
+        }
+
+        EventType eventType = resolveCandleEventType(candle.timeFrame());
+        String resolvedTraceId = resolveTraceId(traceId);
+
+        EventMetadata metadata = EventMetadata.create(
+                eventType,
+                candle.instrumentToken(),
+                resolvedTraceId,
+                instanceId
+        );
+
+        MarketEventEnvelope<CandleBar> envelope = new MarketEventEnvelope<>(metadata, candle);
+        schemaRegistry.validateOrThrow(envelope);
+
+        return durablePublisher.publish(envelope);
+    }
+
+    @EventListener
+    public void onCandleClosedEvent(CandleBar closedCandle) {
+        if (closedCandle == null) {
+            return;
+        }
+
+        // 1. Persistence-Before-Publication: Persist every candle (1m, 5m, 15m) with its timeframe first
+        try {
+            candleRepository.upsertBatch(Collections.singletonList(closedCandle));
+        } catch (Exception e) {
+            log.error("CRITICAL: Failed to persist {} candle for token {} at {}. Aborting Kafka publication to prevent DB/Kafka divergence.",
+                    closedCandle.timeFrame().getCode(), closedCandle.instrumentToken(), closedCandle.bucketStartTime(), e);
+            return;
+        }
+
+        // Keep marked synthetic bars available for local display, but never publish them as live market data.
+        if (closedCandle.isSynthetic()) {
+            log.warn("Persisted synthetic {} candle for local use; suppressing finalized Kafka publication (token={}, bucket={})",
+                    closedCandle.timeFrame().getCode(), closedCandle.instrumentToken(), closedCandle.bucketStartTime());
+            return;
+        }
+
+        publishFinalizedCandle(closedCandle, null);
+    }
+
+    @Override
+    public void publishSystemEvent(String eventName, Object payload) {
+        log.info("Emitting system market event: {}", eventName);
+    }
+
+    private EventType resolveCandleEventType(TimeFrame timeFrame) {
+        if (timeFrame == null) {
+            return EventType.CANDLE_ONE_MINUTE;
+        }
+        return switch (timeFrame) {
+            case ONE_MINUTE -> EventType.CANDLE_ONE_MINUTE;
+            case FIVE_MINUTE -> EventType.CANDLE_FIVE_MINUTE;
+            case FIFTEEN_MINUTE -> EventType.CANDLE_FIFTEEN_MINUTE;
+            default -> EventType.CANDLE_HIGHER_TIMEFRAME;
+        };
+    }
+
+    private String resolveTraceId(String traceId) {
+        if (NumericTraceIdAllocator.isValid(traceId)) {
+            return traceId;
+        }
+        String activeTraceId = MDC.get(MdcLoggingContext.KEY_TRACE_ID);
+        return NumericTraceIdAllocator.isValid(activeTraceId) ? activeTraceId : traceIdAllocator.nextId();
+    }
+}

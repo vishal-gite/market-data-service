@@ -1,0 +1,90 @@
+package com.marketdata.persistence.mapper;
+
+import com.marketdata.candle.model.CandleBar;
+import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.common.models.QuoteSnapshot;
+import com.marketdata.normalization.model.EnrichedNormalizedEvent;
+import com.marketdata.persistence.entity.CandleEntity;
+import com.marketdata.persistence.entity.TickEntity;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+
+@Component
+public class DefaultPersistenceEntityMapper implements PersistenceEntityMapper {
+
+    private static final BigDecimal HUNDRED = new BigDecimal("100");
+
+    @Override
+    public TickEntity toTickEntity(NormalizedTick tick) {
+        Instant effectiveEventTime = tick.exchangeTimestamp() != null
+                ? tick.exchangeTimestamp()
+                : tick.systemIngressTimestamp();
+
+        // Preserve exact nullable semantics: never coerce unavailable fields (null) into 0 or BigDecimal.ZERO
+        return new TickEntity(
+                null,
+                effectiveEventTime,
+                tick.systemIngressTimestamp(),
+                tick.instrumentToken(),
+                tick.lastPrice(),
+                tick.lastTradedQuantity(),
+                tick.totalVolume(),
+                tick.averagePrice(),
+                tick.openInterest(),
+                tick.oiDayHigh(),
+                tick.oiDayLow(),
+                tick.totalBuyQuantity(),
+                tick.totalSellQuantity(),
+                tick.exchangeTimestamp(),
+                tick.marketDepth()
+        );
+    }
+
+    @Override
+    public CandleEntity toCandleEntity(CandleBar bar) {
+        return new CandleEntity(
+                bar.bucketStartTime(),
+                bar.instrumentToken(),
+                bar.open(),
+                bar.high(),
+                bar.low(),
+                bar.close(),
+                bar.volume(),
+                bar.openInterest(),
+                bar.tickCount(),
+                bar.isClosed()
+        );
+    }
+
+    @Override
+    public QuoteSnapshot toQuoteSnapshot(EnrichedNormalizedEvent event) {
+        NormalizedTick tick = event.tick();
+        BigDecimal prevClose = event.previousClose();
+        BigDecimal changePercent = BigDecimal.ZERO;
+
+        if (prevClose != null && prevClose.compareTo(BigDecimal.ZERO) > 0) {
+            changePercent = tick.lastPrice()
+                    .subtract(prevClose)
+                    .divide(prevClose, 4, RoundingMode.HALF_UP)
+                    .multiply(HUNDRED)
+                    .setScale(2, RoundingMode.HALF_UP);
+        }
+
+        // Preserve null for volume and openInterest when unavailable (e.g., spot indices or LTP packets)
+        return new QuoteSnapshot(
+                tick.instrumentToken(),
+                tick.lastPrice(),
+                changePercent,
+                tick.totalVolume(),
+                tick.openInterest(),
+                event.dayHigh(),
+                event.dayLow(),
+                event.dayOpen(),
+                prevClose,
+                tick.systemIngressTimestamp()
+        );
+    }
+}

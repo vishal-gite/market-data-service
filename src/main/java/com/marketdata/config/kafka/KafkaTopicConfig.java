@@ -1,0 +1,92 @@
+package com.marketdata.config.kafka;
+
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.config.TopicConfig;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.kafka.config.TopicBuilder;
+
+@Configuration
+public class KafkaTopicConfig {
+
+    private final KafkaTopicProperties properties;
+
+    public KafkaTopicConfig(KafkaTopicProperties properties) {
+        this.properties = properties;
+    }
+
+    @Bean
+    public NewTopic normalizedTicksTopic() {
+        // 16 Partitions allows linear parallel consumers mapped by instrument_token
+        return TopicBuilder.name(properties.normalizedTicks())
+                .partitions(16)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(172800000L)) // 48 Hours
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic candles1mTopic() {
+        return TopicBuilder.name(properties.candles1m())
+                .partitions(8)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic candles5mTopic() {
+        // S1 is the producer of record for 5m candles (MultiTimeFrameAggregator); this
+        // topic previously had no explicit @Bean here and relied on broker
+        // auto-creation or another service creating it first (G19).
+        return TopicBuilder.name(properties.candles5m())
+                .partitions(8)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic candles15mTopic() {
+        return TopicBuilder.name(properties.candles15m())
+                .partitions(8)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic candlesCorrectedTopic() {
+        // Lower expected volume than raw candle closes (only published on late-tick
+        // correction), but same retention/compression profile since corrections carry
+        // the same financial-data importance as the candles they amend.
+        return TopicBuilder.name(properties.candlesCorrected())
+                .partitions(4)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic qualityDlqTopic() {
+        return TopicBuilder.name(properties.qualityDlq())
+                .partitions(3)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(1209600000L)) // 14 Days
+                .build();
+    }
+
+    @Bean
+    public NewTopic systemEventsTopic() {
+        return TopicBuilder.name(properties.systemEvents())
+                .partitions(3)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(604800000L)) // 7 Days
+                .build();
+    }
+}

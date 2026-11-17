@@ -1,0 +1,139 @@
+package com.marketdata.ingestion.parser;
+
+import com.marketdata.ingestion.model.RawPacketEnvelope;
+import com.marketdata.ingestion.model.RawQuotePacket;
+import com.marketdata.ingestion.model.RawTickType;
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+class KiteBinaryPacketDecoderTest {
+
+    private final KiteBinaryPacketDecoder decoder = new KiteBinaryPacketDecoder();
+
+    @Test
+    void decodesLtpPacket() {
+        RawQuotePacket packet = decode(singlePacket(ltpPacket(12345, 98765))).getFirst();
+
+        assertEquals(98765L, packet.instrumentToken());
+        assertEquals(RawTickType.LTP, packet.tickType());
+        assertEquals(12345L, packet.lastPricePaise());
+        assertNull(packet.exchangeTimestamp());
+    }
+
+    @Test
+    void decodesQuotePacket() {
+        ByteBuffer packet = ByteBuffer.allocate(44).order(ByteOrder.BIG_ENDIAN);
+        packet.putInt(123).putInt(45678).putInt(10).putInt(45000).putInt(800)
+                .putInt(300).putInt(250).putInt(40000).putInt(50000)
+                .putInt(39000).putInt(41000);
+
+        RawQuotePacket decoded = decode(singlePacket(packet.array())).getFirst();
+
+        assertEquals(RawTickType.QUOTE, decoded.tickType());
+        assertEquals(45678L, decoded.lastPricePaise());
+        assertEquals(10, decoded.lastTradedQuantity());
+        assertEquals(800L, decoded.volumeTraded());
+        assertEquals(50000L, decoded.highPricePaise());
+    }
+
+    @Test
+    void decodesFullPacketAndDepth() {
+        long exchangeSeconds = 1_767_000_000L;
+        RawQuotePacket decoded = decode(singlePacket(fullPacket(exchangeSeconds))).getFirst();
+
+        assertEquals(RawTickType.FULL_OI, decoded.tickType());
+        assertEquals(12345L, decoded.lastPricePaise());
+        assertEquals(750L, decoded.volumeTraded());
+        assertEquals(900L, decoded.openInterest());
+        assertEquals(Instant.ofEpochSecond(exchangeSeconds), decoded.exchangeTimestamp());
+        assertEquals(5, decoded.depth().buyLevels().length);
+        assertEquals(12, decoded.depth().buyLevels()[0].quantity());
+        assertEquals(12300L, decoded.depth().buyLevels()[0].priceInPaise());
+        assertEquals(2, decoded.depth().buyLevels()[0].orders());
+    }
+
+    @Test
+    void decodesIndexQuoteWithExchangeTimestamp() {
+        long exchangeSeconds = 1_767_000_100L;
+        ByteBuffer packet = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN);
+        packet.putInt(456).putInt(10000).putInt(11000).putInt(9000)
+                .putInt(9500).putInt(9700).putInt(200).putInt((int) exchangeSeconds);
+
+        RawQuotePacket decoded = decode(singlePacket(packet.array())).getFirst();
+
+        assertEquals(RawTickType.INDEX_QUOTE, decoded.tickType());
+        assertEquals(11000L, decoded.highPricePaise());
+        assertEquals(Instant.ofEpochSecond(exchangeSeconds), decoded.exchangeTimestamp());
+    }
+
+    @Test
+    void decodesMultiplePacketsFromOneFrame() {
+        List<RawQuotePacket> decoded = decode(frame(ltpPacket(100, 1), ltpPacket(200, 2)));
+
+        assertEquals(2, decoded.size());
+        assertEquals(1L, decoded.get(0).instrumentToken());
+        assertEquals(2L, decoded.get(1).instrumentToken());
+    }
+
+    @Test
+    void ignoresOneByteHeartbeatPayload() {
+        assertEquals(List.of(), decode(new byte[]{0}));
+    }
+
+    @Test
+    void ignoresMalformedTruncatedPacket() {
+        byte[] truncated = new byte[]{0, 1, 0, 8, 0, 0};
+
+        assertEquals(List.of(), decode(truncated));
+    }
+
+    private List<RawQuotePacket> decode(byte[] payload) {
+        return decoder.decode(RawPacketEnvelope.wrap(payload, "test-connection"));
+    }
+
+    private static byte[] ltpPacket(int pricePaise, int token) {
+        return ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+                .putInt(token).putInt(pricePaise).array();
+    }
+
+    private static byte[] fullPacket(long exchangeSeconds) {
+        ByteBuffer packet = ByteBuffer.allocate(184).order(ByteOrder.BIG_ENDIAN);
+        packet.putInt(789);
+        packet.putInt(12345).putInt(12).putInt(12000).putInt(750)
+                .putInt(400).putInt(350).putInt(11000).putInt(13000)
+                .putInt(10000).putInt(10500);
+        packet.putInt(1_766_999_900).putInt(900).putInt(1000).putInt(800)
+                .putInt((int) exchangeSeconds);
+        for (int i = 0; i < 10; i++) {
+            packet.putInt(i < 5 ? 12 + i : 20 + i);
+            packet.putInt(12300 + i);
+            packet.putShort((short) (2 + i));
+            packet.putShort((short) 0);
+        }
+        return packet.array();
+    }
+
+    private static byte[] singlePacket(byte[] packet) {
+        return frame(packet);
+    }
+
+    private static byte[] frame(byte[]... packets) {
+        int frameLength = 2;
+        for (byte[] packet : packets) {
+            frameLength += 2 + packet.length;
+        }
+        ByteBuffer frame = ByteBuffer.allocate(frameLength).order(ByteOrder.BIG_ENDIAN);
+        frame.putShort((short) packets.length);
+        for (byte[] packet : packets) {
+            frame.putShort((short) packet.length).put(packet);
+        }
+        return frame.array();
+    }
+}

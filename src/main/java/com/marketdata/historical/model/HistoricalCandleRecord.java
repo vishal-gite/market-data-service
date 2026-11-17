@@ -1,0 +1,63 @@
+package com.marketdata.historical.model;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Objects;
+
+public record HistoricalCandleRecord(
+        long instrumentToken,
+        Instant bucketStartTime,
+        Instant bucketEndTime,
+        HistoricalInterval interval,
+        BigDecimal open,
+        BigDecimal high,
+        BigDecimal low,
+        BigDecimal close,
+        long volume,
+        Long openInterest,
+        String sourceProvider
+) {
+    public HistoricalCandleRecord(
+            long instrumentToken,
+            Instant bucketStartTime,
+            Instant bucketEndTime,
+            HistoricalInterval interval,
+            BigDecimal open,
+            BigDecimal high,
+            BigDecimal low,
+            BigDecimal close,
+            long volume,
+            Long openInterest
+    ) {
+        this(instrumentToken, bucketStartTime, bucketEndTime, interval, open, high, low, close,
+                volume, openInterest, "KITE");
+    }
+
+    public HistoricalCandleRecord {
+        Objects.requireNonNull(bucketStartTime, "bucketStartTime cannot be null");
+        Objects.requireNonNull(bucketEndTime, "bucketEndTime cannot be null");
+        Objects.requireNonNull(interval, "interval cannot be null");
+        Objects.requireNonNull(open, "open price cannot be null");
+        Objects.requireNonNull(high, "high price cannot be null");
+        Objects.requireNonNull(low, "low price cannot be null");
+        Objects.requireNonNull(close, "close price cannot be null");
+        Objects.requireNonNull(sourceProvider, "sourceProvider cannot be null");
+        if (sourceProvider.isBlank() || sourceProvider.length() > 32) {
+            throw new IllegalArgumentException("sourceProvider must be nonblank and at most 32 characters");
+        }
+        if (instrumentToken <= 0) {
+            throw new IllegalArgumentException("instrumentToken must be positive");
+        }
+        if (!bucketEndTime.isAfter(bucketStartTime)) {
+            throw new IllegalArgumentException("bucketEndTime must be after bucketStartTime");
+        }
+        if (volume < 0 || (openInterest != null && openInterest < 0)) {
+            throw new IllegalArgumentException("volume and open interest cannot be negative");
+        }
+        if (open.signum() < 0 || high.signum() < 0 || low.signum() < 0 || close.signum() < 0
+                || high.compareTo(open) < 0 || high.compareTo(close) < 0 || high.compareTo(low) < 0
+                || low.compareTo(open) > 0 || low.compareTo(close) > 0) {
+            throw new IllegalArgumentException("Invalid historical OHLC values");
+        }
+    }
+}
