@@ -22,6 +22,7 @@ use crate::canonical::CanonicalEvent;
 use crate::spool::DiskSpool;
 use kafka::client::{Compression, RequiredAcks};
 use kafka::producer::{Producer, Record};
+use std::io;
 use std::thread;
 use std::time::Duration;
 
@@ -115,5 +116,36 @@ impl KafkaEventPublisher {
             Ok(()) => Err(PublishError::SpooledAfterRetriesExhausted(kafka_err)),
             Err(io_err) => Err(PublishError::SpoolWriteFailed { kafka: kafka_err, spool: io_err }),
         }
+    }
+
+    /// D2: republishes every record left on disk by a previous `publish()` failure.
+    /// Each record is sent to its originally-recorded topic/key (not necessarily
+    /// `self.topic`, though in current usage they are always the same) with the same
+    /// bounded retry used by the live path. A record is reported to `DiskSpool::replay`
+    /// as acknowledged only once the broker send genuinely succeeds -- see
+    /// `spool::DiskSpool::replay` for the exact no-premature-delete guarantee this
+    /// relies on. Stops at the first record that still cannot be published (Kafka
+    /// presumed still unreachable), leaving it and everything after it on disk for the
+    /// next call. Intended to be invoked periodically (e.g. on a timer) or once at
+    /// startup/reconnect, never concurrently with another `replay_spool()` call on the
+    /// same spool directory.
+    pub fn replay_spool(&mut self) -> io::Result<crate::spool::ReplayStats> {
+        let producer = &mut self.producer;
+        self.spool.replay(|record| {
+            for attempt in 1..=MAX_SEND_ATTEMPTS {
+                let send_record = Record::from_key_value(
+                    record.topic.as_str(),
+                    record.key.as_bytes(),
+                    record.payload.as_slice(),
+                );
+                if producer.send(&send_record).is_ok() {
+                    return true;
+                }
+                if attempt < MAX_SEND_ATTEMPTS {
+                    thread::sleep(RETRY_BACKOFF * attempt);
+                }
+            }
+            false
+        })
     }
 }
