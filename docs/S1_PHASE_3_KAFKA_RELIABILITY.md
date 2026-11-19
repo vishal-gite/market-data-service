@@ -391,10 +391,10 @@ silently left half-working without a note.
 | Producer timeout | `PARTIALLY IMPLEMENTED` — `delivery.timeout.ms`/`request.timeout.ms` are now configured (§2.1) so a timeout will occur and surface as a failure, but no test asserts the configured timeout values actually trigger under a simulated slow/wedged broker. |
 | Network interruption | `NOT IMPLEMENTED` — not tested. |
 | Disk full | `NOT IMPLEMENTED` — not tested; `FallbackDiskSpooler`/`DiskSpool` (Rust) have no disk-full handling beyond whatever `IOException`/`io::Error` the OS surfaces (Java: logged and swallowed — see §3.2 gap; Rust: now returns `PublishError::SpoolWriteFailed`, which the caller can at least distinguish from an ordinary spooled-success case — see §2.2). |
-| Spool corruption | `NOT IMPLEMENTED` — no corruption-quarantine mechanism exists (§3.2), so there is nothing to test yet. |
-| Process restart | `IMPLEMENTED BUT NOT VERIFIED` — `SpoolReplayEngine`'s existing design (atomic rewrite of unreplayed lines, replay-on-next-invocation) is restart-safe by construction, and this was reviewed, but no actual process-kill-and-restart test was executed this phase. |
+| Spool corruption | `IMPLEMENTED AND VERIFIED` for `RawFrameDiskSpooler` (5 existing tests, incl. corrupt-record quarantine without blocking other records) and, as of D5, for `SpoolReplayEngine`'s Kafka-directory replay too: `SpoolReplayEngineTest.retainsACorruptKafkaSpoolLineInsteadOfSilentlyDiscardingIt` asserts a malformed JSON line is retained on disk (not silently dropped) while a well-formed line in the same file still replays. Still `NOT IMPLEMENTED`/tested against a *real* on-disk corruption source (e.g. a truncated write from an actual crash) — the injected corruption is a deliberately-malformed string, not a genuine partial-write artifact. |
+| Process restart | `IMPLEMENTED AND VERIFIED (unit-level)` — `SpoolReplayEngine`'s no-premature-delete guarantee is now directly asserted by unit test, not just reviewed: `replaysKafkaSpoolLineAndDeletesFileOnlyAfterSuccessfulAck` (file deleted only after a real ack), `retainsOnlyTheFailedLineAfterAPartiallyFailedKafkaReplayAndNeverDuplicatesTheAckedOne` (a send failure leaves only the un-acked line on disk; the already-acked line is never replayed/duplicated on a subsequent run), and `retainsDbSpoolLinesAfterABatchInsertFailurePartwayThroughAFile` (a TimescaleDB batch-insert failure retains the affected tick rather than losing it). These are pure-mock unit tests (no live broker/DB required) exercising the actual atomic-rewrite-on-partial-failure code path; still `NOT VERIFIED` against an actual OS-level process kill-and-restart. |
 | Consumer restart | Out of S1 scope — see §5. |
-| Duplicate replay | `PARTIALLY IMPLEMENTED` — documented as an accepted risk in §2.4/§5; no new test asserts duplicate counts after a simulated replay-of-an-already-delivered record. |
+| Duplicate replay | `PARTIALLY IMPLEMENTED` — documented as an accepted risk in §2.4/§5; the new D5 partial-failure test additionally confirms the already-acked line is excluded from the rewritten spool file (so a *subsequent* replay run cannot re-send it), but no test asserts end-to-end duplicate *consumer-side* counts after a simulated replay-of-an-already-delivered record against a real broker. |
 
 **Honest summary**: this phase implemented the **code paths** required to avoid silent
 loss (spool-on-failure in both Java and Rust, replay of the Java spool) and verified
@@ -404,6 +404,19 @@ stop kafka`, `tc`/network-namespace fault injection, or `fallocate`-induced disk
 Given the project's `Docker Compose` Kafka service already exists (per Phase 0/2
 baseline), this is flagged as the highest-priority follow-up to actually close out
 mandate §7, rather than being silently presented as done.
+
+**D5 update**: `SpoolReplayEngine` previously had exactly **one** test in total
+(`SpoolReplayEngineTest`), covering only the DB-spool all-success path — meaning the
+Kafka-directory replay path (success, partial-failure retention, and corrupt-line
+handling) and the DB-spool partial-failure (`dbAborted`) branch had **zero** coverage
+despite being the exact code responsible for the no-silent-loss guarantee this
+document claims. Four new unit tests were added closing that gap at the unit level
+(see the "Spool corruption" and "Process restart" rows above). This remains
+unit-test-only: this environment has no reachable Docker daemon
+(`NpipeSocketClientProviderStrategy ... BadRequestException` observed when
+Testcontainers attempted to start), so broker-unavailable, broker-restart, network-
+interruption, and consumer-restart scenarios are still genuinely untested here and
+are **not** claimed as verified.
 
 ---
 
