@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -67,6 +68,7 @@ public class JavaNetAngelOneWebSocketClient implements AngelOneWebSocketClient {
     private final AngelOneConnectionStateManager stateManager;
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final ApplicationEventPublisher eventPublisher;
+    private final MarketDataMetricsFacade metrics;
     private final ScheduledExecutorService heartbeatScheduler;
     private final URI websocketUri;
     private final AtomicLong unforwardedFrames = new AtomicLong();
@@ -81,9 +83,10 @@ public class JavaNetAngelOneWebSocketClient implements AngelOneWebSocketClient {
             AngelOneConnectionStateManager stateManager,
             RustFrameForwardingBridge rustForwardingBridge,
             ApplicationEventPublisher eventPublisher,
+            MarketDataMetricsFacade metrics,
             ApplicationProperties properties
     ) {
-        this(wsHttpClient, heartbeatMonitor, stateManager, rustForwardingBridge, eventPublisher, properties,
+        this(wsHttpClient, heartbeatMonitor, stateManager, rustForwardingBridge, eventPublisher, metrics, properties,
                 Executors.newSingleThreadScheduledExecutor(runnable -> {
                     Thread thread = new Thread(runnable, "angel-one-ws-heartbeat");
                     thread.setDaemon(true);
@@ -97,6 +100,7 @@ public class JavaNetAngelOneWebSocketClient implements AngelOneWebSocketClient {
             AngelOneConnectionStateManager stateManager,
             RustFrameForwardingBridge rustForwardingBridge,
             ApplicationEventPublisher eventPublisher,
+            MarketDataMetricsFacade metrics,
             ApplicationProperties properties,
             ScheduledExecutorService heartbeatScheduler
     ) {
@@ -105,6 +109,7 @@ public class JavaNetAngelOneWebSocketClient implements AngelOneWebSocketClient {
         this.stateManager = stateManager;
         this.rustForwardingBridge = rustForwardingBridge;
         this.eventPublisher = eventPublisher;
+        this.metrics = metrics;
         this.heartbeatScheduler = heartbeatScheduler;
         String configured = properties.provider().angelOne().websocketUrl();
         this.websocketUri = URI.create(configured == null || configured.isBlank() ? DEFAULT_WEBSOCKET_URL : configured.trim());
@@ -138,7 +143,8 @@ public class JavaNetAngelOneWebSocketClient implements AngelOneWebSocketClient {
                 },
                 rustForwardingBridge,
                 (code, message) -> errorResponses.incrementAndGet(),
-                unforwardedFrames
+                unforwardedFrames,
+                metrics
         );
 
         WebSocket.Builder builder = httpClient.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10));

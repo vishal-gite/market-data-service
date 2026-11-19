@@ -4,6 +4,7 @@ import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.dhan.DhanFeedDisconnect;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,8 +43,15 @@ public class DhanWebSocketFrameListener implements WebSocket.Listener {
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final IntConsumer feedDisconnectHandler;
     private final AtomicLong unforwardedFrames;
+    private final MarketDataMetricsFacade metrics;
 
     private final ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream(512);
+    // A3 remediation: once an in-progress fragmented message overflows the size limit, its
+    // buffer is reset but the still-arriving trailing fragments (which belong to that SAME
+    // oversized message) must not be mistaken for the start of a brand new message. This flag
+    // makes every fragment until the next `last=true` an explicit discard, so the eventual
+    // "last" fragment never gets reassembled into a truncated, corrupted "complete" payload.
+    private boolean discardingOversizedMessage = false;
 
     public DhanWebSocketFrameListener(
             WebSocketConnection connection,
@@ -53,12 +61,26 @@ public class DhanWebSocketFrameListener implements WebSocket.Listener {
             IntConsumer feedDisconnectHandler,
             AtomicLong unforwardedFrames
     ) {
+        this(connection, heartbeatMonitor, onClosedCallback, rustForwardingBridge, feedDisconnectHandler,
+                unforwardedFrames, null);
+    }
+
+    public DhanWebSocketFrameListener(
+            WebSocketConnection connection,
+            HeartbeatMonitor heartbeatMonitor,
+            Runnable onClosedCallback,
+            RustFrameForwardingBridge rustForwardingBridge,
+            IntConsumer feedDisconnectHandler,
+            AtomicLong unforwardedFrames,
+            MarketDataMetricsFacade metrics
+    ) {
         this.connection = connection;
         this.heartbeatMonitor = heartbeatMonitor;
         this.onClosedCallback = onClosedCallback;
         this.rustForwardingBridge = rustForwardingBridge;
         this.feedDisconnectHandler = feedDisconnectHandler;
         this.unforwardedFrames = unforwardedFrames;
+        this.metrics = metrics;
     }
 
     @Override
@@ -72,22 +94,33 @@ public class DhanWebSocketFrameListener implements WebSocket.Listener {
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
         int length = data.remaining();
         if (length > 0) {
-            if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
-                log.error("Dhan WebSocket fragmented message exceeded {} bytes on [{}]. Discarding buffer.",
+            if (discardingOversizedMessage) {
+                // Already rejected this message; every remaining fragment up to and including
+                // its "last" chunk is protocol-level discard, never accumulated.
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "discarded_tail_after_overflow");
+                }
+            } else if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
+                log.error("Dhan WebSocket fragmented message exceeded {} bytes on [{}]. Discarding message (protocol rejection, bounded memory protection).",
                         MAX_WEBSOCKET_MESSAGE_SIZE, connection.getConnectionId());
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "size_limit_exceeded");
+                }
                 fragmentBuffer.reset();
-                webSocket.request(1);
-                return null;
+                discardingOversizedMessage = true;
+            } else {
+                byte[] chunk = new byte[length];
+                data.get(chunk);
+                fragmentBuffer.writeBytes(chunk);
             }
-            byte[] chunk = new byte[length];
-            data.get(chunk);
-            fragmentBuffer.writeBytes(chunk);
         }
 
         if (last) {
+            boolean wasDiscarding = discardingOversizedMessage;
+            discardingOversizedMessage = false;
             byte[] completePayload = fragmentBuffer.toByteArray();
             fragmentBuffer.reset();
-            if (completePayload.length > 0) {
+            if (!wasDiscarding && completePayload.length > 0) {
                 handleCompleteMessage(completePayload);
             }
         }
@@ -155,6 +188,7 @@ public class DhanWebSocketFrameListener implements WebSocket.Listener {
         log.warn("Dhan WebSocket channel CLOSED by remote server on [{}]: status={}, reason='{}'",
                 connection.getConnectionId(), statusCode, reason);
         fragmentBuffer.reset();
+        discardingOversizedMessage = false;
         onClosedCallback.run();
         return null;
     }
@@ -163,6 +197,7 @@ public class DhanWebSocketFrameListener implements WebSocket.Listener {
     public void onError(WebSocket webSocket, Throwable error) {
         log.error("Dhan WebSocket transport error on channel [{}]", connection.getConnectionId(), error);
         fragmentBuffer.reset();
+        discardingOversizedMessage = false;
         onClosedCallback.run();
     }
 }

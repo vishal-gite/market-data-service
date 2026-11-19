@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -48,6 +49,7 @@ public class JavaNetDhanWebSocketClient implements DhanWebSocketClient {
     private final DhanConnectionStateManager stateManager;
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final ApplicationEventPublisher eventPublisher;
+    private final MarketDataMetricsFacade metrics;
     private final String wsBaseUrl;
     private final AtomicLong unforwardedFrames = new AtomicLong();
 
@@ -57,6 +59,7 @@ public class JavaNetDhanWebSocketClient implements DhanWebSocketClient {
             DhanConnectionStateManager stateManager,
             RustFrameForwardingBridge rustForwardingBridge,
             ApplicationEventPublisher eventPublisher,
+            MarketDataMetricsFacade metrics,
             ApplicationProperties properties
     ) {
         this.httpClient = wsHttpClient;
@@ -64,6 +67,7 @@ public class JavaNetDhanWebSocketClient implements DhanWebSocketClient {
         this.stateManager = stateManager;
         this.rustForwardingBridge = rustForwardingBridge;
         this.eventPublisher = eventPublisher;
+        this.metrics = metrics;
         String configured = properties.provider().dhan().websocketUrl();
         this.wsBaseUrl = configured == null || configured.isBlank() ? "wss://api-feed.dhan.co" : configured.trim();
     }
@@ -92,7 +96,8 @@ public class JavaNetDhanWebSocketClient implements DhanWebSocketClient {
                 () -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error"),
                 rustForwardingBridge,
                 reason -> eventPublisher.publishEvent(new DhanFeedDisconnectedEvent(connection.getConnectionId(), reason)),
-                unforwardedFrames
+                unforwardedFrames,
+                metrics
         );
 
         // No subprotocol: Dhan documents none (unlike Kite's "binary").

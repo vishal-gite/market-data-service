@@ -33,6 +33,17 @@ public class MarketDataMetricsFacade {
         reconnectCounter.increment();
     }
 
+    /**
+     * A3 remediation: an oversized fragmented WebSocket message was rejected for a given
+     * {@code provider} ("kite"/"dhan"/"angel_one") and {@code reason} ("size_limit_exceeded"
+     * while still accumulating, or "discarded_tail_after_overflow" for trailing fragments of
+     * an already-rejected message) - bounded memory protection must remain observable, not a
+     * silent drop indistinguishable from a healthy connection.
+     */
+    public void incrementOversizedFramesRejected(String provider, String reason) {
+        registry.counter(MetricConstants.WEBSOCKET_OVERSIZED_FRAMES_REJECTED_TOTAL, "provider", provider, "reason", reason).increment();
+    }
+
     public void incrementQualityDrops(String reason) {
         registry.counter(MetricConstants.QUALITY_DROPS_TOTAL, "reason", reason).increment();
     }

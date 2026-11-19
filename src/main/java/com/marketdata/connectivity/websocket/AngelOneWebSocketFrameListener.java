@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,9 +47,15 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final BiConsumer<String, String> errorResponseHandler;
     private final AtomicLong unforwardedFrames;
+    private final MarketDataMetricsFacade metrics;
 
     private final ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream(512);
     private final StringBuilder textBuffer = new StringBuilder();
+    // A3 remediation: see DhanWebSocketFrameListener for rationale - trailing fragments of an
+    // already-rejected oversized message must never be reassembled into a truncated "complete"
+    // payload once the buffer has been reset mid-message.
+    private boolean discardingOversizedBinaryMessage = false;
+    private boolean discardingOversizedTextMessage = false;
 
     /**
      * @param errorResponseHandler receives {@code (errorCode, errorMessage)} of every JSON error response
@@ -61,12 +68,26 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
             BiConsumer<String, String> errorResponseHandler,
             AtomicLong unforwardedFrames
     ) {
+        this(connection, heartbeatMonitor, onClosedCallback, rustForwardingBridge, errorResponseHandler,
+                unforwardedFrames, null);
+    }
+
+    public AngelOneWebSocketFrameListener(
+            WebSocketConnection connection,
+            HeartbeatMonitor heartbeatMonitor,
+            Runnable onClosedCallback,
+            RustFrameForwardingBridge rustForwardingBridge,
+            BiConsumer<String, String> errorResponseHandler,
+            AtomicLong unforwardedFrames,
+            MarketDataMetricsFacade metrics
+    ) {
         this.connection = connection;
         this.heartbeatMonitor = heartbeatMonitor;
         this.onClosedCallback = onClosedCallback;
         this.rustForwardingBridge = rustForwardingBridge;
         this.errorResponseHandler = errorResponseHandler;
         this.unforwardedFrames = unforwardedFrames;
+        this.metrics = metrics;
     }
 
     @Override
@@ -80,22 +101,31 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
         int length = data.remaining();
         if (length > 0) {
-            if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
-                log.error("Angel One WebSocket fragmented message exceeded {} bytes on [{}]. Discarding buffer.",
+            if (discardingOversizedBinaryMessage) {
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "discarded_tail_after_overflow");
+                }
+            } else if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
+                log.error("Angel One WebSocket fragmented message exceeded {} bytes on [{}]. Discarding message (protocol rejection, bounded memory protection).",
                         MAX_WEBSOCKET_MESSAGE_SIZE, connection.getConnectionId());
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "size_limit_exceeded");
+                }
                 fragmentBuffer.reset();
-                webSocket.request(1);
-                return null;
+                discardingOversizedBinaryMessage = true;
+            } else {
+                byte[] chunk = new byte[length];
+                data.get(chunk);
+                fragmentBuffer.writeBytes(chunk);
             }
-            byte[] chunk = new byte[length];
-            data.get(chunk);
-            fragmentBuffer.writeBytes(chunk);
         }
 
         if (last) {
+            boolean wasDiscarding = discardingOversizedBinaryMessage;
+            discardingOversizedBinaryMessage = false;
             byte[] completePayload = fragmentBuffer.toByteArray();
             fragmentBuffer.reset();
-            if (completePayload.length > 0) {
+            if (!wasDiscarding && completePayload.length > 0) {
                 handleCompleteMessage(completePayload);
             }
         }
@@ -126,13 +156,29 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         connection.recordActivity();
         heartbeatMonitor.recordActivity(connection.getConnectionId());
-        if (textBuffer.length() + data.length() <= MAX_WEBSOCKET_MESSAGE_SIZE) {
+        if (!discardingOversizedTextMessage && textBuffer.length() + data.length() > MAX_WEBSOCKET_MESSAGE_SIZE) {
+            log.error("Angel One WebSocket text message exceeded {} bytes on [{}]. Discarding message (protocol rejection, bounded memory protection).",
+                    MAX_WEBSOCKET_MESSAGE_SIZE, connection.getConnectionId());
+            if (metrics != null) {
+                metrics.incrementOversizedFramesRejected(PROVIDER_ID, "size_limit_exceeded");
+            }
+            textBuffer.setLength(0);
+            discardingOversizedTextMessage = true;
+        } else if (discardingOversizedTextMessage) {
+            if (metrics != null) {
+                metrics.incrementOversizedFramesRejected(PROVIDER_ID, "discarded_tail_after_overflow");
+            }
+        } else {
             textBuffer.append(data);
         }
         if (last) {
+            boolean wasDiscarding = discardingOversizedTextMessage;
+            discardingOversizedTextMessage = false;
             String message = textBuffer.toString();
             textBuffer.setLength(0);
-            handleText(message);
+            if (!wasDiscarding) {
+                handleText(message);
+            }
         }
         webSocket.request(1);
         return null;
@@ -181,6 +227,8 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
                 connection.getConnectionId(), statusCode, reason);
         fragmentBuffer.reset();
         textBuffer.setLength(0);
+        discardingOversizedBinaryMessage = false;
+        discardingOversizedTextMessage = false;
         onClosedCallback.run();
         return null;
     }
@@ -190,6 +238,8 @@ public class AngelOneWebSocketFrameListener implements WebSocket.Listener {
         log.error("Angel One WebSocket transport error on channel [{}]", connection.getConnectionId(), error);
         fragmentBuffer.reset();
         textBuffer.setLength(0);
+        discardingOversizedBinaryMessage = false;
+        discardingOversizedTextMessage = false;
         onClosedCallback.run();
     }
 }

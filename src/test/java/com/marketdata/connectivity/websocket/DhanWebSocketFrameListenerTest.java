@@ -4,6 +4,7 @@ import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.WebSocket;
@@ -107,5 +108,32 @@ class DhanWebSocketFrameListenerTest {
 
         verify(bridge, never()).tryForward(any(), anyString(), anyString());
         assertEquals(0, connection.getTotalFramesReceived());
+    }
+
+    @Test
+    void oversizedFragmentedMessageIsRejectedAndTrailingFragmentsNeverReassembled() {
+        MarketDataMetricsFacade metrics = mock(MarketDataMetricsFacade.class);
+        DhanWebSocketFrameListener listener = new DhanWebSocketFrameListener(connection, heartbeatMonitor, () -> {},
+                bridge, disconnectReasons::add, unforwarded, metrics);
+
+        // First fragment pushes the buffer past the 64 KiB limit -> rejected, buffer reset.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[70_000]), false);
+        // Trailing fragments of the SAME oversized message must be silently discarded, not
+        // treated as the start of a new message.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[100]), false);
+        // The eventual "last" fragment must not be reassembled into a truncated "complete" frame.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[50]), true);
+
+        verify(bridge, never()).tryForward(any(), anyString(), anyString());
+        verify(metrics).incrementOversizedFramesRejected("dhan", "size_limit_exceeded");
+        verify(metrics, times(2)).incrementOversizedFramesRejected("dhan", "discarded_tail_after_overflow");
+
+        // A genuinely new, correctly sized message after the discard must still be processed
+        // normally, proving the discard-state resets correctly on "last".
+        when(bridge.tryForward(any(), anyString(), anyString())).thenReturn(true);
+        listener.onBinary(webSocket, ByteBuffer.wrap(TICKER), true);
+
+        verify(bridge, times(1)).tryForward(eq(TICKER), eq("DHAN_WS_CONN_0"), eq("dhan"));
+        assertEquals(1, connection.getTotalFramesReceived());
     }
 }

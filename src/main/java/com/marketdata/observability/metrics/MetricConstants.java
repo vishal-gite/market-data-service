@@ -9,6 +9,9 @@ public final class MetricConstants {
     public static final String END_TO_END_LATENCY = "marketdata.pipeline.e2e.latency";
     public static final String QUALITY_DROPS_TOTAL = "marketdata.pipeline.quality.drops";
     public static final String WEBSOCKET_RECONNECTS = "marketdata.connectivity.reconnects.total";
+    // A3 remediation: an oversized fragmented WebSocket message was rejected (bounded
+    // memory protection). Tagged by provider so Dhan/Angel One/Kite can be distinguished.
+    public static final String WEBSOCKET_OVERSIZED_FRAMES_REJECTED_TOTAL = "marketdata.connectivity.oversized_frames.rejected.total";
     public static final String KAFKA_EGRESS_ERRORS = "marketdata.publishing.errors.total";
     public static final String SYSTEM_MEMORY_PRESSURE = "marketdata.system.memory.used.ratio";
 

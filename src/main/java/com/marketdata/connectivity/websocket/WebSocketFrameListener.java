@@ -5,6 +5,7 @@ import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
 import com.marketdata.ingestion.service.MarketDataIngestionService;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -21,6 +22,7 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     private static final Logger log = LoggerFactory.getLogger(WebSocketFrameListener.class);
     private static final int MAX_WEBSOCKET_MESSAGE_SIZE = 65536; // 64 KB limit
     private static final ObjectMapper TEXT_FRAME_MAPPER = new ObjectMapper();
+    private static final String PROVIDER_ID = "kite";
 
     private final WebSocketConnection connection;
     private final MarketDataIngestionService ingestionService;
@@ -28,8 +30,11 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
     private final Runnable onClosedCallback;
     private final RustFrameForwardingBridge rustForwardingBridge;
+    private final MarketDataMetricsFacade metrics;
 
     private final ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream(4096);
+    // A3 remediation: see DhanWebSocketFrameListener for rationale.
+    private boolean discardingOversizedMessage = false;
 
     public WebSocketFrameListener(
             WebSocketConnection connection,
@@ -58,12 +63,26 @@ public class WebSocketFrameListener implements WebSocket.Listener {
             Runnable onClosedCallback,
             RustFrameForwardingBridge rustForwardingBridge
     ) {
+        this(connection, ingestionService, heartbeatMonitor, livenessHealthIndicator, onClosedCallback,
+                rustForwardingBridge, null);
+    }
+
+    public WebSocketFrameListener(
+            WebSocketConnection connection,
+            MarketDataIngestionService ingestionService,
+            HeartbeatMonitor heartbeatMonitor,
+            WebSocketLivenessHealthIndicator livenessHealthIndicator,
+            Runnable onClosedCallback,
+            RustFrameForwardingBridge rustForwardingBridge,
+            MarketDataMetricsFacade metrics
+    ) {
         this.connection = connection;
         this.ingestionService = ingestionService;
         this.heartbeatMonitor = heartbeatMonitor;
         this.livenessHealthIndicator = livenessHealthIndicator;
         this.onClosedCallback = onClosedCallback;
         this.rustForwardingBridge = rustForwardingBridge;
+        this.metrics = metrics;
     }
 
     @Override
@@ -77,29 +96,39 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
         int length = data.remaining();
         if (length > 0) {
-            if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
-                log.error("CRITICAL: WebSocket fragmented message exceeded max size limit of {} bytes on [{}]. Discarding buffer.",
+            if (discardingOversizedMessage) {
+                // Already rejected this message; trailing fragments through "last" are
+                // protocol-level discard, never accumulated (A3 remediation).
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "discarded_tail_after_overflow");
+                }
+            } else if (fragmentBuffer.size() + length > MAX_WEBSOCKET_MESSAGE_SIZE) {
+                log.error("CRITICAL: WebSocket fragmented message exceeded max size limit of {} bytes on [{}]. Discarding message (protocol rejection, bounded memory protection).",
                         MAX_WEBSOCKET_MESSAGE_SIZE, connection.getConnectionId());
+                if (metrics != null) {
+                    metrics.incrementOversizedFramesRejected(PROVIDER_ID, "size_limit_exceeded");
+                }
                 fragmentBuffer.reset();
-                webSocket.request(1);
-                return null;
-            }
-
-            byte[] chunk = new byte[length];
-            data.get(chunk);
-            try {
-                fragmentBuffer.write(chunk);
-            } catch (IOException e) {
-                log.error("Failed to accumulate WebSocket binary frame fragment", e);
+                discardingOversizedMessage = true;
+            } else {
+                byte[] chunk = new byte[length];
+                data.get(chunk);
+                try {
+                    fragmentBuffer.write(chunk);
+                } catch (IOException e) {
+                    log.error("Failed to accumulate WebSocket binary frame fragment", e);
+                }
             }
         }
 
         if (last) {
+            boolean wasDiscarding = discardingOversizedMessage;
+            discardingOversizedMessage = false;
             byte[] completePayload = fragmentBuffer.toByteArray();
             fragmentBuffer.reset();
 
             int totalLength = completePayload.length;
-            if (totalLength > 0) {
+            if (!wasDiscarding && totalLength > 0) {
                 connection.recordFrame(totalLength);
                 heartbeatMonitor.recordActivity(connection.getConnectionId());
                 livenessHealthIndicator.recordPacketReceived();
@@ -176,6 +205,7 @@ public class WebSocketFrameListener implements WebSocket.Listener {
         log.warn("WebSocket channel CLOSED gracefully by remote server on [{}]: status={}, reason='{}'",
                 connection.getConnectionId(), statusCode, reason);
         fragmentBuffer.reset();
+        discardingOversizedMessage = false;
         onClosedCallback.run();
         return null;
     }
@@ -184,6 +214,7 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     public void onError(WebSocket webSocket, Throwable error) {
         log.error("WebSocket transport error occurred on channel [{}]", connection.getConnectionId(), error);
         fragmentBuffer.reset();
+        discardingOversizedMessage = false;
         onClosedCallback.run();
     }
 }

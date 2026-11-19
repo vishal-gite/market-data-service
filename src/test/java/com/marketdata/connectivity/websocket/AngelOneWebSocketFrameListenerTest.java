@@ -4,6 +4,7 @@ import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.WebSocket;
@@ -134,5 +135,50 @@ class AngelOneWebSocketFrameListenerTest {
         listener.onError(webSocket, new RuntimeException("boom"));
 
         assertEquals(2, closedCallbacks);
+    }
+
+    @Test
+    void oversizedFragmentedBinaryMessageIsRejectedAndTrailingFragmentsNeverReassembled() {
+        MarketDataMetricsFacade metrics = mock(MarketDataMetricsFacade.class);
+        AngelOneWebSocketFrameListener listener = new AngelOneWebSocketFrameListener(connection, heartbeatMonitor,
+                () -> closedCallbacks++, bridge, (code, message) -> errors.add(code + ":" + message), unforwarded, metrics);
+
+        // First fragment pushes the buffer past the 64 KiB limit -> rejected, buffer reset.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[70_000]), false);
+        // Trailing fragments of the SAME oversized message must be silently discarded.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[100]), false);
+        // The eventual "last" fragment must not be reassembled into a truncated "complete" frame.
+        listener.onBinary(webSocket, ByteBuffer.wrap(new byte[50]), true);
+
+        verify(bridge, never()).tryForward(any(), anyString(), anyString());
+        verify(metrics).incrementOversizedFramesRejected("angel_one", "size_limit_exceeded");
+        verify(metrics, times(2)).incrementOversizedFramesRejected("angel_one", "discarded_tail_after_overflow");
+
+        // A genuinely new, correctly sized message after the discard must still be processed normally.
+        when(bridge.tryForward(any(), anyString(), anyString())).thenReturn(true);
+        listener.onBinary(webSocket, ByteBuffer.wrap(LTP_PACKET), true);
+
+        verify(bridge, times(1)).tryForward(eq(LTP_PACKET), eq("ANGEL_ONE_WS_CONN_0"), eq("angel_one"));
+    }
+
+    @Test
+    void oversizedTextMessageIsRejectedAndTrailingFragmentsNeverReassembled() {
+        MarketDataMetricsFacade metrics = mock(MarketDataMetricsFacade.class);
+        AngelOneWebSocketFrameListener listener = new AngelOneWebSocketFrameListener(connection, heartbeatMonitor,
+                () -> closedCallbacks++, bridge, (code, message) -> errors.add(code + ":" + message), unforwarded, metrics);
+
+        String oversizedChunk = "x".repeat(70_000);
+        listener.onText(webSocket, oversizedChunk, false);
+        listener.onText(webSocket, "trailing-middle", false);
+        listener.onText(webSocket, "trailing-last", true);
+
+        verify(metrics).incrementOversizedFramesRejected("angel_one", "size_limit_exceeded");
+        verify(metrics, times(2)).incrementOversizedFramesRejected("angel_one", "discarded_tail_after_overflow");
+        assertTrue(errors.isEmpty());
+
+        // A genuinely new text message after the discard must still be processed normally.
+        listener.onText(webSocket, "{\"note\":\"x\"}", true);
+        assertTrue(errors.isEmpty());
+        assertEquals(0, connection.getTotalFramesReceived());
     }
 }

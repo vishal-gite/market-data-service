@@ -14,6 +14,7 @@ import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -55,7 +56,8 @@ class JavaNetAngelOneWebSocketClientTest {
 
     private JavaNetAngelOneWebSocketClient client() {
         return new JavaNetAngelOneWebSocketClient(httpClient, mock(HeartbeatMonitor.class), stateManager,
-                mock(RustFrameForwardingBridge.class), eventPublisher, AngelOneTestProperties.liveEnabled(), scheduler);
+                mock(RustFrameForwardingBridge.class), eventPublisher, mock(MarketDataMetricsFacade.class),
+                AngelOneTestProperties.liveEnabled(), scheduler);
     }
 
     private void stubBuilder(CompletableFuture<WebSocket> result) {
