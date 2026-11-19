@@ -148,3 +148,99 @@ pub fn normalize(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mapping::InMemoryInstrumentMapper;
+    use kite_decoder::{RawQuotePacket, RawTickType};
+
+    fn ltp_packet() -> RawQuotePacket {
+        RawQuotePacket {
+            instrument_token: 256265,
+            tick_type: RawTickType::Ltp,
+            last_price_paise: 1_234_500,
+            last_traded_quantity: 0,
+            average_traded_price_paise: 0,
+            volume_traded: 0,
+            total_buy_quantity: 0,
+            total_sell_quantity: 0,
+            open_price_paise: 0,
+            high_price_paise: 0,
+            low_price_paise: 0,
+            close_price_paise: 0,
+            open_interest: 0,
+            open_interest_day_high: 0,
+            open_interest_day_low: 0,
+            exchange_timestamp_epoch_secs: None,
+            depth: None,
+            ingress_nanos: 42,
+            receive_timestamp_epoch_micros: 1_700_000_000_000_000,
+        }
+    }
+
+    /// D4 (Java/Rust schema-compatibility audit): `canonical.rs` previously had no
+    /// `#[cfg(test)]` module of its own -- it was only exercised indirectly through
+    /// `dedup.rs`/`pipeline.rs` tests. This pins the exact JSON field names on the
+    /// wire so a future accidental rename (e.g. via an IDE refactor) is caught here
+    /// instead of silently reaching Kafka under a new field name. This is NOT a
+    /// cross-language parity test against the Java `MarketEventEnvelope` -- the two
+    /// are intentionally different schemas published to different topics (see
+    /// `kafka_publisher.rs` module doc and `docs/S1_PHASE_2_KITE_LIVE_PIPELINE.md`
+    /// section 5) -- it only guards this crate's own public JSON contract.
+    #[test]
+    fn normalize_produces_the_documented_json_field_names() {
+        let mapper = InMemoryInstrumentMapper::new();
+        mapper.upsert("kite", 256265, "NSE:NIFTY50-INDEX");
+        let event = normalize(&ltp_packet(), "kite", &mapper);
+
+        let json = serde_json::to_value(&event).expect("CanonicalEvent must serialize to JSON");
+        let obj = json.as_object().expect("CanonicalEvent serializes to a JSON object");
+
+        for field in [
+            "canonical_instrument_id",
+            "provider_id",
+            "provider_instrument_token",
+            "event_type",
+            "last_price_paise",
+            "last_traded_quantity",
+            "average_traded_price_paise",
+            "volume_traded",
+            "total_buy_quantity",
+            "total_sell_quantity",
+            "open_price_paise",
+            "high_price_paise",
+            "low_price_paise",
+            "close_price_paise",
+            "open_interest",
+            "open_interest_day_high",
+            "open_interest_day_low",
+            "exchange_timestamp_epoch_secs",
+            "depth",
+            "ingress_nanos",
+            "receive_timestamp_epoch_micros",
+            "timestamp_provenance",
+            "schema_version",
+        ] {
+            assert!(obj.contains_key(field), "expected JSON field '{field}' to be present, got: {obj:?}");
+        }
+
+        assert_eq!(obj["canonical_instrument_id"], serde_json::json!("NSE:NIFTY50-INDEX"));
+        assert_eq!(obj["provider_id"], serde_json::json!("kite"));
+        assert_eq!(obj["event_type"], serde_json::json!("LTP"));
+        assert_eq!(obj["timestamp_provenance"], serde_json::json!("RECEIVE_TIMESTAMP_ONLY"));
+        assert_eq!(obj["schema_version"], serde_json::json!(SCHEMA_VERSION));
+    }
+
+    /// An unmapped token must never fabricate a canonical id: `canonical_instrument_id`
+    /// is `null` on the wire, matching `validation::validate`'s expectation that this
+    /// is the signal used to reject the event rather than publish a guessed identity.
+    #[test]
+    fn normalize_leaves_canonical_instrument_id_null_when_unmapped() {
+        let mapper = InMemoryInstrumentMapper::new();
+        let event = normalize(&ltp_packet(), "kite", &mapper);
+
+        let json = serde_json::to_value(&event).expect("CanonicalEvent must serialize to JSON");
+        assert_eq!(json["canonical_instrument_id"], serde_json::Value::Null);
+    }
+}
+

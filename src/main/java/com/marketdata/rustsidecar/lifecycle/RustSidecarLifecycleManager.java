@@ -78,10 +78,45 @@ public class RustSidecarLifecycleManager {
 
     @PostConstruct
     public void start() {
+        logDownstreamConsumerGapWarning();
         state.set(State.STARTING);
         supervisorThread = new Thread(this::supervisorLoop, "rust-sidecar-supervisor");
         supervisorThread.setDaemon(true);
         supervisorThread.start();
+    }
+
+    /**
+     * D4 (Java/Rust schema-compatibility audit): this component only exists at all
+     * when {@code marketdata.rust-sidecar.enabled=true} ({@link RustSidecarEnabledCondition}),
+     * so this warning is only ever logged when an operator has explicitly opted in.
+     *
+     * <p>When enabled, {@code RustFrameForwardingBridge} forwards healthy-path Kite
+     * frames to this sidecar <em>instead of</em> the existing Java decode pipeline
+     * (no double-decoding, Phase 2 mandate). The sidecar publishes the resulting
+     * {@code CanonicalEvent} JSON to {@link RustSidecarProperties#defaultTopic()} — a
+     * topic that is intentionally separate from the Java-owned
+     * {@code kafka.topics.normalized-ticks} topic, so the two independently-shaped
+     * payloads never collide on the wire. However, as of this audit, nothing in this
+     * repository consumes {@code defaultTopic()}: candle aggregation, TimescaleDB
+     * persistence, the Redis quote cache, and every S2/S3 downstream consumer are all
+     * wired exclusively off the Java-native {@code marketdata.ticks.normalized}
+     * publish path. Frames forwarded to this sidecar therefore reach Kafka but are
+     * NOT candled, persisted, cached, or visible to any analytics/feature-engineering
+     * consumer until a consumer for {@code defaultTopic()} is built and wired — that
+     * consumer is not implemented here because no operational requirement for it has
+     * been demonstrated yet (the sidecar remains disabled by default and is not part
+     * of the live production path). This warning exists so enabling the flag is never
+     * a silent functional regression.</p>
+     */
+    private void logDownstreamConsumerGapWarning() {
+        log.warn("rust-sidecar: ENABLED. Forwarded frames will be decoded/validated/deduplicated by the Rust "
+                        + "sidecar and published as CanonicalEvent JSON to Kafka topic '{}', which is SEPARATE from "
+                        + "the Java-native 'marketdata.ticks.normalized' topic. No consumer for '{}' currently exists "
+                        + "in this service: candle aggregation, TimescaleDB persistence, the Redis quote cache, and "
+                        + "all S2/S3 downstream consumers are wired only off the Java-native publish path. Until a "
+                        + "consumer for '{}' is implemented, forwarded frames will NOT produce candles, will NOT be "
+                        + "persisted, and will NOT reach any downstream analytics/feature-engineering service.",
+                properties.defaultTopic(), properties.defaultTopic(), properties.defaultTopic());
     }
 
     @PreDestroy
