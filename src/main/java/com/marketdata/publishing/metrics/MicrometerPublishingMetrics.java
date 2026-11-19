@@ -13,6 +13,8 @@ public class MicrometerPublishingMetrics implements PublishingMetricsRecorder {
     private final Counter successCounter;
     private final Counter failureCounter;
     private final Counter droppedCounter;
+    private final Counter canonicalIdFallbackCounter;
+    private final Counter spoolWriteFailureCounter;
     private final Timer publishLatencyTimer;
 
     public MicrometerPublishingMetrics(MeterRegistry registry) {
@@ -26,6 +28,14 @@ public class MicrometerPublishingMetrics implements PublishingMetricsRecorder {
 
         this.droppedCounter = Counter.builder("marketdata.publishing.events.dropped")
                 .description("Total real-time ticks dropped due to open circuit breaker")
+                .register(registry);
+
+        this.canonicalIdFallbackCounter = Counter.builder("marketdata.publishing.canonical_id.fallback")
+                .description("Total events published with token-based partitioning because no canonical instrument id was resolvable")
+                .register(registry);
+
+        this.spoolWriteFailureCounter = Counter.builder("marketdata.publishing.spool.write_failure")
+                .description("Total events for which the emergency fallback disk spool also failed, after Kafka publish failure -- event has no remaining durability path")
                 .register(registry);
 
         this.publishLatencyTimer = Timer.builder("marketdata.publishing.latency")
@@ -52,5 +62,15 @@ public class MicrometerPublishingMetrics implements PublishingMetricsRecorder {
     @Override
     public void recordPublishLatency(long latencyMicros) {
         publishLatencyTimer.record(latencyMicros, TimeUnit.MICROSECONDS);
+    }
+
+    @Override
+    public void recordCanonicalIdFallback() {
+        canonicalIdFallbackCounter.increment();
+    }
+
+    @Override
+    public void recordSpoolWriteFailure() {
+        spoolWriteFailureCounter.increment();
     }
 }

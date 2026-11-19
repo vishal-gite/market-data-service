@@ -348,6 +348,78 @@ live produce/consume round trip through the actual topic has not been run.
   consumer-group lag metrics still look like "catching up slowly" rather than "stuck."
 - **Priority:** P1.
 
+### X4 — IMPLEMENTED: durable dead-letter quarantine with a terminal, non-blocking failure path
+- **Root cause confirmed in source:** `app/kafka/consumer.py`'s `_process_records`
+  tracked a per-`(partition, offset)` retry counter and, once
+  `failures >= exhaustion_threshold` (`kafka_retry_attempts + 1`), still looped forever
+  at a capped exponential backoff (`min(2**6, 2**failures) * kafka_retry_backoff_seconds`).
+  "Exhaustion" only flipped a `kafka_partition_exhausted` gauge and incremented
+  `kafka_partition_retry_exhausted`; it never stopped retrying or unblocked the
+  partition. A single poison message (bad JSON, schema violation, unresolvable
+  instrument, etc.) therefore froze that partition's offset forever, exactly the defect
+  X4 describes.
+- **Fix implemented:**
+  - New `migrations/002_dead_letter_queue.sql` creates
+    `feature_engineering_dead_letters` with a `UNIQUE (source_topic, kafka_partition,
+    kafka_offset)` constraint (the same idempotency pattern already used by the
+    event-ledger's `event_key` uniqueness and S2's outbox `event_id` uniqueness),
+    storing the raw key/value/headers, failure reason, exception type, attempt count,
+    first-failure/quarantine timestamps, and a nullable `replayed_at`/`replay_status`
+    for later reconciliation.
+  - New `app/kafka/dead_letter_store.py` (`PostgresDeadLetterStore`) mirrors
+    `durable_store.py`'s lazy-opened `psycopg_pool.ConnectionPool` pattern. Its
+    `quarantine(...)` does `INSERT ... ON CONFLICT (source_topic, kafka_partition,
+    kafka_offset) DO NOTHING` and returns `True` once the row is confirmed durable
+    (by this call or a prior one) — the only signal on which the consumer is allowed
+    to advance past that offset.
+  - `app/kafka/consumer.py`: on retry exhaustion, if a `dead_letter_store` is
+    configured, the consumer calls `quarantine(...)` *before* setting
+    `last_processed_offset` for that record. On success it clears the record's
+    retry/trace state and `continue`s to the next record in the same batch — the
+    partition is **not** paused, so subsequent healthy records keep draining. If
+    quarantine itself raises (e.g. Postgres briefly unavailable), the code falls
+    through to the original pause-and-retry-forever path, so the offset genuinely
+    cannot advance past an unquarantined poison record — satisfying "do not commit an
+    offset before the failed event is durably quarantined." When no
+    `dead_letter_store` is configured (`None`, the default), behavior is byte-for-byte
+    identical to before this change.
+  - `app/main.py`: wires `PostgresDeadLetterStore` into the FastAPI lifespan next to
+    the existing `PostgresFeatureEventStore` (constructed, schema-verified, injected
+    into `KafkaIngestionConsumer`, stored on `app.state`, closed in the `finally`
+    block).
+  - New operator CLI `scripts/replay_dead_letters.py` (`python -m
+    scripts.replay_dead_letters list|replay [--dry-run]`): lists unreplayed
+    quarantined records; `replay` re-decodes each record's raw Kafka value through the
+    same `decode_source_record` contract decoder and `EventProcessor` +
+    `LiveFeatureEventHandler` pipeline the live consumer uses (persistence is
+    idempotent, so a successful replay of an already-handled event is always safe),
+    marking each attempt `REPLAYED` or `REPLAY_FAILED` so records are never silently
+    re-queued forever.
+  - New Prometheus metrics: `kafka_partition_dead_lettered_total` (successful
+    quarantines) and `kafka_partition_dead_letter_failures_total` (quarantine attempts
+    that themselves failed, so the record stayed paused/retried).
+- **Verification:**
+  - `tests/test_kafka_consumer.py` (17/17 passing, 15 pre-existing + 2 new): proves (a)
+    a poison record is quarantined after exhausting retries and the partition continues
+    processing a subsequent healthy record in the same batch without blocking, and (b)
+    if the quarantine call itself fails, the record is never skipped — it stays
+    pending/paused and keeps retrying like an ordinary persistence failure.
+  - New `tests/test_dead_letter_store_isolated.py`, run against a real, isolated
+    PostgreSQL 16 container (not a mock): applies `migrations/002_dead_letter_queue.sql`,
+    proves `quarantine()` is idempotent under a simulated retried-crash (same
+    topic/partition/offset, different `attempt_count`/`failure_reason` on the second
+    call, first write wins, no duplicate row), and exercises `list_unreplayed()` /
+    `mark_replayed()`.
+  - Manually exercised `scripts/replay_dead_letters.py list` and `replay` against the
+    same real container with a seeded poison record — confirmed it lists the record,
+    attempts replay, correctly reports the (expected, since the seeded payload was
+    deliberately invalid) decode failure, marks it `REPLAY_FAILED`, and does not
+    re-list it as still-unreplayed afterward.
+  - Full S3 suite (`pytest -q`) passes with 2 pre-existing skips (the isolated-Postgres
+    tests, gated behind `S3_ISOLATED_POSTGRES_PORT`/`..._PASSWORD` env vars, consistent
+    with the existing `test_isolated_postgres_acceptance.py` convention).
+- **Priority:** P1 — **IMPLEMENTED/VERIFIED**.
+
 ### X5 — RESOLVED: candle topic-set verification (G12 closed)
 
 Verified directly against source (not inferred):
@@ -391,14 +463,14 @@ Verified directly against source (not inferred):
 | # | Priority | Scope | Finding | Status |
 |---|---|---|---|---|
 | X5/G18 | P1 | S1 | `marketdata.candles.htf` topic is dead code; no producer ever emits it | **Verified, resolved as finding** |
-| G19 | P1 | S1 | 5m/15m/htf topics have no explicit `@Bean NewTopic` (ownership gap vs S2) | **Verified, not fixed** |
+| G19 | P1 | S1 | 5m/15m/htf topics have no explicit `@Bean NewTopic` (ownership gap vs S2) | **IMPLEMENTED — `KafkaTopicConfig.java` now declares explicit `@Bean NewTopic` for `candles5mTopic`/`candles15mTopic` (partitions=8, 30-day retention, snappy compression, matching 1m); S1 is now the producer-of-record owner of their topic config instead of racing S2/broker auto-create. `htf` intentionally left undeclared per the G18 dead-code decision (no producer ever emits it).** |
 | X2/G2 | P0 | S1↔S2↔S3 | Candle corrections never reach Kafka | **IMPLEMENTED — S1 publishes after-commit, S2 consumes to RealizedVolatilityService, S3 reuses CandleWindowManager replace semantics; unit/component tests pass in all 3 services; live Kafka round-trip pending approval** |
 | X1 | P0 | S3 (+ shared infra) | ~150k/52k/55k event consumer lag, Postgres-write-bound | **IMPLEMENTED — pooled connections, ~5.7x persist() latency reduction measured; full live lag re-measurement pending approval to restart shared infra** |
 | G1 | P0 | S1 | Duplicate Flyway V8 migration | **IMPLEMENTED — renamed to V10, new version-uniqueness regression test, verified against isolated fresh-install and incremental-upgrade databases** |
 | G3 | P0 | S1 | Tick persistence/checkpoint not atomic | **IMPLEMENTED — checkpoint advancement moved from raw-event listeners to post-durable-persistence callbacks for both ticks and candles; 6 new failure-injection tests** |
 | X3 | P1 | S2↔S3 | Outbox duplicate-delivery window, likely absorbed by S3 idempotency but untested | **VERIFIED — S2's existing recovery test proves the race; new S3 test proves `event_key` DB-level idempotency absorbs it without duplicating snapshots** |
-| X4 | P1 | S3 | No DLQ; poison message can stall a partition | Confirmed, not fixed |
-| G5–G12 | P1 | S1 | Connectivity/Kafka/memory/lock findings from S1 audit | See `ARCHITECTURE_GAP_ANALYSIS.md` |
+| X4 | P1 | S3 | No DLQ; poison message can stall a partition | **IMPLEMENTED — durable Postgres dead-letter quarantine (idempotent, offset-advance gated on confirmed durability), partition no longer blocks, operator replay CLI added; verified against a real isolated Postgres container** |
+| G5–G12 | P1 | S1 | Connectivity/Kafka/memory/lock findings from S1 audit | **G8 IMPLEMENTED** (idempotent/acks=all tick producer), **G10 IMPLEMENTED** (quarantine publish moved outside striped lock), **G12 IMPLEMENTED** (5m/15m `@Bean NewTopic`, see G19 above). G5–G7, G9, G11 deferred — require live-broker reconnect-storm testing, 24h+ soak/memory profiling, or allocation profiling under representative load; see `ARCHITECTURE_GAP_ANALYSIS.md` |
 | G13–G17 | P2 | S1 | Observability/hygiene | See `ARCHITECTURE_GAP_ANALYSIS.md` |
 
 ---

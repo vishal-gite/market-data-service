@@ -2,7 +2,7 @@ package com.marketdata.historical.backfill;
 
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.controller.dto.DiscoverBackfillRequestDto;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.controller.exception.HistoricalFeatureUnavailableException;
 import com.marketdata.historical.controller.exception.InvalidHistoricalRequestException;
 import com.marketdata.historical.model.HistoricalInterval;
@@ -26,12 +26,12 @@ public class MultiInstrumentBackfillEngine {
     private final InstrumentRepository instruments;
     private final BackfillTaskCoordinator coordinator;
     private final ApplicationProperties properties;
-    private final KiteHistoricalClient historicalClient;
+    private final HistoricalMarketDataProvider historicalClient;
 
     public MultiInstrumentBackfillEngine(
             InstrumentRepository instruments,
             BackfillTaskCoordinator coordinator,
-            KiteHistoricalClient historicalClient,
+            HistoricalMarketDataProvider historicalClient,
             ApplicationProperties properties
     ) {
         this.instruments = instruments;

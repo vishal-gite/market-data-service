@@ -44,4 +44,19 @@ public class MarketDataMetricsFacade {
     public void recordE2eLatency(long totalNanos) {
         latencyTracker.recordEndToEndLatency(totalNanos);
     }
+
+    /** Phase 4: Redis L2 quote-cache write failed (exception on the async write path). */
+    public void incrementRedisQuoteWriteFailures() {
+        registry.counter(MetricConstants.REDIS_QUOTE_WRITE_FAILURES_TOTAL).increment();
+    }
+
+    /** Phase 4: an out-of-order/stale quote update was rejected to preserve monotonicity. */
+    public void incrementRedisQuoteStaleRejected() {
+        registry.counter(MetricConstants.REDIS_QUOTE_STALE_REJECTED_TOTAL).increment();
+    }
+
+    /** Phase 4: a quote update was accepted and durably written to Redis L2. */
+    public void incrementRedisQuoteWrites() {
+        registry.counter(MetricConstants.REDIS_QUOTE_WRITES_TOTAL).increment();
+    }
 }

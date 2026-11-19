@@ -1,0 +1,50 @@
+package com.marketdata.historical.archive;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * Versioned JSON event published to the Kafka historical/archive topic (Phase 7).
+ *
+ * <p>This is a deliberately plain, self-describing JSON schema rather than a shared
+ * binary class with the downstream Flink job: the Flink job module is an
+ * independently built artifact (see {@code flink-datalake/}) with its own
+ * dependency graph, exactly like the Java-Rust canonical event contract established
+ * in Phase 3 uses versioned JSON/field compatibility rather than a shared jar.
+ * Consumers must tolerate unknown additional fields and must check
+ * {@link #schemaVersion()} before assuming field semantics.</p>
+ *
+ * <p>Every field needed for "no silent data loss" / "every archived record is
+ * traceable" (Phase 7 mandate section 6) is included: canonical identity, provider
+ * and provider-token traceability, the originating backfill job/chunk, both the
+ * candle's own timestamps and the publish-time timestamp, and full OHLCV+OI with
+ * {@link BigDecimal} precision (serialized as JSON strings, never floating point,
+ * to avoid rounding errors in financial values).</p>
+ */
+public record HistoricalArchiveRecord(
+        int schemaVersion,
+        UUID recordId,
+        String canonicalInstrumentId,
+        String provider,
+        long providerInstrumentToken,
+        String exchange,
+        String segment,
+        String tradingSymbol,
+        String interval,
+        Instant bucketStartTime,
+        Instant bucketEndTime,
+        BigDecimal open,
+        BigDecimal high,
+        BigDecimal low,
+        BigDecimal close,
+        long volume,
+        Long openInterest,
+        UUID sourceJobId,
+        UUID sourceChunkId,
+        Instant ingestedAt,
+        String sourceSystem
+) {
+    public static final int CURRENT_SCHEMA_VERSION = 1;
+    public static final String SOURCE_SYSTEM_HISTORICAL_BACKFILL = "S1-HISTORICAL-BACKFILL";
+}

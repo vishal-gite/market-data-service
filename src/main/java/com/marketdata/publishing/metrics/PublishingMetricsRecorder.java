@@ -5,4 +5,20 @@ public interface PublishingMetricsRecorder {
     void recordPublishFailed();
     void recordDroppedDueToCircuitBreaker();
     void recordPublishLatency(long latencyMicros);
+
+    /**
+     * Recorded whenever a Kafka publisher could not resolve a canonical instrument id
+     * for an event and fell back to token-based partitioning (Phase 3: canonical
+     * partitioning is the mandated behavior; a fallback indicates the mapping table
+     * does not yet cover this instrument and should be monitored/alerted on).
+     */
+    void recordCanonicalIdFallback();
+
+    /**
+     * Recorded when the emergency fallback disk spool itself fails to durably persist
+     * an event that already failed to publish to Kafka (finding D3). At this point the
+     * event has no remaining durability path and this is a critical, alertable
+     * condition, not a routine metric.
+     */
+    void recordSpoolWriteFailure();
 }

@@ -3,6 +3,14 @@ package com.marketdata.quality.quarantine;
 import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.ProviderName;
+import com.marketdata.publishing.dlq.FallbackDiskSpooler;
+import com.marketdata.publishing.dlq.SpoolWriteException;
+import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
+import com.marketdata.publishing.model.EventMetadata;
+import com.marketdata.publishing.model.EventType;
+import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.quality.model.QualityViolationRecord;
 import com.marketdata.quality.model.QualityViolationType;
 import com.marketdata.quality.model.QuarantineEnvelope;
@@ -25,31 +33,65 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaDlqQuarantineHandler.class);
     private static final long LOG_INTERVAL_MS = 60_000L;
+    /** Fixed, structurally-valid placeholder trace id for spooled quarantine envelopes -- this
+     * path is a last-resort disk fallback, not a live trace, so a stable sentinel (rather than
+     * a Redis-backed {@code NumericTraceIdAllocator} call on the quarantine hot path) is used. */
+    private static final String SPOOL_TRACE_ID = "0000000000";
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final String dlqTopic;
+    private final CanonicalInstrumentIdResolver canonicalIdResolver;
+    private final PublishingMetricsRecorder metrics;
+    private final FallbackDiskSpooler diskSpooler;
     private final AtomicLongArray lastReasonLogMillis = new AtomicLongArray(QualityViolationType.values().length);
 
     public KafkaDlqQuarantineHandler(
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
-            KafkaTopicProperties topicProperties
+            KafkaTopicProperties topicProperties,
+            CanonicalInstrumentIdResolver canonicalIdResolver,
+            PublishingMetricsRecorder metrics,
+            FallbackDiskSpooler diskSpooler
     ) {
         this.kafkaTemplate = kafkaTemplate;
         this.dlqTopic = topicProperties.qualityDlq();
+        this.canonicalIdResolver = canonicalIdResolver;
+        this.metrics = metrics;
+        this.diskSpooler = diskSpooler;
     }
 
     @Override
     public void handleQuarantine(NormalizedTick tick, List<QualityViolationRecord> violations, String pipelineSource) {
-        QuarantineEnvelope envelope = new QuarantineEnvelope(
+        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, tick.instrumentToken()).orElse(null);
+        QuarantineEnvelope envelope = QuarantineEnvelope.create(
                 UUID.randomUUID(),
                 tick.instrumentToken(),
                 Instant.now(),
                 tick,
                 violations,
-                pipelineSource
+                pipelineSource,
+                ProviderName.KITE.name(),
+                canonicalId
         );
 
-        String partitionKey = String.valueOf(tick.instrumentToken());
+        EventMetadata metadata = new EventMetadata(
+                envelope.quarantineId(),
+                EventType.QUALITY_QUARANTINE,
+                EventType.QUALITY_QUARANTINE.getCurrentSchemaVersion(),
+                tick.instrumentToken(),
+                envelope.quarantinedAt(),
+                System.nanoTime(),
+                SPOOL_TRACE_ID,
+                pipelineSource,
+                canonicalId
+        );
+
+        String partitionKey;
+        if (canonicalId != null && !canonicalId.isBlank()) {
+            partitionKey = canonicalId;
+        } else {
+            metrics.recordCanonicalIdFallback();
+            partitionKey = String.valueOf(tick.instrumentToken());
+        }
 
         violations.stream().filter(v -> v.severity() == ValidationSeverity.CRITICAL).findFirst()
                 .ifPresent(reason -> logQuarantineSample(tick, reason));
@@ -60,7 +102,24 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
         kafkaTemplate.send(record)
                 .whenComplete((result, ex) -> {
                     if (ex != null) {
-                        log.error("FATAL: Failed to emit quarantined tick to Kafka DLQ! Token: {}", tick.instrumentToken(), ex);
+                        log.error("CRITICAL: Failed to emit quarantined tick to Kafka DLQ! Token: {}. Spooling to disk "
+                                        + "to avoid silent loss (Phase 3 zero-silent-loss mandate).",
+                                tick.instrumentToken(), ex);
+                        QuarantineEnvelope failedEnvelope = envelope.withRecordedFailure(Instant.now());
+                        MarketEventEnvelope<QuarantineEnvelope> wrapped = new MarketEventEnvelope<>(metadata, failedEnvelope);
+                        try {
+                            diskSpooler.spoolToFile(wrapped);
+                        } catch (SpoolWriteException spoolFailure) {
+                            // Kafka DLQ publish AND the emergency disk spool have both failed:
+                            // this quarantined tick has no remaining durability path. Never
+                            // silently swallow this (finding D3) -- record a critical metric so
+                            // it is alertable even though this is an async best-effort callback
+                            // with no caller left to propagate an exception to.
+                            metrics.recordSpoolWriteFailure();
+                            log.error("CRITICAL: Quarantined tick LOST -- Kafka DLQ publish failed AND fallback disk "
+                                            + "spool write failed. Token: {}",
+                                    tick.instrumentToken(), spoolFailure);
+                        }
                     }
                 });
     }

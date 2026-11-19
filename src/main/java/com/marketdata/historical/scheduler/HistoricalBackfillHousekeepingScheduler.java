@@ -2,7 +2,7 @@ package com.marketdata.historical.scheduler;
 
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.backfill.BackfillTaskCoordinator;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,12 +19,12 @@ public class HistoricalBackfillHousekeepingScheduler {
     private final HistoricalBackfillRepository repository;
     private final BackfillTaskCoordinator coordinator;
     private final ApplicationProperties properties;
-    private final KiteHistoricalClient historicalClient;
+    private final HistoricalMarketDataProvider historicalClient;
 
     public HistoricalBackfillHousekeepingScheduler(
             HistoricalBackfillRepository repository,
             BackfillTaskCoordinator coordinator,
-            KiteHistoricalClient historicalClient,
+            HistoricalMarketDataProvider historicalClient,
             ApplicationProperties properties
     ) {
         this.repository = repository;

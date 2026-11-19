@@ -1,0 +1,24 @@
+[package]
+name = "data-plane"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kite-decoder = { path = "../kite-decoder" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure-Rust Kafka client (no librdkafka/C dependency), chosen specifically because
+# the local toolchain uses the MinGW linker (no MSVC Build Tools installed) and an
+# rdkafka/librdkafka build would require a C toolchain + CMake. Documented tradeoff:
+# this crate is a legitimate, less actively maintained wire-protocol implementation;
+# fine for proving real producer connectivity in this phase, but should be
+# re-evaluated against rdkafka (via vcpkg) once MSVC tooling is available.
+kafka = { version = "0.10", default-features = false, features = ["snappy"] }
+
+[[bin]]
+name = "publish_demo"
+path = "src/bin/publish_demo.rs"
+
+[[bench]]
+name = "mapping_bench"
+harness = false

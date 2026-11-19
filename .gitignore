@@ -32,3 +32,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Garage object-storage local secrets (generated, dev-only)
+infra/garage/garage.toml
+infra/garage/meta/
+infra/garage/data/

@@ -260,9 +260,21 @@ public class SpoolReplayEngine {
         String eventType = metadata.isMissingNode()
                 ? "CANDLE_ONE_MINUTE"
                 : metadata.path("eventType").asText("CANDLE_ONE_MINUTE");
+        // Phase 3: replay must use the same canonical-id partition key the live publisher
+        // would have used, falling back to the raw token only when no canonical id was
+        // recorded at spool time (mirrors PartitionKeyResolver's live-path fallback).
+        String canonicalId = metadata.path("canonicalInstrumentId").asText(null);
+        String partitionKey = (canonicalId != null && !canonicalId.isBlank()) ? canonicalId : tokenKey;
 
         String targetTopic = resolveTopic(eventType);
-        ProducerRecord<String, Object> record = new ProducerRecord<>(targetTopic, tokenKey, root);
+        // The quarantine DLQ's normal (non-spooled) publish path sends the raw
+        // QuarantineEnvelope itself, not a metadata-wrapped envelope -- replay must
+        // preserve that exact wire shape rather than the wrapper used only to carry
+        // routing metadata through the spool file.
+        Object replayValue = "QUALITY_QUARANTINE".equals(eventType) && !root.path("payload").isMissingNode()
+                ? root.path("payload")
+                : root;
+        ProducerRecord<String, Object> record = new ProducerRecord<>(targetTopic, partitionKey, replayValue);
         KafkaTraceHeaders.add(record.headers(), metadata.path("traceId").asText(null));
         durableKafkaTemplate.send(record).get();
     }

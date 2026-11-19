@@ -24,9 +24,15 @@ public record TickEntity(
         Integer totalBuyQuantity,
         Integer totalSellQuantity,
         Instant exchangeTimestamp,
-        OrderBookDepth marketDepth
+        OrderBookDepth marketDepth,
+        // Phase 4: canonical instrument identity (Phase 1 mapping), nullable on a resolver
+        // cache miss. Deliberately excluded from the tick_id fingerprint below -- dedup
+        // identity is defined by the raw provider-observed fields, not by a derived
+        // enrichment that can itself change (e.g. late mapping sync) without the
+        // underlying tick being a different tick.
+        String canonicalInstrumentId
 ) implements Serializable {
-    private static final long serialVersionUID = 2L;
+    private static final long serialVersionUID = 3L;
 
     public TickEntity {
         Objects.requireNonNull(time, "time cannot be null");
@@ -66,12 +72,34 @@ public record TickEntity(
             Long openInterest,
             Long openInterestDayHigh,
             Long openInterestDayLow,
+            Integer totalBuyQuantity,
+            Integer totalSellQuantity,
             Instant exchangeTimestamp,
             OrderBookDepth marketDepth
     ) {
         this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
                 volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
-                null, null, exchangeTimestamp, marketDepth);
+                totalBuyQuantity, totalSellQuantity, exchangeTimestamp, marketDepth, null);
+    }
+
+    public TickEntity(
+            UUID tickId,
+            Instant time,
+            Instant systemIngressTimestamp,
+            long instrumentToken,
+            BigDecimal lastPrice,
+            Integer lastTradedQuantity,
+            Long volumeTraded,
+            BigDecimal averageTradedPrice,
+            Long openInterest,
+            Long openInterestDayHigh,
+            Long openInterestDayLow,
+            Instant exchangeTimestamp,
+            OrderBookDepth marketDepth
+    ) {
+        this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
+                volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
+                null, null, exchangeTimestamp, marketDepth, null);
     }
 
     public TickEntity(
@@ -102,7 +130,8 @@ public record TickEntity(
                 null,
                 null,
                 exchangeTimestamp,
-                marketDepth
+                marketDepth,
+                null
         );
     }
 
@@ -133,8 +162,17 @@ public record TickEntity(
                 null,
                 null,
                 exchangeTimestamp,
+                null,
                 null
         );
+    }
+
+    /** Returns a copy with the resolved canonical instrument id attached; preserves the original tickId. */
+    public TickEntity withCanonicalInstrumentId(String canonicalInstrumentId) {
+        return new TickEntity(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice,
+                lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
+                openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, marketDepth,
+                canonicalInstrumentId);
     }
 
     public static UUID computeDeterministicTickId(

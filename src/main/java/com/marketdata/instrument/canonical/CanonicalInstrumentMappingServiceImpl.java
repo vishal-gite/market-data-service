@@ -1,0 +1,273 @@
+package com.marketdata.instrument.canonical;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Default {@link CanonicalInstrumentMappingService}. Correctness notes:
+ *
+ * <ul>
+ *   <li>Canonical ids are derived deterministically ({@link CanonicalInstrumentIdGenerator}),
+ *       so canonical-instrument creation is a plain idempotent upsert, not a racy
+ *       lookup-then-insert.
+ *   <li>Per-(provider, providerInstrumentId) registrations are serialized via a small
+ *       lock stripe (mirroring the pattern already used in
+ *       {@code MarketDataQualityValidatorImpl#tokenLocks}) so that "read active mapping,
+ *       decide duplicate/update, write new row + sync log entry" is atomic with respect
+ *       to concurrent registrations of the SAME key, while unrelated keys never contend.
+ *   <li>{@link ProviderInstrumentMapping#isResolvableAt} is the single gate used by
+ *       {@link #resolveCanonicalId}: an ACTIVE-but-INVALID or expired row is never
+ *       resolvable, only auditable.
+ * </ul>
+ */
+@Service
+public class CanonicalInstrumentMappingServiceImpl implements CanonicalInstrumentMappingService {
+
+    private final CanonicalInstrumentRepository canonicalInstrumentRepository;
+    private final ProviderInstrumentMappingRepository mappingRepository;
+    private final ApplicationEventPublisher eventPublisher;
+    private final Object[] keyLocks = new Object[1024];
+
+    public CanonicalInstrumentMappingServiceImpl(
+            CanonicalInstrumentRepository canonicalInstrumentRepository,
+            ProviderInstrumentMappingRepository mappingRepository,
+            ApplicationEventPublisher eventPublisher
+    ) {
+        this.canonicalInstrumentRepository = canonicalInstrumentRepository;
+        this.mappingRepository = mappingRepository;
+        this.eventPublisher = eventPublisher;
+        for (int i = 0; i < keyLocks.length; i++) {
+            keyLocks[i] = new Object();
+        }
+    }
+
+    private Object lockFor(ProviderName provider, String providerInstrumentId) {
+        int hash = (provider.name() + "|" + providerInstrumentId).hashCode();
+        int idx = Math.floorMod(hash, keyLocks.length);
+        return keyLocks[idx];
+    }
+
+    /**
+     * Registers (or idempotently re-confirms) one provider-instrument mapping.
+     *
+     * <p><b>Finding C1 fix:</b> this method performs several separate repository
+     * writes (close previous mapping, insert new mapping version, append sync-log
+     * entry). Each of those repository methods is individually {@code @Transactional}
+     * with Spring's default {@code REQUIRED} propagation, so without an enclosing
+     * transaction here they would each commit as independent, non-atomic
+     * transactions -- a crash between them could leave the previous mapping closed
+     * with no replacement, or a mapping row with no corresponding sync-log entry
+     * (silently breaking Rust sidecar delta sync). Wrapping the whole method in a
+     * single {@code @Transactional} boundary makes the inner calls join this one
+     * transaction instead of each committing independently, so the entire mutation
+     * is atomic: all of it commits, or none of it does. The in-process lock stripe
+     * remains in place to serialize concurrent Java-side registrations of the same
+     * key; the transaction boundary additionally protects against partial failure
+     * and multi-instance deployments relying on the database's own guarantees.
+     */
+    @Override
+    @Transactional
+    public MappingRegistrationResult registerMapping(MappingRegistrationRequest request) {
+        synchronized (lockFor(request.provider(), request.providerInstrumentId())) {
+            MappingValidationResult validation = validate(request.attributes());
+            UUID canonicalId = CanonicalInstrumentIdGenerator.generate(request.attributes());
+            Instant now = Instant.now();
+
+            // An invalid registration never creates/persists a canonical_instruments row —
+            // the DB's own CHECK constraints must never be asked to accept malformed
+            // financial data. The in-memory CanonicalInstrument is still constructed purely
+            // so the caller gets a fully-formed result to inspect/log, but it is NOT
+            // guaranteed findable via canonicalInstrumentRepository.findById afterwards when
+            // validation failed, and the mapping row itself stores a null canonical id.
+            boolean createdCanonical = false;
+            if (validation.isValid()) {
+                createdCanonical = canonicalInstrumentRepository.upsertIfAbsent(toCanonicalInstrument(canonicalId, request.attributes(), now));
+            }
+            CanonicalInstrument canonicalInstrument = validation.isValid()
+                    ? canonicalInstrumentRepository.findById(canonicalId)
+                        .orElseThrow(() -> new IllegalStateException("canonical instrument vanished immediately after upsert: " + canonicalId))
+                    : toCanonicalInstrument(canonicalId, request.attributes(), now);
+
+            UUID persistedCanonicalId = validation.isValid() ? canonicalId : null;
+
+            Optional<ProviderInstrumentMapping> existingActive =
+                    mappingRepository.findActiveMapping(request.provider(), request.providerInstrumentId());
+
+            if (existingActive.isPresent()) {
+                ProviderInstrumentMapping current = existingActive.get();
+                boolean sameTarget = java.util.Objects.equals(current.canonicalInstrumentId(), persistedCanonicalId);
+                boolean sameValidation = current.validationStatus() == validation.status();
+                if (sameTarget && sameValidation) {
+                    // Duplicate mapping: idempotent no-op. No new version, no sync log entry,
+                    // no error — re-registering the same fact must never be treated as a conflict.
+                    return new MappingRegistrationResult(current, canonicalInstrument, createdCanonical, false, current.mappingVersion());
+                }
+                // Mapping update / version transition: close out the old row and insert a new,
+                // higher-versioned one pointing at the (possibly different) canonical instrument.
+                mappingRepository.closeMapping(current.id(), now, MappingStatus.SUPERSEDED);
+            }
+
+            long nextVersion = mappingRepository.nextMappingVersion(request.provider(), request.providerInstrumentId());
+            ProviderInstrumentMapping newMapping = new ProviderInstrumentMapping(
+                    0L,
+                    request.provider(),
+                    request.providerInstrumentId(),
+                    persistedCanonicalId,
+                    request.attributes().exchange(),
+                    request.attributes().segment(),
+                    nextVersion,
+                    now,
+                    null,
+                    request.mappingSource(),
+                    MappingStatus.ACTIVE,
+                    validation.status(),
+                    validation.violations(),
+                    now
+            );
+            ProviderInstrumentMapping inserted = mappingRepository.insert(newMapping);
+
+            MappingEntryStatus syncStatus = validation.isValid() ? MappingEntryStatus.ACTIVE : MappingEntryStatus.REVOKED;
+            String syncCanonicalId = validation.isValid() ? canonicalId.toString() : null;
+            long syncVersion = mappingRepository.appendSyncLog(request.provider(), request.providerInstrumentId(), syncCanonicalId, syncStatus);
+
+            MappingRegistrationResult result = new MappingRegistrationResult(inserted, canonicalInstrument, createdCanonical, true, syncVersion);
+            eventPublisher.publishEvent(new MappingChangedEvent(syncVersion, result));
+            return result;
+        }
+    }
+
+    @Override
+    public Optional<UUID> resolveCanonicalId(ProviderName provider, String providerInstrumentId, Instant asOf) {
+        return mappingRepository.findActiveMapping(provider, providerInstrumentId)
+                .filter(mapping -> mapping.isResolvableAt(asOf))
+                .map(ProviderInstrumentMapping::canonicalInstrumentId);
+    }
+
+    /**
+     * Finding C2 fix: {@code currentSyncVersion()} and {@code findAllActive()} are two
+     * separate SQL statements. Under Postgres's default READ COMMITTED isolation each
+     * statement gets its own fresh snapshot, so a mapping change committed by another
+     * transaction between these two calls could produce a version that does not
+     * actually correspond to the rows read (or vice versa). {@code REPEATABLE_READ} in
+     * Postgres is full snapshot isolation: every statement in this transaction sees
+     * the same consistent snapshot of the database, regardless of call order, so the
+     * returned version and rows are guaranteed to represent one consistent state.
+     */
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public MappingSnapshot buildFullSnapshot() {
+        long version = mappingRepository.currentSyncVersion();
+        List<MappingSnapshotEntry> entries = new ArrayList<>();
+        Instant now = Instant.now();
+        for (ProviderInstrumentMapping mapping : mappingRepository.findAllActive()) {
+            if (mapping.isResolvableAt(now)) {
+                entries.add(new MappingSnapshotEntry(
+                        mapping.provider(),
+                        mapping.providerInstrumentId(),
+                        mapping.canonicalInstrumentId().toString(),
+                        MappingEntryStatus.ACTIVE
+                ));
+            }
+        }
+        return new MappingSnapshot(version, entries);
+    }
+
+    @Override
+    public Optional<MappingDelta> buildDeltaSince(long baseVersion) {
+        List<MappingSyncLogRow> rows = mappingRepository.findSyncLogSince(baseVersion);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        List<MappingSnapshotEntry> entries = new ArrayList<>(rows.size());
+        long newVersion = baseVersion;
+        for (MappingSyncLogRow row : rows) {
+            entries.add(new MappingSnapshotEntry(
+                    row.provider(),
+                    row.providerInstrumentId(),
+                    row.canonicalInstrumentId(),
+                    row.entryStatus()
+            ));
+            newVersion = Math.max(newVersion, row.syncVersion());
+        }
+        return Optional.of(new MappingDelta(baseVersion, newVersion, entries));
+    }
+
+    @Override
+    public long currentSyncVersion() {
+        return mappingRepository.currentSyncVersion();
+    }
+
+    private static CanonicalInstrument toCanonicalInstrument(UUID canonicalId, CanonicalInstrumentAttributes attributes, Instant now) {
+        return new CanonicalInstrument(
+                canonicalId,
+                attributes.instrumentClass(),
+                attributes.underlying(),
+                attributes.expiryDate(),
+                attributes.strikePrice(),
+                attributes.optionType(),
+                attributes.exchange(),
+                attributes.segment(),
+                attributes.lotSize(),
+                attributes.tickSize(),
+                attributes.tradingSymbol(),
+                CanonicalInstrumentStatus.ACTIVE,
+                attributes.contractValidFrom(),
+                attributes.contractValidTo(),
+                now,
+                now
+        );
+    }
+
+    /**
+     * Structural validation (mandate: "unknown instruments are rejected or
+     * quarantined"). This does not reject the HTTP/call-level request — the
+     * mapping is still persisted (as INVALID) for audit — it only controls
+     * whether the resulting mapping can ever resolve.
+     */
+    static MappingValidationResult validate(CanonicalInstrumentAttributes attributes) {
+        List<String> violations = new ArrayList<>();
+        if (attributes.exchange() == null || attributes.exchange().isBlank()) {
+            violations.add("exchange is required");
+        }
+        if (attributes.segment() == null || attributes.segment().isBlank()) {
+            violations.add("segment is required");
+        }
+        if (attributes.tradingSymbol() == null || attributes.tradingSymbol().isBlank()) {
+            violations.add("tradingSymbol is required");
+        }
+        if (attributes.lotSize() <= 0) {
+            violations.add("lotSize must be strictly positive");
+        }
+        if (attributes.tickSize() == null || attributes.tickSize().signum() <= 0) {
+            violations.add("tickSize must be strictly positive");
+        }
+        boolean isDerivative = attributes.instrumentClass() == InstrumentClass.FUTURE
+                || attributes.instrumentClass() == InstrumentClass.OPTION;
+        if (isDerivative && attributes.expiryDate() == null) {
+            violations.add(attributes.instrumentClass() + " requires expiryDate");
+        }
+        if (attributes.instrumentClass() == InstrumentClass.OPTION
+                && (attributes.strikePrice() == null || attributes.strikePrice().signum() <= 0)) {
+            violations.add("OPTION requires a strictly positive strikePrice");
+        }
+        if (attributes.instrumentClass() == InstrumentClass.OPTION && attributes.optionType() == null) {
+            violations.add("OPTION requires optionType");
+        }
+        if (!isDerivative && (attributes.expiryDate() != null || attributes.strikePrice() != null || attributes.optionType() != null)) {
+            violations.add(attributes.instrumentClass() + " must not carry derivative attributes");
+        }
+        if (attributes.instrumentClass() == InstrumentClass.FUTURE
+                && (attributes.strikePrice() != null || attributes.optionType() != null)) {
+            violations.add("FUTURE must not have strikePrice/optionType");
+        }
+        return violations.isEmpty() ? MappingValidationResult.valid() : MappingValidationResult.invalid(violations);
+    }
+}

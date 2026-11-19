@@ -50,7 +50,7 @@ public class KafkaDurableEventPublisher implements KafkaEventPublisher<CandleBar
     public CompletableFuture<PublishReceipt> publish(MarketEventEnvelope<CandleBar> envelope) {
         long startNanos = System.nanoTime();
         long token = envelope.metadata().instrumentToken();
-        String partitionKey = String.valueOf(token);
+        String partitionKey = PartitionKeyResolver.resolve(envelope.metadata(), metrics);
         String targetTopic = resolveTargetTopic(envelope);
 
         if (!circuitBreaker.allowExecution()) {

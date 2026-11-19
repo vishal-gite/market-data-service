@@ -38,4 +38,23 @@ class JdbcHistoricalBackfillRepositoryTest {
         assertTrue(sql.getValue().contains("data_source <> 'LIVE'"));
         assertTrue(sql.getValue().contains("is_synthetic = TRUE"));
     }
+
+    @Test
+    void cancelJobOnlyTransitionsNonTerminalJobsAndReturnsWhetherItDidSo() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc);
+        java.util.UUID jobId = java.util.UUID.randomUUID();
+
+        when(jdbc.update(anyString(), any(MapSqlParameterSource.class))).thenReturn(1);
+        assertTrue(repository.cancelJob(jobId));
+
+        var sql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(sql.capture(), any(MapSqlParameterSource.class));
+        assertTrue(sql.getValue().contains("state = 'CANCELLED'"));
+        assertTrue(sql.getValue().contains("state NOT IN ('COMPLETED', 'CANCELLED')"));
+
+        reset(jdbc);
+        when(jdbc.update(anyString(), any(MapSqlParameterSource.class))).thenReturn(0);
+        assertTrue(!repository.cancelJob(jobId));
+    }
 }

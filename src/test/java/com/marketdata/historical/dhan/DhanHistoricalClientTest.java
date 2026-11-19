@@ -7,7 +7,7 @@ import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.HistoricalTestProperties;
 import com.marketdata.historical.client.HistoricalClientException;
 import com.marketdata.historical.client.HistoricalApiClientFactory;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.client.KiteHistoricalClientImpl;
 import com.marketdata.historical.dhan.DhanHistoricalProviderHealthIndicator;
 import com.marketdata.historical.model.HistoricalInterval;
@@ -74,7 +74,7 @@ class DhanHistoricalClientTest {
                 .run(context -> {
                     assertTrue(context.containsBean(KiteHistoricalClientImpl.class.getName()));
                     assertFalse(context.containsBean(DhanHistoricalClient.class.getName()));
-                    assertInstanceOf(KiteHistoricalClientImpl.class, context.getBean(KiteHistoricalClient.class));
+                    assertInstanceOf(KiteHistoricalClientImpl.class, context.getBean(HistoricalMarketDataProvider.class));
                 });
     }
 
@@ -509,7 +509,8 @@ class DhanHistoricalClientTest {
         ApplicationProperties base = HistoricalTestProperties.create();
         return new ApplicationProperties(
                 new ApplicationProperties.Provider("dhan", base.provider().kite(),
-                        new ApplicationProperties.Dhan(enabled, token, unit, epoch, boundary, timezone, rate)),
+                        new ApplicationProperties.Dhan(enabled, token, unit, epoch, boundary, timezone, rate,
+                                false, "", "", 0, 0, "", "")),
                 base.ingestion(), base.buffer(), base.health(), base.historical());
     }
 

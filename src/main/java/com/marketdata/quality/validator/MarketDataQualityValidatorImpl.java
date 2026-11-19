@@ -91,54 +91,76 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
     @Override
     public QualityCheckResult validate(NormalizedTick tick, String pipelineSource, Instrument instrument) {
         long startNanos = System.nanoTime();
+        LockedOutcome outcome;
 
         try {
             synchronized (tokenLocks[(Long.hashCode(tick.instrumentToken()) & Integer.MAX_VALUE) % tokenLocks.length]) {
                 Identity identity = Identity.from(instrument, tick.instrumentToken());
                 if (identity == null) {
-                    return reject(tick, pipelineSource, QualityViolationType.INSTRUMENT_IDENTITY_UNAVAILABLE,
+                    outcome = reject(tick, QualityViolationType.INSTRUMENT_IDENTITY_UNAVAILABLE,
                             "Missing, inactive or ambiguous instrument identity or master version");
-                }
-                AcceptedState previous = tokenStates.get(tick.instrumentToken());
-                if (previous != null && !previous.identity().equals(identity)) {
-                    return reject(tick, pipelineSource, QualityViolationType.INSTRUMENT_IDENTITY_CHANGED,
-                            "Instrument identity differs from the accepted token binding");
-                }
-                boolean reserved = previous == null;
-                if (reserved && !admission.tryAcquire()) {
-                    return reject(tick, pipelineSource, QualityViolationType.QUALITY_STATE_CAPACITY_EXCEEDED,
-                            "Quality state capacity reached; existing baselines retained");
-                }
-                try {
-                    return validateLocked(tick, pipelineSource, identity, instrument.versionId(), previous);
-                } finally {
-                    if (reserved && !tokenStates.containsKey(tick.instrumentToken())) {
-                        admission.release();
+                } else {
+                    AcceptedState previous = tokenStates.get(tick.instrumentToken());
+                    if (previous != null && !previous.identity().equals(identity)) {
+                        outcome = reject(tick, QualityViolationType.INSTRUMENT_IDENTITY_CHANGED,
+                                "Instrument identity differs from the accepted token binding");
+                    } else {
+                        boolean reserved = previous == null;
+                        if (reserved && !admission.tryAcquire()) {
+                            outcome = reject(tick, QualityViolationType.QUALITY_STATE_CAPACITY_EXCEEDED,
+                                    "Quality state capacity reached; existing baselines retained");
+                        } else {
+                            try {
+                                outcome = validateLocked(tick, identity, instrument.versionId(), previous);
+                            } finally {
+                                if (reserved && !tokenStates.containsKey(tick.instrumentToken())) {
+                                    admission.release();
+                                }
+                            }
+                        }
                     }
                 }
             }
         } finally {
             metrics.recordValidationExecutionNanos(System.nanoTime() - startNanos);
         }
+
+        // G10 fix: the Kafka DLQ publish for a quarantined tick is dispatched here,
+        // after the per-instrument stripe lock has been released, instead of while
+        // holding it (as it previously was, inline inside reject()/validateLocked()).
+        // Record-buffering/serialization work (and any blocking on a full producer
+        // buffer) can no longer serialize unrelated instruments sharing the same lock
+        // stripe. `publishToQuarantine` preserves the exact prior publish decision per
+        // branch (e.g. duplicate-payload drops are quarantined but were never, and
+        // still are not, sent to the DLQ topic) - only `isQuarantined()` changed scope,
+        // not which branches publish.
+        if (outcome.publishToQuarantine()) {
+            quarantineHandler.handleQuarantine(tick, outcome.result().violations(), pipelineSource);
+        }
+        return outcome.result();
     }
 
-    private QualityCheckResult reject(NormalizedTick tick, String source, QualityViolationType type, String message) {
+    private record LockedOutcome(QualityCheckResult result, boolean publishToQuarantine) {
+        static LockedOutcome of(QualityCheckResult result, boolean publishToQuarantine) {
+            return new LockedOutcome(result, publishToQuarantine);
+        }
+    }
+
+    private LockedOutcome reject(NormalizedTick tick, QualityViolationType type, String message) {
         QualityViolationRecord violation = new QualityViolationRecord(type, ValidationSeverity.CRITICAL,
                 "IDENTITY_OR_CAPACITY", message, "REJECTED", "VERIFIED_IDENTITY_AND_CAPACITY");
         metrics.recordViolation(type);
         metrics.recordTickQuarantined();
-        List<QualityViolationRecord> violations = List.of(violation);
-        quarantineHandler.handleQuarantine(tick, violations, source);
-        return QualityCheckResult.quarantine(violations);
+        return LockedOutcome.of(QualityCheckResult.quarantine(List.of(violation)), true);
     }
 
-    private QualityCheckResult validateLocked(NormalizedTick tick, String pipelineSource, Identity identity,
-                                               UUID masterVersion, AcceptedState previous) {
+    private LockedOutcome validateLocked(NormalizedTick tick, Identity identity,
+                                          UUID masterVersion, AcceptedState previous) {
         if (deduplicator.isDuplicate(tick)) {
             metrics.recordDuplicateDropped();
-            return QualityCheckResult.quarantine(List.of(new QualityViolationRecord(
+            return LockedOutcome.of(QualityCheckResult.quarantine(List.of(new QualityViolationRecord(
                     QualityViolationType.DUPLICATE_TICK_PAYLOAD, ValidationSeverity.INFO, "DEDUPLICATOR",
-                    "Identical payload retransmitted by broker", "DUPLICATE", "UNIQUE")));
+                    "Identical payload retransmitted by broker", "DUPLICATE", "UNIQUE"))), false);
         }
 
         TickSanityState prevState = previous != null ? previous.tick() : null;
@@ -151,9 +173,7 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
                             + ", ingress=" + prevState.lastIngressTimestamp());
             metrics.recordViolation(violation.violationType());
             metrics.recordTickQuarantined();
-            List<QualityViolationRecord> violations = List.of(violation);
-            quarantineHandler.handleQuarantine(tick, violations, pipelineSource);
-            return QualityCheckResult.quarantine(violations);
+            return LockedOutcome.of(QualityCheckResult.quarantine(List.of(violation)), true);
         }
         List<QualityViolationRecord> violations = new ArrayList<>();
         boolean isCritical = false;
@@ -183,13 +203,14 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
         }
         if (isCritical) {
             metrics.recordTickQuarantined();
-            quarantineHandler.handleQuarantine(tick, violations, pipelineSource);
-            return QualityCheckResult.quarantine(violations);
+            return LockedOutcome.of(QualityCheckResult.quarantine(violations), true);
         }
         updateState(tick, prevState, identity, masterVersion);
         deduplicator.recordAccepted(tick);
         metrics.recordTickPassed();
-        return violations.isEmpty() ? QualityCheckResult.valid() : QualityCheckResult.warning(violations);
+        return LockedOutcome.of(
+                violations.isEmpty() ? QualityCheckResult.valid() : QualityCheckResult.warning(violations),
+                false);
     }
 
     private boolean isOutOfOrder(NormalizedTick tick, TickSanityState previous) {

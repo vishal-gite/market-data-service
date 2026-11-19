@@ -24,4 +24,13 @@ public interface HistoricalBackfillRepository {
     java.util.List<BackfillChunkFailure> findFailedChunks(UUID jobId);
     void recordChunkAudit(UUID chunkId, UUID jobId, long token, Instant from, Instant to, int count, long durationMs, String status, String failureReason);
     void batchUpsertHistoricalCandles(Collection<HistoricalCandleRecord> candles);
+
+    /**
+     * Atomically transitions a job to {@code CANCELLED} unless it is already in a
+     * terminal state ({@code COMPLETED} or {@code CANCELLED}).
+     *
+     * @return {@code true} if the job was transitioned by this call, {@code false} if
+     *         it was already terminal (and therefore left unchanged).
+     */
+    boolean cancelJob(UUID jobId);
 }

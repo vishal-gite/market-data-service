@@ -66,6 +66,13 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
         } catch (SQLException ignored) {
         }
 
+        String canonicalInstrumentId = null;
+        try {
+            Object canonicalRaw = rs.getObject("canonical_instrument_id");
+            canonicalInstrumentId = canonicalRaw != null ? canonicalRaw.toString() : null;
+        } catch (SQLException ignored) {
+        }
+
         return new TickEntity(
                 tickId,
                 time,
@@ -81,7 +88,8 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                 rs.getObject("total_buy_quantity", Integer.class),
                 rs.getObject("total_sell_quantity", Integer.class),
                 exchangeTime,
-                deserializeDepth(rs)
+                deserializeDepth(rs),
+                canonicalInstrumentId
         );
     };
 
@@ -112,6 +120,18 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
         }
     }
 
+    private UUID parseCanonicalId(String canonicalInstrumentId) {
+        if (canonicalInstrumentId == null || canonicalInstrumentId.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(canonicalInstrumentId);
+        } catch (IllegalArgumentException e) {
+            log.warn("Ignoring malformed canonical_instrument_id '{}' on tick persist (not a UUID)", canonicalInstrumentId);
+            return null;
+        }
+    }
+
     @Override
     @Transactional
     public int batchInsertTicks(Collection<TickEntity> ticks) {
@@ -126,8 +146,9 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                 tick_id, time, system_ingress_time, instrument_token, last_price,
                 last_traded_quantity, volume_traded, average_traded_price,
                 open_interest, open_interest_day_high, open_interest_day_low,
-                total_buy_quantity, total_sell_quantity, exchange_timestamp, market_depth
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                total_buy_quantity, total_sell_quantity, exchange_timestamp, market_depth,
+                canonical_instrument_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
             ON CONFLICT (time, instrument_token, tick_id) DO NOTHING
         """;
 
@@ -156,6 +177,8 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                     } else {
                         ps.setNull(15, Types.VARCHAR);
                     }
+                    UUID canonicalId = parseCanonicalId(t.canonicalInstrumentId());
+                    ps.setObject(16, canonicalId, Types.OTHER);
                 }
         );
 

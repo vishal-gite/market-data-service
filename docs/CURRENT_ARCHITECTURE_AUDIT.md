@@ -15,7 +15,7 @@ verified against the source tree at
 | Package | Responsibility | Representative classes |
 |---|---|---|
 | `connectivity` | WebSocket lifecycle, reconnect, heartbeat, health | `WebSocketConnectionManagerImpl`, `JavaNetKiteWebSocketClient`, `ReconnectManager`, `ConnectionHealthMonitorImpl` |
-| `ingestion` | Frame→packet queueing and binary decode | `MarketDataIngestionServiceImpl`, `BoundedDisruptorBuffer`, `IngestionPipeline`/`IngestionWorker`, `KiteBinaryPacketDecoder` |
+| `ingestion` | Frame→packet queueing and binary decode | `MarketDataIngestionServiceImpl`, `BoundedQueueIngestionBuffer`, `IngestionPipeline`/`IngestionWorker`, `KiteBinaryPacketDecoder` |
 | `instrument` | Instrument master sync + in-memory resolution | `InstrumentMasterServiceImpl`, `InMemoryInstrumentResolver`, `KiteInstrumentProvider` |
 | `normalization` | Raw packet → domain tick normalization | `MarketDataNormalizationServiceImpl`, `DefaultTickNormalizationMapper`, `SegmentPriceUnitConverter` |
 | `quality` | Dedup, ordering, rule/anomaly validation, quarantine | `MarketDataQualityValidatorImpl`, `MemoryBoundedTickDeduplicator`, `PriceVelocityTracker`, `KafkaDlqQuarantineHandler` |
@@ -49,7 +49,7 @@ activated — consistent with the deferred-integration requirement.
 Kite WebSocket (binary frames)
   → WebSocketFrameListener (fragment reassembly, 64 KB cap)
   → MarketDataIngestionServiceImpl (wrap in RawPacketEnvelope, non-blocking enqueue)
-  → BoundedDisruptorBuffer (ArrayBlockingQueue, drop-when-full)
+  → BoundedQueueIngestionBuffer (ArrayBlockingQueue, drop-when-full)
   → IngestionWorker (batch drain ≤256, KiteBinaryPacketDecoder.decode)
   → KiteMarketDataAdapter (publish RawQuotePacket as Spring ApplicationEvent)
   → NormalizationPipelineListener → MarketDataNormalizationServiceImpl
@@ -71,7 +71,7 @@ Kite WebSocket (binary frames)
 | Stage | Class | Threading | Data structure | Bound | Failure handling |
 |---|---|---|---|---|---|
 | Frame receipt | `WebSocketFrameListener` | JDK WebSocket callback thread | `ByteArrayOutputStream(4096)` | 64 KB message cap | reconnect triggered on error/close |
-| Ingestion queue | `MarketDataIngestionServiceImpl` / `BoundedDisruptorBuffer` | non-blocking `offer` from callback thread | `ArrayBlockingQueue<RawPacketEnvelope>` | configured capacity (`ring-buffer-size: 65536`) | drop + counter (`RING_BUFFER_DROPPED`), no backpressure to socket |
+| Ingestion queue | `MarketDataIngestionServiceImpl` / `BoundedQueueIngestionBuffer` | non-blocking `offer` from callback thread | `ArrayBlockingQueue<RawPacketEnvelope>` | configured capacity (`ring-buffer-size: 65536`) | drop + counter (`RING_BUFFER_DROPPED`), no backpressure to socket |
 | Decode | `IngestionWorker` + `KiteBinaryPacketDecoder` | `Executors.newFixedThreadPool(worker-threads: 4)` | batch `ArrayList` (≤256), per-tick `RawQuotePacket`/`RawMarketDepth`/depth-level allocations | packet count from 16-bit frame header; msg size bounded upstream | malformed subpacket caught and skipped per-packet |
 | Normalization | `MarketDataNormalizationServiceImpl` | inline on event-listener thread (synchronous w.r.t. candle aggregation) | `BigDecimal` price conversions, immutable records per tick | n/a | instrument-not-found → handled by resolver contract |
 | Quality/dedup | `MarketDataQualityValidatorImpl` | 1,024 striped locks, `ConcurrentHashMap<Long,AcceptedState>` | semaphore-bounded to 262,144 tracked instruments | rejects route to Kafka DLQ via `KafkaDlqQuarantineHandler` |
@@ -158,3 +158,4 @@ in-repo validation that consumer-side partitioning/ordering assumptions hold.
 
 This document is the factual baseline. See `ARCHITECTURE_GAP_ANALYSIS.md` for prioritized
 findings, risk ratings, and recommendations derived from it.
+

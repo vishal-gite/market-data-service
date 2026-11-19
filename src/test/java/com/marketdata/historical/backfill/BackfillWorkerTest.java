@@ -1,7 +1,7 @@
 package com.marketdata.historical.backfill;
 
 import com.marketdata.historical.client.HistoricalClientException;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalCandleRecord;
@@ -22,7 +22,7 @@ class BackfillWorkerTest {
 
     @Test
     void retriesTransientFailuresAndPersistsSuccessfulChunk() {
-        KiteHistoricalClient client = mock(KiteHistoricalClient.class);
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
         BackfillJobProgress job = job();
         HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
@@ -43,7 +43,7 @@ class BackfillWorkerTest {
 
     @Test
     void resumesBySkippingPreviouslySuccessfulChunkAndContinuesAfterPartialFailure() {
-        KiteHistoricalClient client = mock(KiteHistoricalClient.class);
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
         BackfillJobProgress job = job();
         HistoricalChunkWindow completed = chunk(0, "2024-01-01T09:15:00Z");
@@ -63,6 +63,20 @@ class BackfillWorkerTest {
         verify(repository, times(2)).reconcileJobProgress(
                 eq(job.jobId()), eq(BackfillJobState.PARTIALLY_FAILED), anyString()
         );
+    }
+
+    @Test
+    void stopsProcessingAndPersistsCancelledStateWhenCancellationIsRequested() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> true, null, null).run();
+
+        verify(client, never()).fetchCandles(anyLong(), any(), any(), any(), anyBoolean(), anyBoolean());
+        verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.CANCELLED, "Cancelled by operator");
     }
 
     private BackfillJobProgress job() {

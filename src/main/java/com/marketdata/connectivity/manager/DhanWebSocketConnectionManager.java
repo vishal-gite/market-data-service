@@ -1,0 +1,305 @@
+package com.marketdata.connectivity.manager;
+
+import com.marketdata.auth.service.DhanAuthService;
+import com.marketdata.config.application.ApplicationProperties;
+import com.marketdata.config.application.ApplicationProperties.DhanSubscriptionMode;
+import com.marketdata.connectivity.connection.WebSocketConnection;
+import com.marketdata.connectivity.dhan.DhanConnectionStateManager;
+import com.marketdata.connectivity.dhan.DhanConnectionStateManager.DhanConnectionStateChangedEvent;
+import com.marketdata.connectivity.dhan.DhanFeedDisconnect;
+import com.marketdata.connectivity.dhan.DhanFeedDisconnectedEvent;
+import com.marketdata.connectivity.dhan.DhanInstrumentKey;
+import com.marketdata.connectivity.model.ConnectionIdentifier;
+import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.reconnect.ReconnectManager;
+import com.marketdata.connectivity.websocket.DhanWebSocketClient;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Connection lifecycle for the DhanHQ v2 Live Market Feed, modelled on
+ * {@link WebSocketConnectionManagerImpl} (connect, backoff reconnect via the shared
+ * {@link ReconnectManager}, subscription replay after reconnect).
+ *
+ * <p>Intentionally does NOT implement {@link WebSocketConnectionManager}: that interface
+ * is injected by type into Kite-specific beans, and a second implementation would make
+ * that injection ambiguous. Dhan connections ({@code DHAN_WS_CONN_n}) are also kept out of
+ * the shared Kite {@code ConnectionRegistry}, and their state events are scoped through
+ * {@link DhanConnectionStateManager}, so nothing here can affect the Kite path.</p>
+ *
+ * <p>Subscriptions are held in memory (allocated across up to
+ * {@code max-websocket-connections} connections, at most {@code max-tokens-per-connection}
+ * each - Dhan documents 5 and 5000) and replayed after every (re)connect. Wiring the
+ * persistent subscription engine to Dhan is out of scope for this phase.</p>
+ *
+ * <p>Inert unless {@code marketdata.provider.dhan.live-feed-enabled=true}.</p>
+ */
+@Service
+public class DhanWebSocketConnectionManager {
+
+    private static final Logger log = LoggerFactory.getLogger(DhanWebSocketConnectionManager.class);
+    public static final String CONNECTION_ID_PREFIX = "DHAN_WS_CONN_";
+
+    private final DhanWebSocketClient webSocketClient;
+    private final DhanConnectionStateManager stateManager;
+    private final ReconnectManager reconnectManager;
+    private final DhanAuthService authService;
+    private final ApplicationProperties.Dhan config;
+    private final Map<ConnectionIdentifier, WebSocketConnection> connections = new LinkedHashMap<>();
+    private final Map<ConnectionIdentifier, Set<DhanInstrumentKey>> allocations = new ConcurrentHashMap<>();
+    private final Set<ConnectionIdentifier> suspended = ConcurrentHashMap.newKeySet();
+    private final Set<ConnectionIdentifier> operatorReconnects = ConcurrentHashMap.newKeySet();
+    private volatile boolean shuttingDown;
+
+    public DhanWebSocketConnectionManager(
+            DhanWebSocketClient webSocketClient,
+            DhanConnectionStateManager stateManager,
+            DhanAuthService authService,
+            ApplicationProperties properties
+    ) {
+        this(webSocketClient, stateManager, new ReconnectManager(stateManager.delegate()), authService, properties);
+    }
+
+    DhanWebSocketConnectionManager(
+            DhanWebSocketClient webSocketClient,
+            DhanConnectionStateManager stateManager,
+            ReconnectManager reconnectManager,
+            DhanAuthService authService,
+            ApplicationProperties properties
+    ) {
+        this.webSocketClient = webSocketClient;
+        this.stateManager = stateManager;
+        this.reconnectManager = reconnectManager;
+        this.authService = authService;
+        this.config = properties.provider().dhan();
+        int connectionCount = config.liveFeedEnabled() ? config.maxWebsocketConnections() : 0;
+        for (int i = 0; i < connectionCount; i++) {
+            ConnectionIdentifier id = ConnectionIdentifier.of(CONNECTION_ID_PREFIX + i);
+            connections.put(id, new WebSocketConnection(id));
+            allocations.put(id, Collections.synchronizedSet(new LinkedHashSet<>()));
+        }
+    }
+
+    public boolean isLiveFeedEnabled() {
+        return config.liveFeedEnabled();
+    }
+
+    public DhanSubscriptionMode subscriptionMode() {
+        return DhanSubscriptionMode.parse(config.subscriptionMode());
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void onApplicationReady() {
+        if (!isLiveFeedEnabled()) {
+            log.info("Dhan live feed disabled (marketdata.provider.dhan.live-feed-enabled=false); not connecting.");
+            return;
+        }
+        startConnections();
+    }
+
+    public CompletableFuture<Void> startConnections() {
+        if (!isLiveFeedEnabled()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        Optional<String> token = authService.getAccessToken();
+        Optional<String> clientId = authService.getClientId();
+        if (token.isEmpty() || clientId.isEmpty()) {
+            log.error("CANNOT START DHAN WEBSOCKET CONNECTIONS: static access token / client id missing, malformed or rejected.");
+            connections.values().forEach(conn ->
+                    stateManager.transitionState(conn, ConnectionState.SUSPENDED, "No usable Dhan credentials"));
+            return CompletableFuture.completedFuture(null);
+        }
+        List<CompletableFuture<Void>> futures = connections.values().stream()
+                .map(conn -> connectConnection(conn, token.get(), clientId.get()))
+                .toList();
+        return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+    }
+
+    public List<WebSocketConnection> getConnections() {
+        return List.copyOf(connections.values());
+    }
+
+    public Optional<WebSocketConnection> getConnection(ConnectionIdentifier id) {
+        return id == null ? Optional.empty() : Optional.ofNullable(connections.get(id));
+    }
+
+    public Optional<WebSocketConnection> getPrimaryConnection() {
+        return connections.values().stream().findFirst();
+    }
+
+    /** Instruments currently allocated to {@code id} (snapshot). */
+    public Set<DhanInstrumentKey> allocatedInstruments(ConnectionIdentifier id) {
+        Set<DhanInstrumentKey> set = allocations.get(id);
+        if (set == null) {
+            return Set.of();
+        }
+        synchronized (set) {
+            return Set.copyOf(set);
+        }
+    }
+
+    /**
+     * Allocates the instruments to connections with spare capacity and sends the subscribe
+     * request on every allocated connection that is currently CONNECTED (the rest are sent
+     * on connect/replay).
+     *
+     * @throws IllegalStateException if the configured connection/instrument capacity is exhausted
+     */
+    public synchronized void subscribe(Collection<DhanInstrumentKey> instruments) {
+        Map<ConnectionIdentifier, List<DhanInstrumentKey>> newlyAllocated = new LinkedHashMap<>();
+        List<DhanInstrumentKey> pending = new LinkedHashSet<>(instruments).stream().filter(key -> !isAllocated(key)).toList();
+        long freeCapacity = allocations.values().stream()
+                .mapToLong(set -> config.maxTokensPerConnection() - set.size())
+                .sum();
+        if (pending.size() > freeCapacity) {
+            throw new IllegalStateException("Dhan subscription capacity exhausted: " + pending.size()
+                    + " new instruments requested, " + freeCapacity + " free (" + connections.size()
+                    + " connections x " + config.maxTokensPerConnection() + " instruments)");
+        }
+        for (DhanInstrumentKey key : pending) {
+            ConnectionIdentifier target = connections.keySet().stream()
+                    .filter(id -> allocations.get(id).size() < config.maxTokensPerConnection())
+                    .findFirst()
+                    .orElseThrow();
+            allocations.get(target).add(key);
+            newlyAllocated.computeIfAbsent(target, ignored -> new ArrayList<>()).add(key);
+        }
+        newlyAllocated.forEach((id, keys) -> {
+            WebSocketConnection connection = connections.get(id);
+            if (connection.getState() == ConnectionState.CONNECTED) {
+                webSocketClient.sendSubscribe(connection, subscriptionMode(), keys);
+            }
+        });
+    }
+
+    public synchronized void unsubscribe(Collection<DhanInstrumentKey> instruments) {
+        for (Map.Entry<ConnectionIdentifier, Set<DhanInstrumentKey>> entry : allocations.entrySet()) {
+            List<DhanInstrumentKey> removed = instruments.stream().filter(entry.getValue()::remove).toList();
+            WebSocketConnection connection = connections.get(entry.getKey());
+            if (!removed.isEmpty() && connection.getState() == ConnectionState.CONNECTED) {
+                webSocketClient.sendUnsubscribe(connection, subscriptionMode(), removed);
+            }
+        }
+    }
+
+    private boolean isAllocated(DhanInstrumentKey key) {
+        return allocations.values().stream().anyMatch(set -> set.contains(key));
+    }
+
+    @EventListener
+    public void onConnectionStateChanged(DhanConnectionStateChangedEvent event) {
+        ConnectionIdentifier id = event.change().connectionId();
+        WebSocketConnection connection = connections.get(id);
+        ConnectionState newState = event.change().newState();
+        if (connection == null || shuttingDown || operatorReconnects.contains(id)
+                || (newState != ConnectionState.DISCONNECTED && newState != ConnectionState.FAILED)) {
+            return;
+        }
+        if (suspended.contains(id)) {
+            stateManager.transitionState(connection, ConnectionState.SUSPENDED,
+                    "Dhan Feed Disconnect reason is not retryable; operator action required");
+            return;
+        }
+        reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+    }
+
+    @EventListener
+    public void onFeedDisconnected(DhanFeedDisconnectedEvent event) {
+        if (!connections.containsKey(event.connectionId())) {
+            return;
+        }
+        int reason = event.reasonCode();
+        if (DhanFeedDisconnect.isAuthenticationFailure(reason)) {
+            authService.markCredentialsRejected(reason);
+        }
+        if (DhanFeedDisconnect.isNonRetryable(reason)) {
+            suspended.add(event.connectionId());
+            log.error("Dhan connection [{}] will not auto-reconnect: Feed Disconnect reason {} ({})",
+                    event.connectionId(), reason, DhanFeedDisconnect.describe(reason));
+        }
+    }
+
+    private void executeReconnect(WebSocketConnection connection) {
+        Optional<String> token = authService.getAccessToken();
+        Optional<String> clientId = authService.getClientId();
+        if (shuttingDown) {
+            return;
+        }
+        if (token.isEmpty() || clientId.isEmpty() || suspended.contains(connection.getConnectionId())) {
+            log.error("Dhan reconnect aborted on [{}]: credentials unusable or connection suspended", connection.getConnectionId());
+            stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Dhan credentials unusable");
+            return;
+        }
+        connectConnection(connection, token.get(), clientId.get());
+    }
+
+    private CompletableFuture<Void> connectConnection(WebSocketConnection connection, String token, String clientId) {
+        // A handshake failure transitions the connection to FAILED inside the client, and
+        // onConnectionStateChanged schedules the reconnect from that event - so this method
+        // deliberately does not schedule a second one.
+        return webSocketClient.connect(connection, token, clientId)
+                .thenRun(() -> {
+                    log.info("Dhan connection [{}] established. Restoring subscriptions...", connection.getConnectionId());
+                    replaySubscriptions(connection.getConnectionId());
+                })
+                .exceptionally(ex -> {
+                    log.warn("Dhan connection attempt failed for [{}]: {}", connection.getConnectionId(), ex.getMessage());
+                    return null;
+                });
+    }
+
+    public void replaySubscriptions(ConnectionIdentifier id) {
+        WebSocketConnection connection = connections.get(id);
+        Set<DhanInstrumentKey> keys = allocatedInstruments(id);
+        if (connection == null || keys.isEmpty()) {
+            return;
+        }
+        if (connection.getSocket() == null || connection.getState() != ConnectionState.CONNECTED) {
+            log.warn("Cannot replay Dhan subscriptions on [{}]: socket is not CONNECTED", id);
+            return;
+        }
+        log.info("REPLAYING {} Dhan subscriptions on [{}]", keys.size(), id);
+        webSocketClient.sendSubscribe(connection, subscriptionMode(), keys);
+    }
+
+    public CompletableFuture<Void> forceReconnect(ConnectionIdentifier id) {
+        WebSocketConnection connection = getConnection(id).orElseThrow();
+        Optional<String> token = authService.getAccessToken();
+        Optional<String> clientId = authService.getClientId();
+        if (token.isEmpty() || clientId.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("No usable Dhan credentials for reconnect"));
+        }
+        suspended.remove(id);
+        operatorReconnects.add(id);
+        return webSocketClient.disconnect(connection, 1000, "Operator forced reconnect")
+                .whenComplete((ignored, error) -> operatorReconnects.remove(id))
+                .thenCompose(v -> connectConnection(connection, token.get(), clientId.get()));
+    }
+
+    @PreDestroy
+    public void stopAllConnections() {
+        shuttingDown = true;
+        List<CompletableFuture<Void>> futures = new ArrayList<>();
+        for (WebSocketConnection connection : connections.values()) {
+            futures.add(webSocketClient.disconnect(connection, 1000, "Application shutdown")
+                    .exceptionally(ex -> null));
+        }
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    }
+}

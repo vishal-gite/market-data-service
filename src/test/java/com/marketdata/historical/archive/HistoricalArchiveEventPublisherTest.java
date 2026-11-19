@@ -1,0 +1,148 @@
+package com.marketdata.historical.archive;
+
+import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.historical.model.HistoricalCandleRecord;
+import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.instrument.canonical.CanonicalInstrument;
+import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.CanonicalInstrumentRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentStatus;
+import com.marketdata.instrument.canonical.InstrumentClass;
+import com.marketdata.instrument.canonical.ProviderName;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.junit.jupiter.api.Test;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Verifies {@link HistoricalArchiveEventPublisher}'s three required behaviors (Phase 7
+ * mandate section 1: the data-lake pipeline must never synchronously block or fail the
+ * backfill hot path): publish-on-resolved-mapping, skip-without-throwing when the
+ * canonical mapping is unknown, and never-throw on a Kafka send failure.
+ */
+@SuppressWarnings("unchecked")
+class HistoricalArchiveEventPublisherTest {
+
+    private final KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+    private final CanonicalInstrumentMappingService mappingService = mock(CanonicalInstrumentMappingService.class);
+    private final CanonicalInstrumentRepository canonicalInstrumentRepository = mock(CanonicalInstrumentRepository.class);
+    private final KafkaTopicProperties topicProperties = new KafkaTopicProperties(
+            "marketdata.ticks.normalized", "marketdata.candles.1m", "marketdata.quality.dlq", "marketdata.system.events");
+
+    private final HistoricalArchiveEventPublisher publisher = new HistoricalArchiveEventPublisher(
+            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository);
+
+    @Test
+    void publishesArchiveEventWhenCanonicalMappingResolves() {
+        UUID canonicalId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID chunkId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        publisher.publishCandle(candle, jobId, chunkId);
+
+        verify(kafkaTemplate).send(eq(topicProperties.historicalArchive()), eq(canonicalId.toString()), any(HistoricalArchiveRecord.class));
+    }
+
+    @Test
+    void skipsPublishWithoutThrowingWhenCanonicalMappingIsUnresolved() {
+        HistoricalCandleRecord candle = candle();
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void skipsPublishWithoutThrowingWhenCanonicalInstrumentRowIsMissing() {
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.empty());
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void neverThrowsWhenKafkaSendCompletesExceptionally() {
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(kafkaTemplate, times(1)).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void neverThrowsWhenMappingServiceItselfThrows() {
+        HistoricalCandleRecord candle = candle();
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenThrow(new RuntimeException("mapping lookup failed"));
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+    }
+
+    private HistoricalCandleRecord candle() {
+        Instant start = Instant.parse("2024-03-01T09:15:00Z");
+        return new HistoricalCandleRecord(
+                738561L, start, start.plusSeconds(60), HistoricalInterval.MINUTE,
+                new BigDecimal("2500.00"), new BigDecimal("2550.00"),
+                new BigDecimal("2490.00"), new BigDecimal("2510.00"),
+                1000L, null, "KITE");
+    }
+
+    private CanonicalInstrument canonicalInstrument(UUID canonicalId) {
+        Instant now = Instant.now();
+        return new CanonicalInstrument(
+                canonicalId, InstrumentClass.EQUITY, "RELIANCE", null, null, null,
+                "NSE", "EQ", 1, new BigDecimal("0.05"), "RELIANCE",
+                CanonicalInstrumentStatus.ACTIVE, null, null, now, now);
+    }
+
+    private SendResult<String, Object> sendResult() {
+        ProducerRecord<String, Object> producerRecord = new ProducerRecord<>("topic", "key", "value");
+        RecordMetadata metadata = new RecordMetadata(
+                new org.apache.kafka.common.TopicPartition("topic", 0), 0L, 0L, 0L, 0L, 0, 0);
+        return new SendResult<>(producerRecord, metadata);
+    }
+}

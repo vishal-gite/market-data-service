@@ -13,13 +13,36 @@ public record EventMetadata(
         Instant timestamp,
         long producerEpochNanos,
         String traceId,
-        String sourceInstanceId
+        String sourceInstanceId,
+        String canonicalInstrumentId
 ) {
+    /**
+     * Back-compat overload (no resolved canonical instrument id). Prefer the
+     * 5-arg overload below wherever a {@link com.marketdata.instrument.canonical.CanonicalInstrumentMappingService}
+     * (or cached resolver) is available, so Kafka publishers can partition by
+     * canonical identity instead of a provider-specific token (Phase 3 mandate).
+     */
     public static EventMetadata create(
             EventType type,
             long token,
             String traceId,
             String instanceId
+    ) {
+        return create(type, token, traceId, instanceId, null);
+    }
+
+    /**
+     * @param canonicalInstrumentId the resolved canonical instrument id for {@code token}, or
+     *                              {@code null} if no mapping was resolvable at publish time (in
+     *                              which case publishers fall back to token-based partitioning and
+     *                              record a metric -- see {@code PartitionKeyResolver}).
+     */
+    public static EventMetadata create(
+            EventType type,
+            long token,
+            String traceId,
+            String instanceId,
+            String canonicalInstrumentId
     ) {
         return new EventMetadata(
                 UUID.randomUUID(),
@@ -29,7 +52,8 @@ public record EventMetadata(
                 Instant.now(),
                 System.nanoTime(),
                 requireTraceId(traceId),
-                instanceId
+                instanceId,
+                canonicalInstrumentId
         );
     }
 

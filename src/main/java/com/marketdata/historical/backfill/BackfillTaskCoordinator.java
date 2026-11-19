@@ -1,6 +1,8 @@
 package com.marketdata.historical.backfill;
 
+import com.marketdata.calendar.resolver.TradingDayCalculator;
 import com.marketdata.config.application.ApplicationProperties;
+import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.historical.chunk.HistoricalDateChunker;
 import com.marketdata.historical.client.HistoricalDataProvider;
 import com.marketdata.historical.model.BackfillJobProgress;
@@ -30,8 +32,11 @@ public class BackfillTaskCoordinator {
     private final HistoricalDateChunker chunker;
     private final HistoricalDataProvider historicalClient;
     private final HistoricalBackfillRepository repository;
+    private final TradingDayCalculator tradingDayCalculator;
+    private final HistoricalArchiveEventPublisher archivePublisher;
     private final ExecutorService executor;
     private final Set<UUID> activeJobs = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> cancellationRequested = ConcurrentHashMap.newKeySet();
     private final Semaphore outstandingJobSlots;
     private final int retryAttempts;
 
@@ -39,11 +44,15 @@ public class BackfillTaskCoordinator {
             HistoricalDateChunker chunker,
             HistoricalDataProvider historicalClient,
             HistoricalBackfillRepository repository,
+            TradingDayCalculator tradingDayCalculator,
+            HistoricalArchiveEventPublisher archivePublisher,
             ApplicationProperties properties
     ) {
         this.chunker = chunker;
         this.historicalClient = historicalClient;
         this.repository = repository;
+        this.tradingDayCalculator = tradingDayCalculator;
+        this.archivePublisher = archivePublisher;
         int maxConcurrentRequests = properties.historical().backfill().maxConcurrentRequests();
         this.retryAttempts = properties.historical().backfill().retryAttempts();
         this.executor = Executors.newFixedThreadPool(maxConcurrentRequests);
@@ -121,6 +130,26 @@ public class BackfillTaskCoordinator {
         return activeJobs.contains(jobId);
     }
 
+    /**
+     * Requests cancellation of a backfill job. If the job is currently executing, the
+     * running {@link BackfillWorker} observes the request between chunks and persists
+     * {@code CANCELLED} itself. If the job is not currently executing (e.g. it is only
+     * {@code SUBMITTED}, {@code PARTIALLY_FAILED}, or already finished), the terminal
+     * state transition is applied immediately and atomically in the repository.
+     *
+     * @return {@code true} if the job was running and a cancellation was requested, or
+     *         if an inactive, non-terminal job was transitioned to {@code CANCELLED}
+     *         directly; {@code false} if the job was already in a terminal state.
+     */
+    public boolean cancelJob(UUID jobId) {
+        if (activeJobs.contains(jobId)) {
+            cancellationRequested.add(jobId);
+            log.info("Cancellation requested for running backfill job {}", jobId);
+            return true;
+        }
+        return repository.cancelJob(jobId);
+    }
+
     @PreDestroy
     public void shutdown() {
         executor.shutdown();
@@ -138,17 +167,20 @@ public class BackfillTaskCoordinator {
         try {
             executor.submit(() -> {
                 try {
-                    new BackfillWorker(job, chunks, historicalClient, repository, isDerivative, retryAttempts).run();
+                    new BackfillWorker(job, chunks, historicalClient, repository, isDerivative, retryAttempts,
+                            () -> cancellationRequested.contains(job.jobId()), tradingDayCalculator, archivePublisher).run();
                 } catch (RuntimeException e) {
                     log.error("Backfill job {} terminated unexpectedly", job.jobId(), e);
                     repository.updateJobProgress(job.jobId(), 0, 0, BackfillJobState.FAILED, e.getMessage());
                 } finally {
                     activeJobs.remove(job.jobId());
+                    cancellationRequested.remove(job.jobId());
                     outstandingJobSlots.release();
                 }
             });
         } catch (RuntimeException e) {
             activeJobs.remove(job.jobId());
+            cancellationRequested.remove(job.jobId());
             outstandingJobSlots.release();
             throw e;
         }

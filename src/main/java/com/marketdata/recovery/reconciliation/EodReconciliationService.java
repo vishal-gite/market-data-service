@@ -4,7 +4,7 @@ import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.common.constants.MarketTimeConstants;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.publishing.service.MarketDataPublishingService;
@@ -28,14 +28,14 @@ public class EodReconciliationService {
 
     private static final Logger log = LoggerFactory.getLogger(EodReconciliationService.class);
 
-    private final KiteHistoricalClient historicalClient;
+    private final HistoricalMarketDataProvider historicalClient;
     private final CandleRepository candleRepository;
     private final ReconciliationRepository reconciliationRepository;
     private final MarketDataPublishingService publishingService;
     private final BigDecimal priceTolerance;
 
     public EodReconciliationService(
-            KiteHistoricalClient historicalClient,
+            HistoricalMarketDataProvider historicalClient,
             CandleRepository candleRepository,
             ReconciliationRepository reconciliationRepository,
             MarketDataPublishingService publishingService,

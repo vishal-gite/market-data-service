@@ -3,7 +3,9 @@ package com.marketdata.historical.service;
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.backfill.BackfillTaskCoordinator;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
+import com.marketdata.historical.model.BackfillAuditRecord;
+import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalInterval;
@@ -30,14 +32,14 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
     private static final Logger log = LoggerFactory.getLogger(HistoricalDataServiceImpl.class);
 
     private final BackfillTaskCoordinator coordinator;
-    private final KiteHistoricalClient historicalClient;
+    private final HistoricalMarketDataProvider historicalClient;
     private final HistoricalBackfillRepository repository;
     private final InstrumentRepository instrumentRepository;
     private final ApplicationProperties properties;
 
     public HistoricalDataServiceImpl(
             BackfillTaskCoordinator coordinator,
-            KiteHistoricalClient historicalClient,
+            HistoricalMarketDataProvider historicalClient,
             HistoricalBackfillRepository repository,
             InstrumentRepository instrumentRepository,
             ApplicationProperties properties
@@ -87,6 +89,33 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
             throw new HistoricalFeatureUnavailableException("Historical backfill is disabled or the selected provider is not ready");
         }
         return coordinator.resumeJob(jobId);
+    }
+
+    @Override
+    public boolean cancelBackfillJob(UUID jobId) {
+        if (repository.findJobById(jobId).isEmpty()) {
+            throw new HistoricalJobNotFoundException("Historical backfill job not found: " + jobId);
+        }
+        return coordinator.cancelJob(jobId);
+    }
+
+    @Override
+    public BackfillAuditRecord getReconciliation(UUID jobId) {
+        BackfillJobProgress job = repository.findJobById(jobId)
+                .orElseThrow(() -> new HistoricalJobNotFoundException("Historical backfill job not found: " + jobId));
+        List<BackfillChunkFailure> rejected = repository.findFailedChunks(jobId);
+        int pendingChunks = Math.max(job.totalChunks() - job.completedChunks() - rejected.size(), 0);
+        return new BackfillAuditRecord(
+                job.jobId(),
+                job.instrumentToken(),
+                job.totalChunks(),
+                job.completedChunks(),
+                rejected.size(),
+                pendingChunks,
+                job.totalCandlesPersisted(),
+                job.state(),
+                rejected
+        );
     }
 
     @Override

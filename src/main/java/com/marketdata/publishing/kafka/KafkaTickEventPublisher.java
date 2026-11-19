@@ -4,6 +4,7 @@ import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.publishing.circuitbreaker.CircuitBreakerOpenException;
 import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
+import com.marketdata.publishing.dlq.PublishingDlqHandler;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.publishing.model.PublishReceipt;
@@ -28,17 +29,20 @@ public class KafkaTickEventPublisher implements KafkaEventPublisher<NormalizedTi
     private final String targetTopic;
     private final PublisherCircuitBreaker circuitBreaker;
     private final PublishingMetricsRecorder metrics;
+    private final PublishingDlqHandler dlqHandler;
 
     public KafkaTickEventPublisher(
             @Qualifier("tickKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
             KafkaTopicProperties topicProperties,
             PublisherCircuitBreaker circuitBreaker,
-            PublishingMetricsRecorder metrics
+            PublishingMetricsRecorder metrics,
+            PublishingDlqHandler dlqHandler
     ) {
         this.kafkaTemplate = kafkaTemplate;
         this.targetTopic = topicProperties.normalizedTicks();
         this.circuitBreaker = circuitBreaker;
         this.metrics = metrics;
+        this.dlqHandler = dlqHandler;
     }
 
     @Override
@@ -52,7 +56,7 @@ public class KafkaTickEventPublisher implements KafkaEventPublisher<NormalizedTi
 
         long startNanos = System.nanoTime();
         long token = envelope.metadata().instrumentToken();
-        String partitionKey = String.valueOf(token); // Guarantees in-order delivery per token
+        String partitionKey = PartitionKeyResolver.resolve(envelope.metadata(), metrics);
 
         ProducerRecord<String, Object> record = new ProducerRecord<>(targetTopic, partitionKey, envelope);
         KafkaTraceHeaders.add(record.headers(), envelope.metadata().traceId());
@@ -66,7 +70,9 @@ public class KafkaTickEventPublisher implements KafkaEventPublisher<NormalizedTi
             if (ex != null) {
                 circuitBreaker.recordFailure();
                 metrics.recordPublishFailed();
-                log.warn("Failed to publish tick to Kafka for token: {}", token, ex);
+                log.error("CRITICAL: Failed to publish tick to Kafka for token: {}. Spooling to disk to avoid silent loss.",
+                        token, ex);
+                dlqHandler.routeToFallback(envelope, ex);
                 throw new RuntimeException("Kafka tick publish failure", ex);
             }
 

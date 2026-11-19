@@ -56,9 +56,9 @@ public class KafkaCandleCorrectionEventPublisher implements KafkaEventPublisher<
     public CompletableFuture<PublishReceipt> publish(MarketEventEnvelope<CandleCorrectionRecord> envelope) {
         long startNanos = System.nanoTime();
         long token = envelope.metadata().instrumentToken();
-        // Same partition key as the original candle/tick topics so correction events
-        // for a given instrument are ordered relative to each other.
-        String partitionKey = String.valueOf(token);
+        // Same partition-key resolution as the original candle/tick topics so correction
+        // events for a given instrument are ordered relative to each other.
+        String partitionKey = PartitionKeyResolver.resolve(envelope.metadata(), metrics);
         String targetTopic = topicProperties.candlesCorrected();
 
         if (!circuitBreaker.allowExecution()) {

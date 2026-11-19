@@ -3,7 +3,7 @@ package com.marketdata.historical.dhan;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.client.HistoricalClientException;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.instrument.model.InstrumentType;
@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 @Component
 @ConditionalOnProperty(name = "marketdata.provider.historical-selection", havingValue = "dhan")
-public class DhanHistoricalClient implements KiteHistoricalClient {
+public class DhanHistoricalClient implements HistoricalMarketDataProvider {
     private static final String DAILY_ENDPOINT = "/v2/charts/historical";
     private static final String INTRADAY_ENDPOINT = "/v2/charts/intraday";
     private static final Duration MAX_INTRADAY_REQUEST = Duration.ofDays(90);

@@ -16,4 +16,9 @@ public final class MetricConstants {
     public static final String HISTORICAL_API_REQUESTS_TOTAL = "marketdata.historical.requests.total";
     public static final String HISTORICAL_API_THROTTLED_TOTAL = "marketdata.historical.throttled.total";
     public static final String GAP_RECOVERY_BACKFILL_COUNT = "marketdata.recovery.backfill.bars.total";
+
+    // Phase 4: Redis quote-cache persistence metrics
+    public static final String REDIS_QUOTE_WRITE_FAILURES_TOTAL = "marketdata.persistence.redis.write.failures.total";
+    public static final String REDIS_QUOTE_STALE_REJECTED_TOTAL = "marketdata.persistence.redis.stale.rejected.total";
+    public static final String REDIS_QUOTE_WRITES_TOTAL = "marketdata.persistence.redis.writes.total";
 }

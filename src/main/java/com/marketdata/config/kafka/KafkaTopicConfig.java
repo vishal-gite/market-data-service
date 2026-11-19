@@ -89,4 +89,30 @@ public class KafkaTopicConfig {
                 .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(604800000L)) // 7 Days
                 .build();
     }
+
+    @Bean
+    public NewTopic historicalArchiveTopic() {
+        // Phase 7: source topic for the Flink -> Parquet -> Iceberg -> Garage data-lake
+        // pipeline (flink-datalake/). Partitioned/keyed by canonical instrument id so a
+        // single instrument's history always lands in one partition, matching the
+        // canonical-partitioning strategy established in Phase 3. Longer retention than
+        // the live topics since Flink consumption/compaction cadence is independent of
+        // and slower than live ingestion; TimescaleDB remains the durable source of
+        // record if this topic's retention is ever exceeded before Flink consumes it.
+        return TopicBuilder.name(properties.historicalArchive())
+                .partitions(8)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(1209600000L)) // 14 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic historicalArchiveDlqTopic() {
+        return TopicBuilder.name(properties.historicalArchiveDlq())
+                .partitions(3)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .build();
+    }
 }

@@ -126,6 +126,57 @@ class AsyncTimescaleBatchWriterTest {
         verify(checkpointManager).recordTicksProgress(List.of(second));
     }
 
+    @Test
+    void shutdownHookDrainsBufferedTicksBeforeExit() {
+        // Phase 4: previously nothing called drainAllRemaining() on JVM shutdown, so a
+        // buffered-but-not-yet-flushed tick would be silently lost on a clean stop. onShutdown()
+        // (the @PreDestroy hook) must flush it.
+        TimescaleTickRepository repository = mock(TimescaleTickRepository.class);
+        when(repository.batchInsertTicks(anyCollection())).thenReturn(1);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        AsyncTimescaleBatchWriter writer = newWriter(repository, checkpointManager);
+
+        TickEntity tick = tick(505, Instant.parse("2026-11-16T10:00:05Z"));
+        writer.bufferTickForPersistence(tick);
+
+        writer.onShutdown();
+
+        verify(repository).batchInsertTicks(anyCollection());
+        verify(checkpointManager).recordTicksProgress(List.of(tick));
+    }
+
+    @Test
+    void shutdownHookNeverThrowsEvenWhenDrainFailsHard() throws Exception {
+        // A shutdown hook that throws can abort the rest of the Spring shutdown sequence
+        // (other @PreDestroy beans, connection pool close, etc.); onShutdown() must swallow
+        // and log the FAIL-STOP IllegalStateException that drainAllRemaining() can raise.
+        TimescaleTickRepository repository = mock(TimescaleTickRepository.class);
+        when(repository.batchInsertTicks(anyCollection())).thenThrow(new RuntimeException("simulated DB outage"));
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+
+        Path primarySpool = tempDir.resolve("shutdown-primary-as-file");
+        Path emergencySpool = tempDir.resolve("shutdown-emergency-as-file");
+        Files.createFile(primarySpool);
+        Files.createFile(emergencySpool);
+
+        AsyncTimescaleBatchWriter writer = new AsyncTimescaleBatchWriter(
+                new TickBatchBuffer(10, 10),
+                repository,
+                mock(MarketDataMetricsFacade.class),
+                checkpointManager,
+                Runnable::run,
+                new ObjectMapper().findAndRegisterModules(),
+                primarySpool.toString(),
+                emergencySpool.toString()
+        );
+
+        TickEntity tick = tick(506, Instant.parse("2026-11-16T10:00:06Z"));
+        writer.bufferTickForPersistence(tick);
+
+        // Must not propagate -- onShutdown() catches everything drainAllRemaining() can throw.
+        writer.onShutdown();
+    }
+
     private AsyncTimescaleBatchWriter newWriter(TimescaleTickRepository repository, CheckpointManager checkpointManager) {
         return new AsyncTimescaleBatchWriter(
                 new TickBatchBuffer(100, 100),

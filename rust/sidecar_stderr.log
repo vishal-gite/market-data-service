@@ -1,0 +1,4 @@
+sidecar: listening for control connections on 127.0.0.1:7878, pid=15080
+sidecar: control connection accepted from 127.0.0.1:64575
+sidecar: handshake OK from client=python-sim-java-control-plane
+sidecar: shutdown requested by client, exiting gracefully

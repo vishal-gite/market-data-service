@@ -1,5 +1,8 @@
 package com.marketdata.historical.backfill;
 
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.resolver.TradingDayCalculator;
+import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.historical.client.HistoricalClientException;
 import com.marketdata.historical.client.HistoricalDataProvider;
 import com.marketdata.historical.model.BackfillJobProgress;
@@ -18,6 +21,7 @@ import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 public class BackfillWorker implements Runnable {
 
@@ -31,6 +35,9 @@ public class BackfillWorker implements Runnable {
     private final HistoricalBackfillRepository repository;
     private final boolean isOptionOrFuture;
     private final int retryAttempts;
+    private final BooleanSupplier cancellationRequested;
+    private final TradingDayCalculator tradingDayCalculator;
+    private final HistoricalArchiveEventPublisher archivePublisher;
 
     public BackfillWorker(
             BackfillJobProgress job,
@@ -40,12 +47,36 @@ public class BackfillWorker implements Runnable {
             boolean isOptionOrFuture,
             int retryAttempts
     ) {
+        this(job, chunks, historicalClient, repository, isOptionOrFuture, retryAttempts, () -> false, null, null);
+    }
+
+    /**
+     * Full constructor used in production by {@link BackfillTaskCoordinator}: supports
+     * cooperative cancellation (checked between chunks), session-calendar-aware
+     * missing-interval detection, and Phase 7 data-lake archive publishing. The
+     * shorter constructor above remains available for callers/tests that do not need
+     * any of these capabilities.
+     */
+    public BackfillWorker(
+            BackfillJobProgress job,
+            List<HistoricalChunkWindow> chunks,
+            HistoricalDataProvider historicalClient,
+            HistoricalBackfillRepository repository,
+            boolean isOptionOrFuture,
+            int retryAttempts,
+            BooleanSupplier cancellationRequested,
+            TradingDayCalculator tradingDayCalculator,
+            HistoricalArchiveEventPublisher archivePublisher
+    ) {
         this.job = job;
         this.chunks = chunks;
         this.historicalClient = historicalClient;
         this.repository = repository;
         this.isOptionOrFuture = isOptionOrFuture;
         this.retryAttempts = retryAttempts;
+        this.cancellationRequested = cancellationRequested == null ? () -> false : cancellationRequested;
+        this.tradingDayCalculator = tradingDayCalculator;
+        this.archivePublisher = archivePublisher;
     }
 
     @Override
@@ -62,7 +93,12 @@ public class BackfillWorker implements Runnable {
         int failedChunks = 0;
         long totalPersisted = 0;
 
+        boolean cancelled = false;
         for (HistoricalChunkWindow chunk : chunks) {
+            if (cancellationRequested.getAsBoolean()) {
+                cancelled = true;
+                break;
+            }
             if (completedWindows.contains(windowKey(chunk.fromTimestamp(), chunk.toTimestamp()))) {
                 continue;
             }
@@ -88,6 +124,7 @@ public class BackfillWorker implements Runnable {
                             .toList();
                     repository.batchUpsertHistoricalCandles(completeCandles);
                     candles = completeCandles;
+                    publishArchiveEvents(completeCandles, chunk);
                     failure = null;
                     break;
                 } catch (Exception e) {
@@ -129,6 +166,12 @@ public class BackfillWorker implements Runnable {
             }
         }
 
+        if (cancelled) {
+            repository.reconcileJobProgress(job.jobId(), BackfillJobState.CANCELLED, "Cancelled by operator");
+            log.info("Backfill job {} cancelled after {} newly persisted candles", job.jobId(), totalPersisted);
+            return;
+        }
+
         BackfillJobState finalState = failedChunks == 0
                 ? BackfillJobState.COMPLETED
                 : successfulChunks > 0 || !completedWindows.isEmpty()
@@ -138,6 +181,22 @@ public class BackfillWorker implements Runnable {
                 failedChunks == 0 ? null : failedChunks + " historical chunk(s) failed; resume the job to retry");
         log.info("Backfill job {} finished with state {} and {} newly persisted candles",
                 job.jobId(), finalState, totalPersisted);
+    }
+
+    /**
+     * Phase 7: publishes each newly persisted candle to the data-lake archive topic.
+     * No-op (not an error) when no publisher is wired, preserving every existing
+     * constructor/test call site built before Phase 7. Never allowed to affect the
+     * chunk's SUCCESS/FAILED outcome (see {@link HistoricalArchiveEventPublisher}'s
+     * own internal defensive catch-all).
+     */
+    private void publishArchiveEvents(List<HistoricalCandleRecord> candles, HistoricalChunkWindow chunk) {
+        if (archivePublisher == null) {
+            return;
+        }
+        for (HistoricalCandleRecord candle : candles) {
+            archivePublisher.publishCandle(candle, job.jobId(), chunk.chunkId());
+        }
     }
 
     private void validateChunk(List<HistoricalCandleRecord> candles, HistoricalChunkWindow chunk) {
@@ -155,12 +214,28 @@ public class BackfillWorker implements Runnable {
             if (previous != null
                     && previous.atZone(MARKET_ZONE).toLocalDate()
                     .equals(candle.bucketStartTime().atZone(MARKET_ZONE).toLocalDate())
-                    && Duration.between(previous, candle.bucketStartTime()).compareTo(job.interval().getIntervalDuration()) > 0) {
+                    && Duration.between(previous, candle.bucketStartTime()).compareTo(job.interval().getIntervalDuration()) > 0
+                    && isUnexplainedGap(candle.bucketStartTime())) {
                 log.warn("Potential missing historical candles for token {} between {} and {}",
                         job.instrumentToken(), previous, candle.bucketStartTime());
             }
             previous = candle.bucketStartTime();
         }
+    }
+
+    /**
+     * Returns {@code true} when a detected intraday gap is not explainable by the
+     * exchange trading calendar (i.e. the candle falls on a genuine trading day), so
+     * that weekends/holidays/special sessions don't generate false "missing candle"
+     * warnings. When no calendar is wired (e.g. legacy test construction), every gap
+     * is reported, preserving prior behavior.
+     */
+    private boolean isUnexplainedGap(Instant candleTime) {
+        if (tradingDayCalculator == null) {
+            return true;
+        }
+        MarketSegment segment = isOptionOrFuture ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
+        return tradingDayCalculator.isTradingDay(candleTime.atZone(MARKET_ZONE).toLocalDate(), segment);
     }
 
     private boolean isRetryable(Exception exception) {

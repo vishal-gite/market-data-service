@@ -321,4 +321,21 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
 
         jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
     }
+
+    @Override
+    @Transactional
+    public boolean cancelJob(UUID jobId) {
+        String sql = """
+            UPDATE historical_backfill_jobs
+            SET state = 'CANCELLED',
+                error_message = 'Cancelled by operator',
+                updated_at = :now
+            WHERE job_id = :jobId
+              AND state NOT IN ('COMPLETED', 'CANCELLED')
+        """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("jobId", jobId)
+                .addValue("now", Timestamp.from(Instant.now()));
+        return jdbcTemplate.update(sql, params) > 0;
+    }
 }

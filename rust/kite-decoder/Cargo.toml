@@ -1,0 +1,13 @@
+[package]
+name = "kite-decoder"
+version = "0.1.0"
+edition = "2021"
+description = "Byte-for-byte port of com.marketdata.ingestion.parser.KiteBinaryPacketDecoder (Java) to Rust. No external dependencies: this is a pure binary-format decoder, independently verifiable for parity against the Java implementation using identical golden fixtures."
+
+[lib]
+name = "kite_decoder"
+path = "src/lib.rs"
+
+[[bench]]
+name = "decode_bench"
+harness = false

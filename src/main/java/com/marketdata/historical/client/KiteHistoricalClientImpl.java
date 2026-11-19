@@ -27,7 +27,7 @@ import java.util.List;
 
 @Component
 @ConditionalOnProperty(name = "marketdata.provider.historical-selection", havingValue = "kite", matchIfMissing = true)
-public class KiteHistoricalClientImpl implements KiteHistoricalClient {
+public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
 
     private static final Logger log = LoggerFactory.getLogger(KiteHistoricalClientImpl.class);
     private static final DateTimeFormatter KITE_TIMESTAMP_FORMAT =

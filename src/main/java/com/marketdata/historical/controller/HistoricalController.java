@@ -7,6 +7,7 @@ import com.marketdata.historical.controller.dto.BackfillJobStatusResponseDto;
 import com.marketdata.historical.controller.dto.DiscoverBackfillRequestDto;
 import com.marketdata.historical.controller.dto.TriggerBackfillRequestDto;
 import com.marketdata.historical.controller.exception.HistoricalJobNotFoundException;
+import com.marketdata.historical.model.BackfillAuditRecord;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.HistoricalCoverage;
@@ -90,6 +91,19 @@ public class HistoricalController {
             return ResponseEntity.status(409).build();
         }
         return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/jobs/{jobId}/cancel")
+    public ResponseEntity<Void> cancelJob(@PathVariable UUID jobId) {
+        if (!historicalDataService.cancelBackfillJob(jobId)) {
+            return ResponseEntity.status(409).build();
+        }
+        return ResponseEntity.accepted().build();
+    }
+
+    @GetMapping("/jobs/{jobId}/reconciliation")
+    public ResponseEntity<BackfillAuditRecord> getReconciliation(@PathVariable UUID jobId) {
+        return ResponseEntity.ok(historicalDataService.getReconciliation(jobId));
     }
 
     @GetMapping("/jobs/{jobId}/failures")

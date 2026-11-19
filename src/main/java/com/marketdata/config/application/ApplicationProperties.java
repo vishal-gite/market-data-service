@@ -48,11 +48,134 @@ public record ApplicationProperties(
             return false;
         }
     }
+
+    @AssertTrue(message = "Dhan live feed requires access-token, client-id, websocket-url, 1-5 connections, "
+            + "1-5000 tokens per connection and a TICKER/QUOTE/FULL subscription-mode")
+    public boolean isDhanLiveFeedConfigurationValid() {
+        Dhan dhan = provider == null ? null : provider.dhan();
+        if (dhan == null || !dhan.liveFeedEnabled()) {
+            return true;
+        }
+        if (dhan.accessToken() == null || dhan.accessToken().isBlank()
+                || dhan.accessToken().chars().anyMatch(Character::isWhitespace)
+                || dhan.clientId() == null || dhan.clientId().isBlank()
+                || dhan.clientId().chars().anyMatch(Character::isWhitespace)
+                || dhan.websocketUrl() == null || dhan.websocketUrl().isBlank()
+                || dhan.maxWebsocketConnections() < 1 || dhan.maxWebsocketConnections() > 5
+                || dhan.maxTokensPerConnection() < 1 || dhan.maxTokensPerConnection() > 5000
+                || dhan.subscriptionMode() == null || dhan.subscriptionMode().isBlank()) {
+            return false;
+        }
+        try {
+            DhanSubscriptionMode.parse(dhan.subscriptionMode());
+            java.net.URI.create(dhan.websocketUrl().trim());
+            return true;
+        } catch (RuntimeException invalidSetting) {
+            return false;
+        }
+    }
+
+    @AssertTrue(message = "Angel One live feed requires api-key, client-code, pin, a base32 totp-secret, "
+            + "api-base-url, websocket-url, 1-3 connections, 1-1000 tokens per connection and an "
+            + "LTP/QUOTE/SNAP_QUOTE subscription-mode")
+    public boolean isAngelOneLiveFeedConfigurationValid() {
+        AngelOne angelOne = provider == null ? null : provider.angelOne();
+        if (angelOne == null || !angelOne.liveFeedEnabled()) {
+            return true;
+        }
+        if (isBlankOrHasWhitespace(angelOne.apiKey())
+                || isBlankOrHasWhitespace(angelOne.clientCode())
+                || isBlankOrHasWhitespace(angelOne.pin())
+                || angelOne.totpSecret() == null || angelOne.totpSecret().isBlank()
+                || angelOne.apiBaseUrl() == null || angelOne.apiBaseUrl().isBlank()
+                || angelOne.websocketUrl() == null || angelOne.websocketUrl().isBlank()
+                || angelOne.maxWebsocketConnections() < 1 || angelOne.maxWebsocketConnections() > 3
+                || angelOne.maxTokensPerConnection() < 1 || angelOne.maxTokensPerConnection() > 1000
+                || angelOne.subscriptionMode() == null || angelOne.subscriptionMode().isBlank()) {
+            return false;
+        }
+        try {
+            AngelOneSubscriptionMode.parse(angelOne.subscriptionMode());
+            java.net.URI.create(angelOne.websocketUrl().trim());
+            java.net.URI.create(angelOne.apiBaseUrl().trim());
+            return angelOne.totpSecret().replaceAll("[\\s=-]", "")
+                    .matches("(?i)^[A-Z2-7]+$");
+        } catch (RuntimeException invalidSetting) {
+            return false;
+        }
+    }
+
+    private static boolean isBlankOrHasWhitespace(String value) {
+        return value == null || value.isBlank() || value.chars().anyMatch(Character::isWhitespace);
+    }
+
     public record Provider(
             @NotBlank @Pattern(regexp = "^(?i:kite|dhan)$") String historicalSelection,
             @Valid @NotNull Kite kite,
-            @Valid @NotNull Dhan dhan
-    ) {}
+            @Valid @NotNull Dhan dhan,
+            @Valid AngelOne angelOne
+    ) {
+        /** An absent {@code angel-one} section binds as a disabled Angel One provider. */
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
+        public Provider {
+            if (angelOne == null) {
+                angelOne = AngelOne.disabled();
+            }
+        }
+
+        /** Convenience for callers that predate the Angel One integration: Angel One disabled. */
+        public Provider(String historicalSelection, Kite kite, Dhan dhan) {
+            this(historicalSelection, kite, dhan, AngelOne.disabled());
+        }
+    }
+
+    /**
+     * Angel One SmartAPI live feed (WebSocket Streaming 2.0). The session JWT and feed
+     * token are NOT configured: they are obtained at runtime from the documented
+     * loginByPassword API (client code + PIN + TOTP) and expire at midnight IST.
+     */
+    public record AngelOne(
+            boolean liveFeedEnabled,
+            String apiKey,
+            String clientCode,
+            String pin,
+            /** Base32 TOTP secret shown when enabling Angel One's external-authenticator TOTP. */
+            String totpSecret,
+            String apiBaseUrl,
+            String websocketUrl,
+            // Official docs: up to 3 concurrent WebSocket connections per client code and a
+            // 1000 token-subscription quota per WebSocket session.
+            @Min(0) @Max(3) int maxWebsocketConnections,
+            @Min(0) @Max(1000) int maxTokensPerConnection,
+            String subscriptionMode,
+            String instrumentsUrl,
+            String clientLocalIp,
+            String clientPublicIp,
+            String macAddress
+    ) {
+        public static AngelOne disabled() {
+            return new AngelOne(false, "", "", "", "", "", "", 0, 0, "", "", "", "", "");
+        }
+    }
+
+    /** Angel One WebSocket Streaming 2.0 documented subscription modes (DEPTH, mode 4, is SDK-only and unsupported). */
+    public enum AngelOneSubscriptionMode {
+        LTP(1), QUOTE(2), SNAP_QUOTE(3);
+
+        private final int code;
+
+        AngelOneSubscriptionMode(int code) {
+            this.code = code;
+        }
+
+        public int code() {
+            return code;
+        }
+
+        public static AngelOneSubscriptionMode parse(String value) {
+            return valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
+        }
+    }
 
     public enum TimestampUnit { SECOND, MILLISECOND }
     public enum TimestampEpoch { UNIX_1970, EPOCH_1980 }
@@ -65,8 +188,42 @@ public record ApplicationProperties(
             String timestampEpoch,
             String intradayEndBoundary,
             String requestTimezone,
-            @Min(0) @Max(5) int maxRequestsPerSecond
+            @Min(0) @Max(5) int maxRequestsPerSecond,
+            // Live Market Feed (https://dhanhq.co/docs/v2/live-market-feed/). Independent of
+            // `enabled`, which gates the historical adapter and its provider selection.
+            boolean liveFeedEnabled,
+            String clientId,
+            String websocketUrl,
+            @Min(0) @Max(5) int maxWebsocketConnections,
+            @Min(0) @Max(5000) int maxTokensPerConnection,
+            String subscriptionMode,
+            String instrumentsUrl
     ) {}
+
+    /** Dhan live-feed subscription modes and their subscribe/unsubscribe request codes (annexure). */
+    public enum DhanSubscriptionMode {
+        TICKER(15, 16), QUOTE(17, 18), FULL(21, 22);
+
+        private final int subscribeRequestCode;
+        private final int unsubscribeRequestCode;
+
+        DhanSubscriptionMode(int subscribeRequestCode, int unsubscribeRequestCode) {
+            this.subscribeRequestCode = subscribeRequestCode;
+            this.unsubscribeRequestCode = unsubscribeRequestCode;
+        }
+
+        public int subscribeRequestCode() {
+            return subscribeRequestCode;
+        }
+
+        public int unsubscribeRequestCode() {
+            return unsubscribeRequestCode;
+        }
+
+        public static DhanSubscriptionMode parse(String value) {
+            return valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
+        }
+    }
 
     public record Kite(
             @NotBlank
@@ -88,8 +245,19 @@ public record ApplicationProperties(
             @Min(1) int workerThreads,
             @Min(1024) int ringBufferSize,
             @NotNull Duration idleTimeout,
-            @NotNull Duration heartbeatInterval
-    ) {}
+            @NotNull Duration heartbeatInterval,
+            @Min(16) int laneQueueCapacity,
+            Duration laneSubmitTimeout
+    ) {
+        public Ingestion {
+            if (laneQueueCapacity <= 0) {
+                laneQueueCapacity = 4096;
+            }
+            if (laneSubmitTimeout == null) {
+                laneSubmitTimeout = Duration.ofMillis(50);
+            }
+        }
+    }
 
     public record Buffer(
             @Min(500) int batchFlushSize,

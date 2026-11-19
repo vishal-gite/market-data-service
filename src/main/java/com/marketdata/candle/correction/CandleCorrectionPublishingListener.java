@@ -1,6 +1,8 @@
 package com.marketdata.candle.correction;
 
 import com.marketdata.candle.model.CandleCorrectionRecord;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.observability.logging.MdcLoggingContext;
 import com.marketdata.observability.tracing.NumericTraceIdAllocator;
 import com.marketdata.publishing.kafka.KafkaCandleCorrectionEventPublisher;
@@ -39,27 +41,32 @@ public class CandleCorrectionPublishingListener {
     private final KafkaCandleCorrectionEventPublisher correctionPublisher;
     private final MarketEventSchemaRegistry schemaRegistry;
     private final NumericTraceIdAllocator traceIdAllocator;
+    private final CanonicalInstrumentIdResolver canonicalIdResolver;
     private final String instanceId;
 
     public CandleCorrectionPublishingListener(
             KafkaCandleCorrectionEventPublisher correctionPublisher,
             MarketEventSchemaRegistry schemaRegistry,
-            NumericTraceIdAllocator traceIdAllocator
+            NumericTraceIdAllocator traceIdAllocator,
+            CanonicalInstrumentIdResolver canonicalIdResolver
     ) {
         this.correctionPublisher = correctionPublisher;
         this.schemaRegistry = schemaRegistry;
         this.traceIdAllocator = traceIdAllocator;
+        this.canonicalIdResolver = canonicalIdResolver;
         this.instanceId = "market-data-service-" + System.getenv().getOrDefault("HOSTNAME", "node-1");
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onCandleCorrectionCommitted(CandleCorrectionRecord record) {
         String traceId = resolveTraceId();
+        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, record.instrumentToken()).orElse(null);
         EventMetadata metadata = EventMetadata.create(
                 EventType.CANDLE_CORRECTED,
                 record.instrumentToken(),
                 traceId,
-                instanceId
+                instanceId,
+                canonicalId
         );
 
         MarketEventEnvelope<CandleCorrectionRecord> envelope = new MarketEventEnvelope<>(metadata, record);

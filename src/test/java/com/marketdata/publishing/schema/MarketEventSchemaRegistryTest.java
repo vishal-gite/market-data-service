@@ -37,7 +37,8 @@ class MarketEventSchemaRegistryTest {
                 Instant.EPOCH,
                 1L,
                 "test-trace",
-                "test-instance"
+                "test-instance",
+                null
         );
         return new MarketEventEnvelope<>(metadata, "test-payload");
     }

@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import jakarta.annotation.PreDestroy;
 import java.io.BufferedWriter;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
@@ -151,6 +152,30 @@ public class AsyncTimescaleBatchWriter implements MarketDataPersistenceWriter {
         List<TickEntity> batch;
         while (!(batch = tickBatchBuffer.drainBatch()).isEmpty()) {
             persistBatchSafely(batch);
+        }
+    }
+
+    /**
+     * Phase 4: graceful-shutdown hook. Previously nothing called {@link #drainAllRemaining()}
+     * on JVM shutdown, so in-flight buffered ticks (not yet batch-flushed by size/interval)
+     * were silently lost on a clean `SIGTERM`/container stop. {@code drainAllRemaining()} is
+     * synchronous and does not depend on the virtual-thread executor, so it is safe to run
+     * directly on the Spring shutdown thread before the datasource/connection pool closes.
+     */
+    @PreDestroy
+    public void onShutdown() {
+        log.info("AsyncTimescaleBatchWriter shutting down: draining all remaining buffered ticks before exit "
+                + "(bufferedCount={})", tickBatchBuffer.getBufferedCount());
+        try {
+            drainAllRemaining();
+            log.info("AsyncTimescaleBatchWriter shutdown drain complete.");
+        } catch (Exception e) {
+            // Even on failure, persistBatchSafely() already spooled the batch to durable disk
+            // or preserved it in the finite emergency buffer before throwing -- nothing here
+            // silently discards ticks. Log loudly so an operator notices at shutdown time.
+            log.error("AsyncTimescaleBatchWriter shutdown drain encountered a failure; any undrained "
+                    + "ticks should already be durably spooled to disk (see preceding FAIL-STOP logs) "
+                    + "and will be replayed by SpoolReplayEngine on next startup.", e);
         }
     }
 

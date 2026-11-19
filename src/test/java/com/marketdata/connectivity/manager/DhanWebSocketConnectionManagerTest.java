@@ -1,0 +1,213 @@
+package com.marketdata.connectivity.manager;
+
+import com.marketdata.auth.service.DhanAuthService;
+import com.marketdata.config.application.ApplicationProperties.DhanSubscriptionMode;
+import com.marketdata.connectivity.connection.ConnectionStateManager.ConnectionStateChangedEvent;
+import com.marketdata.connectivity.connection.WebSocketConnection;
+import com.marketdata.connectivity.dhan.DhanConnectionStateManager;
+import com.marketdata.connectivity.dhan.DhanConnectionStateManager.DhanConnectionStateChangedEvent;
+import com.marketdata.connectivity.dhan.DhanExchangeSegment;
+import com.marketdata.connectivity.dhan.DhanFeedDisconnectedEvent;
+import com.marketdata.connectivity.dhan.DhanInstrumentKey;
+import com.marketdata.connectivity.dhan.DhanTestProperties;
+import com.marketdata.connectivity.model.ConnectionIdentifier;
+import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.reconnect.ReconnectManager;
+import com.marketdata.connectivity.websocket.DhanWebSocketClient;
+import com.marketdata.historical.HistoricalTestProperties;
+import org.junit.jupiter.api.Test;
+
+import java.net.http.WebSocket;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class DhanWebSocketConnectionManagerTest {
+
+    private final DhanWebSocketClient client = mock(DhanWebSocketClient.class);
+    private final DhanConnectionStateManager stateManager = mock(DhanConnectionStateManager.class);
+    private final ReconnectManager reconnectManager = mock(ReconnectManager.class);
+    private final DhanAuthService authService = mock(DhanAuthService.class);
+
+    private DhanWebSocketConnectionManager manager(int connections, int tokensPerConnection) {
+        return new DhanWebSocketConnectionManager(client, stateManager, reconnectManager, authService,
+                DhanTestProperties.with(DhanTestProperties.liveDhan("token", "1000000001", connections,
+                        tokensPerConnection, "FULL")));
+    }
+
+    private static List<DhanInstrumentKey> keys(int count) {
+        return IntStream.range(0, count)
+                .mapToObj(i -> new DhanInstrumentKey(DhanExchangeSegment.NSE_EQ, 1000 + i))
+                .toList();
+    }
+
+    private static DhanConnectionStateChangedEvent stateEvent(ConnectionIdentifier id, ConnectionState state) {
+        return new DhanConnectionStateChangedEvent(
+                new ConnectionStateChangedEvent(id, ConnectionState.CONNECTED, state, Instant.now()));
+    }
+
+    @Test
+    void createsNoConnectionsWhenLiveFeedDisabled() {
+        DhanWebSocketConnectionManager manager = new DhanWebSocketConnectionManager(client, stateManager,
+                reconnectManager, authService, HistoricalTestProperties.create());
+
+        assertTrue(manager.getConnections().isEmpty());
+        assertTrue(manager.getPrimaryConnection().isEmpty());
+        manager.onApplicationReady();
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void createsConfiguredNumberOfDhanScopedConnections() {
+        DhanWebSocketConnectionManager manager = manager(3, 10);
+
+        assertEquals(List.of("DHAN_WS_CONN_0", "DHAN_WS_CONN_1", "DHAN_WS_CONN_2"),
+                manager.getConnections().stream().map(c -> c.getConnectionId().value()).toList());
+        assertEquals(DhanSubscriptionMode.FULL, manager.subscriptionMode());
+    }
+
+    @Test
+    void startSuspendsConnectionsWhenCredentialsAreUnusable() {
+        when(authService.getAccessToken()).thenReturn(Optional.empty());
+        when(authService.getClientId()).thenReturn(Optional.of("1000000001"));
+        DhanWebSocketConnectionManager manager = manager(2, 10);
+
+        manager.startConnections().join();
+
+        verify(client, never()).connect(any(), any(), any());
+        verify(stateManager, times(2)).transitionState(any(), eq(ConnectionState.SUSPENDED), anyString());
+    }
+
+    @Test
+    void startConnectsEveryConnectionWithStaticCredentials() {
+        when(authService.getAccessToken()).thenReturn(Optional.of("token"));
+        when(authService.getClientId()).thenReturn(Optional.of("1000000001"));
+        when(client.connect(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        DhanWebSocketConnectionManager manager = manager(2, 10);
+
+        manager.startConnections().join();
+
+        verify(client, times(2)).connect(any(), eq("token"), eq("1000000001"));
+    }
+
+    @Test
+    void subscribeAllocatesFirstFitAcrossConnectionsAndSendsOnlyOnConnectedOnes() {
+        DhanWebSocketConnectionManager manager = manager(2, 3);
+        WebSocketConnection first = manager.getConnections().get(0);
+        first.setState(ConnectionState.CONNECTED);
+        List<DhanInstrumentKey> keys = keys(5);
+
+        manager.subscribe(keys);
+
+        assertEquals(3, manager.allocatedInstruments(first.getConnectionId()).size());
+        assertEquals(2, manager.allocatedInstruments(manager.getConnections().get(1).getConnectionId()).size());
+        verify(client).sendSubscribe(eq(first), eq(DhanSubscriptionMode.FULL), eq(keys.subList(0, 3)));
+        verify(client, never()).sendSubscribe(eq(manager.getConnections().get(1)), any(), any());
+    }
+
+    @Test
+    void subscribeIsIdempotentAndRejectsRequestsBeyondCapacity() {
+        DhanWebSocketConnectionManager manager = manager(1, 3);
+        manager.subscribe(keys(2));
+        manager.subscribe(keys(3));
+
+        assertEquals(3, manager.allocatedInstruments(manager.getConnections().getFirst().getConnectionId()).size());
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> manager.subscribe(keys(4)));
+        assertTrue(error.getMessage().contains("capacity exhausted"));
+        assertEquals(3, manager.allocatedInstruments(manager.getConnections().getFirst().getConnectionId()).size());
+    }
+
+    @Test
+    void unsubscribeReleasesCapacityAndSendsOnConnectedConnection() {
+        DhanWebSocketConnectionManager manager = manager(1, 3);
+        WebSocketConnection connection = manager.getConnections().getFirst();
+        manager.subscribe(keys(3));
+        connection.setState(ConnectionState.CONNECTED);
+
+        manager.unsubscribe(keys(1));
+
+        assertEquals(2, manager.allocatedInstruments(connection.getConnectionId()).size());
+        verify(client).sendUnsubscribe(eq(connection), eq(DhanSubscriptionMode.FULL), eq(keys(1)));
+    }
+
+    @Test
+    void disconnectSchedulesReconnectForDhanConnection() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+        WebSocketConnection connection = manager.getConnections().getFirst();
+
+        manager.onConnectionStateChanged(stateEvent(connection.getConnectionId(), ConnectionState.DISCONNECTED));
+
+        verify(reconnectManager).scheduleReconnect(eq(connection), any());
+    }
+
+    @Test
+    void ignoresStateEventsForUnknownConnectionsAndNonFailureStates() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+
+        manager.onConnectionStateChanged(stateEvent(ConnectionIdentifier.of("WS_CONN_0"), ConnectionState.FAILED));
+        manager.onConnectionStateChanged(stateEvent(manager.getConnections().getFirst().getConnectionId(),
+                ConnectionState.CONNECTED));
+
+        verifyNoInteractions(reconnectManager);
+    }
+
+    @Test
+    void nonRetryableFeedDisconnectSuspendsInsteadOfReconnecting() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+        WebSocketConnection connection = manager.getConnections().getFirst();
+
+        manager.onFeedDisconnected(new DhanFeedDisconnectedEvent(connection.getConnectionId(), 805));
+        manager.onConnectionStateChanged(stateEvent(connection.getConnectionId(), ConnectionState.DISCONNECTED));
+
+        verify(reconnectManager, never()).scheduleReconnect(any(), any());
+        verify(stateManager).transitionState(eq(connection), eq(ConnectionState.SUSPENDED), anyString());
+        verify(authService, never()).markCredentialsRejected(anyInt());
+    }
+
+    @Test
+    void authenticationFeedDisconnectMarksStaticTokenRejected() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+
+        manager.onFeedDisconnected(new DhanFeedDisconnectedEvent(
+                manager.getConnections().getFirst().getConnectionId(), 807));
+
+        verify(authService).markCredentialsRejected(807);
+    }
+
+    @Test
+    void retryableFeedDisconnectStillReconnects() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+        WebSocketConnection connection = manager.getConnections().getFirst();
+
+        manager.onFeedDisconnected(new DhanFeedDisconnectedEvent(connection.getConnectionId(), 800));
+        manager.onConnectionStateChanged(stateEvent(connection.getConnectionId(), ConnectionState.FAILED));
+
+        verify(reconnectManager).scheduleReconnect(eq(connection), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void replayResubscribesAllAllocatedInstrumentsOnceConnected() {
+        DhanWebSocketConnectionManager manager = manager(1, 10);
+        WebSocketConnection connection = manager.getConnections().getFirst();
+        manager.subscribe(keys(4));
+
+        manager.replaySubscriptions(connection.getConnectionId());
+        verify(client, never()).sendSubscribe(any(), any(), any());
+
+        connection.setSocket(mock(WebSocket.class));
+        connection.setState(ConnectionState.CONNECTED);
+        manager.replaySubscriptions(connection.getConnectionId());
+
+        var captor = org.mockito.ArgumentCaptor.forClass(Collection.class);
+        verify(client).sendSubscribe(eq(connection), eq(DhanSubscriptionMode.FULL), captor.capture());
+        assertEquals(4, captor.getValue().size());
+    }
+}

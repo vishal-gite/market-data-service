@@ -38,6 +38,16 @@ spring:
       batch-size: 65536
       linger-ms: 5
       compression-type: snappy
+    # Phase 3: KafkaProducerConfig now merges spring.kafka.properties.*/security.*/ssl.*/sasl.*
+    # into both producer factories (previously silently ignored). TLS/SASL is OFF by default
+    # (plaintext, as before); enable it per-environment, e.g.:
+    #   spring.kafka.security.protocol: SASL_SSL
+    #   spring.kafka.ssl.trust-store-location: file:/path/to/truststore.jks
+    #   spring.kafka.ssl.trust-store-password: ${KAFKA_TRUSTSTORE_PASSWORD}
+    #   spring.kafka.properties.sasl.mechanism: SCRAM-SHA-512
+    #   spring.kafka.properties.sasl.jaas.config: ${KAFKA_SASL_JAAS_CONFIG}
+    # acks/idempotence/retries/batching/compression/in-flight/timeout settings above remain
+    # hard-coded in KafkaProducerConfig and always take precedence over this section.
 
   flyway:
     enabled: true
@@ -65,11 +75,52 @@ marketdata:
       intraday-end-boundary: ${DHAN_INTRADAY_END_BOUNDARY:}
       request-timezone: ${DHAN_REQUEST_TIMEZONE:}
       max-requests-per-second: ${DHAN_HISTORICAL_MAX_REQUESTS_PER_SECOND:0}
+      # Live Market Feed (https://dhanhq.co/docs/v2/live-market-feed/). Dhan auth is a static,
+      # manually generated access token (access-token above) + client-id; there is no OAuth flow.
+      # Limits are Dhan's documented caps: 5 WebSocket connections/user, 5000 instruments/connection.
+      live-feed-enabled: ${DHAN_LIVE_FEED_ENABLED:false}
+      client-id: ${DHAN_CLIENT_ID:}
+      websocket-url: ${DHAN_WEBSOCKET_URL:wss://api-feed.dhan.co}
+      max-websocket-connections: ${DHAN_MAX_WEBSOCKET_CONNECTIONS:5}
+      max-tokens-per-connection: ${DHAN_MAX_TOKENS_PER_CONNECTION:5000}
+      # TICKER (RequestCode 15) | QUOTE (17) | FULL (21, includes 5-level depth + OI)
+      subscription-mode: ${DHAN_SUBSCRIPTION_MODE:QUOTE}
+      instruments-url: ${DHAN_INSTRUMENTS_URL:https://images.dhan.co/api-data/api-scrip-master.csv}
+    angel-one:
+      # SmartAPI WebSocket Streaming 2.0 (https://smartapi.angelbroking.com/docs/WebSocket2).
+      # Auth is the documented loginByPassword API (client code + PIN + TOTP); the returned
+      # JWT/feed token are held in memory only and expire at midnight IST, so none are configured.
+      # Limits are Angel One's documented caps: 3 WebSocket connections per client code,
+      # 1000 token subscriptions per WebSocket session.
+      live-feed-enabled: ${ANGEL_ONE_LIVE_FEED_ENABLED:false}
+      api-key: ${ANGEL_ONE_API_KEY:}
+      client-code: ${ANGEL_ONE_CLIENT_CODE:}
+      pin: ${ANGEL_ONE_PIN:}
+      # Base32 secret from Angel One's "Enable TOTP" page (external authenticator QR code).
+      totp-secret: ${ANGEL_ONE_TOTP_SECRET:}
+      api-base-url: ${ANGEL_ONE_API_BASE_URL:https://apiconnect.angelone.in}
+      websocket-url: ${ANGEL_ONE_WEBSOCKET_URL:wss://smartapisocket.angelone.in/smart-stream}
+      max-websocket-connections: ${ANGEL_ONE_MAX_WEBSOCKET_CONNECTIONS:1}
+      max-tokens-per-connection: ${ANGEL_ONE_MAX_TOKENS_PER_CONNECTION:1000}
+      # LTP (mode 1) | QUOTE (2) | SNAP_QUOTE (3, includes OI + best-five depth)
+      subscription-mode: ${ANGEL_ONE_SUBSCRIPTION_MODE:QUOTE}
+      instruments-url: ${ANGEL_ONE_INSTRUMENTS_URL:https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json}
+      # SmartAPI tracking headers (X-ClientLocalIP / X-ClientPublicIP / X-MACAddress) sent on REST calls.
+      client-local-ip: ${ANGEL_ONE_CLIENT_LOCAL_IP:127.0.0.1}
+      client-public-ip: ${ANGEL_ONE_CLIENT_PUBLIC_IP:127.0.0.1}
+      mac-address: ${ANGEL_ONE_MAC_ADDRESS:00:00:00:00:00:00}
   ingestion:
+    # Number of deterministic per-instrument ordering lanes (downstream processing
+    # parallelism). NOTE: this no longer configures decode-stage thread count - decode
+    # is single-threaded by design to guarantee per-instrument ordering (see
+    # IngestionWorker/InstrumentPartitionRouter); this property now sizes the lane
+    # pool that processes decoded packets in parallel across distinct instruments.
     worker-threads: 4
     ring-buffer-size: 65536
     idle-timeout: 5s
     heartbeat-interval: 2000
+    lane-queue-capacity: 4096
+    lane-submit-timeout: 50ms
   buffer:
     batch-flush-size: 1000
     flush-interval: 1000
@@ -98,6 +149,18 @@ marketdata:
     options:
       atm-wing-count: 10
     reconciliation-interval-ms: 30000
+  rust-sidecar:
+    enabled: false
+    binary-path: ${RUST_SIDECAR_BINARY_PATH:rust/target/release/rust-sidecar}
+    bind-host: 127.0.0.1
+    bind-port: 7878
+    kafka-brokers: ${spring.kafka.bootstrap-servers:localhost:9092}
+    default-topic: marketdata.rust.sidecar.live
+    connect-timeout: 10s
+    heartbeat-timeout: 10s
+    max-restart-attempts: 5
+    restart-backoff-initial: 1s
+    restart-backoff-max: 30s
     selection:
       mode: LEGACY
       universe:

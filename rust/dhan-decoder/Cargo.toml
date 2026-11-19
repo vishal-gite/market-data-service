@@ -1,0 +1,18 @@
+[package]
+name = "dhan-decoder"
+version = "0.1.0"
+edition = "2021"
+description = "Decoder for the DhanHQ v2 Live Market Feed binary (Little Endian) response format. Produces the provider-neutral RawQuotePacket model re-used from kite-decoder; no other external dependencies."
+
+[lib]
+name = "dhan_decoder"
+path = "src/lib.rs"
+
+[dependencies]
+# Used ONLY for the shared, provider-neutral RawQuotePacket / RawTickType /
+# RawDepthLevel / RawMarketDepth model structs. Kite's decode logic is never invoked.
+kite-decoder = { path = "../kite-decoder" }
+
+[[bench]]
+name = "decode_bench"
+harness = false

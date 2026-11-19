@@ -14,7 +14,9 @@ public record KafkaTopicProperties(
         String candles15m,
         String candlesCorrected,
         @NotBlank String qualityDlq,
-        @NotBlank String systemEvents
+        @NotBlank String systemEvents,
+        String historicalArchive,
+        String historicalArchiveDlq
 ) {
     @ConstructorBinding
     public KafkaTopicProperties {
@@ -26,6 +28,15 @@ public record KafkaTopicProperties(
         }
         if (candlesCorrected == null || candlesCorrected.isBlank()) {
             candlesCorrected = "marketdata.candles.corrected";
+        }
+        // Phase 7: Kafka historical/archive topic feeding the Flink -> Parquet ->
+        // Iceberg -> Garage data-lake pipeline (flink-datalake/). Defaulted so this
+        // property is not a hard requirement for environments not yet running Phase 7.
+        if (historicalArchive == null || historicalArchive.isBlank()) {
+            historicalArchive = "marketdata.historical.archive";
+        }
+        if (historicalArchiveDlq == null || historicalArchiveDlq.isBlank()) {
+            historicalArchiveDlq = "marketdata.historical.archive.dlq";
         }
     }
 
@@ -42,7 +53,9 @@ public record KafkaTopicProperties(
                 "marketdata.candles.15m",
                 "marketdata.candles.corrected",
                 qualityDlq,
-                systemEvents
+                systemEvents,
+                "marketdata.historical.archive",
+                "marketdata.historical.archive.dlq"
         );
     }
 }

@@ -2,8 +2,11 @@ package com.marketdata.connectivity.websocket;
 
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
+import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
 import com.marketdata.ingestion.service.MarketDataIngestionService;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,12 +20,14 @@ public class WebSocketFrameListener implements WebSocket.Listener {
 
     private static final Logger log = LoggerFactory.getLogger(WebSocketFrameListener.class);
     private static final int MAX_WEBSOCKET_MESSAGE_SIZE = 65536; // 64 KB limit
+    private static final ObjectMapper TEXT_FRAME_MAPPER = new ObjectMapper();
 
     private final WebSocketConnection connection;
     private final MarketDataIngestionService ingestionService;
     private final HeartbeatMonitor heartbeatMonitor;
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
     private final Runnable onClosedCallback;
+    private final RustFrameForwardingBridge rustForwardingBridge;
 
     private final ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream(4096);
 
@@ -33,11 +38,32 @@ public class WebSocketFrameListener implements WebSocket.Listener {
             WebSocketLivenessHealthIndicator livenessHealthIndicator,
             Runnable onClosedCallback
     ) {
+        this(connection, ingestionService, heartbeatMonitor, livenessHealthIndicator, onClosedCallback, null);
+    }
+
+    /**
+     * @param rustForwardingBridge when non-null and {@link RustFrameForwardingBridge#isSidecarHealthy()}
+     *                             reports healthy, raw binary frames are forwarded to the Rust sidecar
+     *                             instead of being decoded by the existing Java pipeline (Phase 2
+     *                             mandate: no double-decoding of the same packet on the production hot
+     *                             path). {@code null} preserves the original pure-Java decode path
+     *                             unconditionally (used by existing tests and whenever the sidecar is
+     *                             disabled).
+     */
+    public WebSocketFrameListener(
+            WebSocketConnection connection,
+            MarketDataIngestionService ingestionService,
+            HeartbeatMonitor heartbeatMonitor,
+            WebSocketLivenessHealthIndicator livenessHealthIndicator,
+            Runnable onClosedCallback,
+            RustFrameForwardingBridge rustForwardingBridge
+    ) {
         this.connection = connection;
         this.ingestionService = ingestionService;
         this.heartbeatMonitor = heartbeatMonitor;
         this.livenessHealthIndicator = livenessHealthIndicator;
         this.onClosedCallback = onClosedCallback;
+        this.rustForwardingBridge = rustForwardingBridge;
     }
 
     @Override
@@ -77,7 +103,18 @@ public class WebSocketFrameListener implements WebSocket.Listener {
                 connection.recordFrame(totalLength);
                 heartbeatMonitor.recordActivity(connection.getConnectionId());
                 livenessHealthIndicator.recordPacketReceived();
-                ingestionService.handleIncomingBinaryFrame(completePayload, connection.getConnectionId().value());
+
+                String connectionId = connection.getConnectionId().value();
+                // Phase 2: prefer the Rust sidecar's decode/validate/dedup/publish path when
+                // healthy, never decoding the same raw frame in both languages. tryForward
+                // returns false (sidecar absent/unhealthy/its bounded queue is full) when the
+                // frame must instead take the original synchronous Java decode path below -
+                // this guarantees every frame is processed exactly once, by exactly one path.
+                boolean forwardedToRust = rustForwardingBridge != null
+                        && rustForwardingBridge.tryForward(completePayload, connectionId, "kite");
+                if (!forwardedToRust) {
+                    ingestionService.handleIncomingBinaryFrame(completePayload, connectionId);
+                }
             }
         }
 
@@ -88,10 +125,31 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         String text = data.toString();
-        log.info("WebSocket text control frame received on [{}]: {}", connection.getConnectionId(), text);
 
         connection.recordActivity();
         heartbeatMonitor.recordActivity(connection.getConnectionId());
+
+        // Kite's market-data WebSocket has no formal subscribe/unsubscribe acknowledgement
+        // frame: a successful subscribe simply starts producing binary ticks. The only
+        // explicit text-frame signal is an error report (e.g. invalid token, auth
+        // failure, rate limit) shaped as {"type":"error","data":"..."}. We parse just
+        // enough structure to surface that distinction in logs/metrics without treating
+        // every other text message (e.g. order postbacks on shared connections) as an error.
+        try {
+            JsonNode node = TEXT_FRAME_MAPPER.readTree(text);
+            String type = node.path("type").asText(null);
+            if ("error".equalsIgnoreCase(type)) {
+                log.error("WebSocket control-plane ERROR reported by provider on [{}]: {}",
+                        connection.getConnectionId(), node.path("data").asText(text));
+            } else {
+                log.info("WebSocket text control frame received on [{}] (type={}): {}",
+                        connection.getConnectionId(), type, text);
+            }
+        } catch (Exception parseFailure) {
+            // Not JSON, or not the shape we expect - log raw and continue; a parse
+            // failure on a text control frame must never tear down the connection.
+            log.info("WebSocket text control frame received on [{}]: {}", connection.getConnectionId(), text);
+        }
 
         webSocket.request(1);
         return null;

@@ -6,7 +6,11 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.normalization.model.TimestampSource;
+import com.marketdata.publishing.dlq.FallbackDiskSpooler;
+import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
+import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.quality.model.QualityViolationRecord;
 import com.marketdata.quality.model.QualityViolationType;
 import com.marketdata.quality.model.QuarantineEnvelope;
@@ -21,6 +25,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,8 +39,11 @@ class KafkaDlqQuarantineHandlerTest {
         KafkaTemplate<String, Object> kafka = mock(KafkaTemplate.class);
         when(kafka.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.<SendResult<String, Object>>completedFuture(null));
+        CanonicalInstrumentIdResolver canonicalIdResolver = mock(CanonicalInstrumentIdResolver.class);
+        when(canonicalIdResolver.resolve(any(), anyLong())).thenReturn(Optional.empty());
         KafkaDlqQuarantineHandler handler = new KafkaDlqQuarantineHandler(
-                kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"));
+                kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"),
+                canonicalIdResolver, mock(PublishingMetricsRecorder.class), mock(FallbackDiskSpooler.class));
         Instant time = Instant.parse("2026-11-12T04:00:00Z");
         NormalizedTick tick = NormalizedTick.withoutDepth(501, time, BigDecimal.TEN, null, 90L,
                 null, null, null, null, time, TimestampSource.EXCHANGE_WIRE);
@@ -87,8 +95,12 @@ class KafkaDlqQuarantineHandlerTest {
         CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
         failed.completeExceptionally(new IllegalStateException("test send failure"));
         when(kafka.send(any(ProducerRecord.class))).thenReturn(failed);
+        CanonicalInstrumentIdResolver canonicalIdResolver = mock(CanonicalInstrumentIdResolver.class);
+        when(canonicalIdResolver.resolve(any(), anyLong())).thenReturn(Optional.empty());
+        FallbackDiskSpooler diskSpooler = mock(FallbackDiskSpooler.class);
         KafkaDlqQuarantineHandler handler = new KafkaDlqQuarantineHandler(
-                kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"));
+                kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"),
+                canonicalIdResolver, mock(PublishingMetricsRecorder.class), diskSpooler);
         Instant time = Instant.parse("2026-11-12T04:00:00Z");
         NormalizedTick tick = NormalizedTick.withoutDepth(501, time, BigDecimal.TEN, null, 90L,
                 null, null, null, null, time, TimestampSource.EXCHANGE_WIRE);
@@ -102,6 +114,7 @@ class KafkaDlqQuarantineHandlerTest {
             handler.handleQuarantine(tick, List.of(reason), "test");
             assertTrue(logs.list.stream().anyMatch(event -> event.getLevel() == Level.ERROR
                     && event.getFormattedMessage().contains("Failed to emit quarantined tick")));
+            verify(diskSpooler, times(1)).spoolToFile(any(MarketEventEnvelope.class));
         } finally {
             org.slf4j.MDC.clear();
             logger.detachAppender(logs);

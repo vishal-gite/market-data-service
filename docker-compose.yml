@@ -108,6 +108,139 @@ services:
       timeout: 10s
       retries: 12
 
+  # S3-compatible object storage for the historical data lake (Parquet/Iceberg).
+  # NOTE: MinIO's community container image was withdrawn from public registries
+  # in 2025 (the minio/minio project archived its README and moved distribution
+  # behind a commercial "AIStor" license; quay.io/minio/minio now returns 401
+  # without a paid subscription). Garage (https://garagehq.deuxfleurs.fr) is used
+  # instead: it is Apache-2.0 licensed, actively maintained, and implements the
+  # same S3 API surface (PutObject/GetObject/ListObjects/multipart) that the
+  # Iceberg/Parquet writers require. See infra/garage/garage.toml.example.
+  garage:
+    image: dxflrs/garage:v1.0.1
+    volumes:
+      - ./infra/garage/garage.toml:/etc/garage.toml:ro
+      - garage-meta-data:/var/lib/garage/meta
+      - garage-object-data:/var/lib/garage/data
+    ports:
+      - "127.0.0.1:${GARAGE_S3_PORT:-3900}:3900"
+      - "127.0.0.1:${GARAGE_ADMIN_PORT:-3903}:3903"
+    healthcheck:
+      test: ["CMD-SHELL", "/garage status >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Phase 7 historical data-lake: Flink cluster that runs DataLakeArchiveJob
+  # (Kafka archive topic -> validate/DLQ -> Iceberg/Parquet -> Garage). Entirely
+  # decoupled from the live S1 ingestion path (see flink-datalake/pom.xml and
+  # docs/S1_PHASE_7_DATA_LAKE.md).
+  #
+  # One-shot init: a freshly created named volume is root-owned, but the
+  # official Flink image runs jobmanager/taskmanager as the unprivileged
+  # "flink" user, which cannot write checkpoints into a root-owned directory.
+  # This fixes ownership once per volume lifetime so `docker compose up` works
+  # unattended on a clean environment (no manual `docker compose exec` step).
+  flink-checkpoint-dir-init:
+    image: flink:1.20.5-scala_2.12-java17
+    user: root
+    entrypoint: ["sh", "-c", "chown -R flink:flink /opt/flink/checkpoints"]
+    volumes:
+      - flink-checkpoint-data:/opt/flink/checkpoints
+    restart: "no"
+
+  flink-jobmanager:
+    image: flink:1.20.5-scala_2.12-java17
+    command: jobmanager
+    ports:
+      - "127.0.0.1:${FLINK_UI_PORT:-8081}:8081"
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        state.checkpoints.dir: file:///opt/flink/checkpoints
+      # The Iceberg sink's S3FileIO / JdbcCatalog commit path runs inside the
+      # job graph (jobmanager operator-coordinator + taskmanager writers), so
+      # the AWS SDK region/checksum settings must be present here too, not
+      # just on the job-submission client (flink-datalake-job-submit).
+      AWS_REGION: garage-local
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    volumes:
+      - flink-checkpoint-data:/opt/flink/checkpoints
+    depends_on:
+      flink-checkpoint-dir-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      garage:
+        condition: service_started
+
+  flink-taskmanager:
+    image: flink:1.20.5-scala_2.12-java17
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        state.checkpoints.dir: file:///opt/flink/checkpoints
+      AWS_REGION: garage-local
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    volumes:
+      - flink-checkpoint-data:/opt/flink/checkpoints
+    depends_on:
+      - flink-jobmanager
+
+  # One-shot job submitter: runs `flink run` against the already-shaded jar and
+  # exits once the job is accepted by the JobManager (it does not run the job
+  # itself - the job graph executes on the jobmanager/taskmanager containers).
+  # Requires `mvn -f flink-datalake/pom.xml package` to have produced
+  # flink-datalake/target/flink-datalake-job.jar before `docker compose up`.
+  flink-datalake-job-submit:
+    image: flink:1.20.5-scala_2.12-java17
+    entrypoint: ["flink", "run", "-d", "-m", "flink-jobmanager:8081", "/opt/flink/usrlib/flink-datalake-job.jar"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ARCHIVE_TOPIC: marketdata.historical.archive
+      ARCHIVE_DLQ_TOPIC: marketdata.historical.archive.dlq
+      ARCHIVE_CONSUMER_GROUP: flink-datalake-archive-job
+      CHECKPOINT_INTERVAL_MS: "60000"
+      MAX_OUT_OF_ORDERNESS_MINUTES: "10"
+      ICEBERG_JDBC_URI: jdbc:postgresql://postgres:5432/iceberg_catalog
+      ICEBERG_JDBC_USER: market_user
+      ICEBERG_JDBC_PASSWORD: "${MARKET_DATA_DB_PASSWORD:?Set MARKET_DATA_DB_PASSWORD in .env}"
+      ICEBERG_WAREHOUSE: "s3://${DATALAKE_S3_BUCKET:-market-data-lake}/warehouse"
+      DATALAKE_S3_ENDPOINT: http://garage:3900
+      DATALAKE_S3_ACCESS_KEY_ID: "${DATALAKE_S3_ACCESS_KEY_ID:?Set DATALAKE_S3_ACCESS_KEY_ID in .env}"
+      DATALAKE_S3_SECRET_ACCESS_KEY: "${DATALAKE_S3_SECRET_ACCESS_KEY:?Set DATALAKE_S3_SECRET_ACCESS_KEY in .env}"
+      # Garage's s3_region (infra/garage/garage.toml). The AWS SDK's region
+      # provider chain requires an explicit region even for non-AWS S3-compatible
+      # endpoints; it is not used for routing since DATALAKE_S3_ENDPOINT overrides it.
+      AWS_REGION: garage-local
+      # AWS SDK v2 (2.25+) defaults to adding trailing-checksum streaming uploads
+      # (STREAMING-UNSIGNED-PAYLOAD-TRAILER), which Garage v1.0.1 rejects with
+      # "Invalid content sha256 hash". Force checksums to only be computed when
+      # the service explicitly requires them, matching Garage's S3 compatibility.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    volumes:
+      - ./flink-datalake/target/flink-datalake-job.jar:/opt/flink/usrlib/flink-datalake-job.jar:ro
+    restart: "no"
+    depends_on:
+      flink-jobmanager:
+        condition: service_started
+      flink-taskmanager:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      garage:
+        condition: service_started
+
 volumes:
   postgres-data:
   redis-data:
@@ -116,3 +249,6 @@ volumes:
   tick-emergency-spool-data:
   kafka-spool-data:
   archive-staging-data:
+  garage-meta-data:
+  garage-object-data:
+  flink-checkpoint-data:

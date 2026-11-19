@@ -6,6 +6,7 @@ import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.exception.ConnectionFailedException;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
 import com.marketdata.ingestion.service.MarketDataIngestionService;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
 import org.slf4j.Logger;
@@ -32,6 +33,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
     private final HeartbeatMonitor heartbeatMonitor;
     private final ConnectionStateManager stateManager;
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
+    private final RustFrameForwardingBridge rustForwardingBridge;
     private final String wsBaseUrl;
     private final String apiKey;
 
@@ -41,6 +43,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
             HeartbeatMonitor heartbeatMonitor,
             ConnectionStateManager stateManager,
             WebSocketLivenessHealthIndicator livenessHealthIndicator,
+            RustFrameForwardingBridge rustForwardingBridge,
             ApplicationProperties properties,
             @Value("${marketdata.provider.kite.websocket-url:wss://ws.kite.trade}") String wsBaseUrl
     ) {
@@ -49,6 +52,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         this.heartbeatMonitor = heartbeatMonitor;
         this.stateManager = stateManager;
         this.livenessHealthIndicator = livenessHealthIndicator;
+        this.rustForwardingBridge = rustForwardingBridge;
         this.wsBaseUrl = wsBaseUrl;
         this.apiKey = properties.provider().kite().apiKey();
     }
@@ -71,7 +75,8 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
                 ingestionService,
                 heartbeatMonitor,
                 livenessHealthIndicator,
-                () -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error")
+                () -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error"),
+                rustForwardingBridge
         );
 
         return httpClient.newWebSocketBuilder()

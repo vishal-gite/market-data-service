@@ -3,6 +3,7 @@ package com.marketdata.publishing.service;
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
 import com.marketdata.publishing.kafka.KafkaTickEventPublisher;
 import com.marketdata.publishing.model.MarketEventEnvelope;
@@ -35,6 +36,7 @@ class MarketDataPublishingServiceImplTest {
                 durablePublisher,
                 mock(MarketEventSchemaRegistry.class),
                 mock(CandleRepository.class),
+                mock(CanonicalInstrumentIdResolver.class),
                 "test",
                 mock(NumericTraceIdAllocator.class)
         );
@@ -67,6 +69,7 @@ class MarketDataPublishingServiceImplTest {
                 durablePublisher,
                 schemaRegistry,
                 candleRepository,
+                mock(CanonicalInstrumentIdResolver.class),
                 "test",
                 mock(NumericTraceIdAllocator.class)
         );

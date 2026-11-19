@@ -4,6 +4,8 @@ import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
 import com.marketdata.publishing.kafka.KafkaTickEventPublisher;
 import com.marketdata.publishing.model.EventMetadata;
@@ -32,6 +34,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
     private final KafkaDurableEventPublisher durablePublisher;
     private final MarketEventSchemaRegistry schemaRegistry;
     private final CandleRepository candleRepository;
+    private final CanonicalInstrumentIdResolver canonicalIdResolver;
     private final String instanceId;
     private final NumericTraceIdAllocator traceIdAllocator;
 
@@ -40,6 +43,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             KafkaDurableEventPublisher durablePublisher,
             MarketEventSchemaRegistry schemaRegistry,
             CandleRepository candleRepository,
+            CanonicalInstrumentIdResolver canonicalIdResolver,
             @Value("${spring.application.name:market-data-service}") String appName,
             NumericTraceIdAllocator traceIdAllocator
     ) {
@@ -47,6 +51,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
         this.durablePublisher = durablePublisher;
         this.schemaRegistry = schemaRegistry;
         this.candleRepository = candleRepository;
+        this.canonicalIdResolver = canonicalIdResolver;
         this.instanceId = appName + "-" + System.getenv().getOrDefault("HOSTNAME", "node-1");
         this.traceIdAllocator = traceIdAllocator;
     }
@@ -54,11 +59,13 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
     @Override
     public CompletableFuture<PublishReceipt> publishNormalizedTick(NormalizedTick tick, String traceId) {
         String resolvedTraceId = resolveTraceId(traceId);
+        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, tick.instrumentToken()).orElse(null);
         EventMetadata metadata = EventMetadata.create(
                 EventType.TICK_NORMALIZED,
                 tick.instrumentToken(),
                 resolvedTraceId,
-                instanceId
+                instanceId,
+                canonicalId
         );
 
         MarketEventEnvelope<NormalizedTick> envelope = new MarketEventEnvelope<>(metadata, tick);
@@ -75,12 +82,14 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
 
         EventType eventType = resolveCandleEventType(candle.timeFrame());
         String resolvedTraceId = resolveTraceId(traceId);
+        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, candle.instrumentToken()).orElse(null);
 
         EventMetadata metadata = EventMetadata.create(
                 eventType,
                 candle.instrumentToken(),
                 resolvedTraceId,
-                instanceId
+                instanceId,
+                canonicalId
         );
 
         MarketEventEnvelope<CandleBar> envelope = new MarketEventEnvelope<>(metadata, candle);

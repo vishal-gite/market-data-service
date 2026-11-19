@@ -1,6 +1,8 @@
 package com.marketdata.persistence.writer;
 
 import com.marketdata.common.models.QuoteSnapshot;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.normalization.model.EnrichedNormalizedEvent;
 import com.marketdata.persistence.entity.TickEntity;
 import com.marketdata.persistence.mapper.PersistenceEntityMapper;
@@ -13,25 +15,34 @@ public class PersistenceEventListener {
     private final PersistenceEntityMapper mapper;
     private final RedisQuoteCacheWriter quoteCacheWriter;
     private final MarketDataPersistenceWriter persistenceWriter;
+    private final CanonicalInstrumentIdResolver canonicalIdResolver;
 
     public PersistenceEventListener(
             PersistenceEntityMapper mapper,
             RedisQuoteCacheWriter quoteCacheWriter,
-            MarketDataPersistenceWriter persistenceWriter
+            MarketDataPersistenceWriter persistenceWriter,
+            CanonicalInstrumentIdResolver canonicalIdResolver
     ) {
         this.mapper = mapper;
         this.quoteCacheWriter = quoteCacheWriter;
         this.persistenceWriter = persistenceWriter;
+        this.canonicalIdResolver = canonicalIdResolver;
     }
 
     @EventListener
     public void onNormalizedMarketEvent(EnrichedNormalizedEvent event) {
+        // Phase 4: resolve canonical instrument id once (read-optimized, no per-tick DB/REST
+        // call -- same in-memory resolver used for Phase 3 Kafka partitioning) and stamp it
+        // onto both persistence targets. Only Kite is live in production today (Phase 2 scope).
+        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, event.tick().instrumentToken())
+                .orElse(null);
+
         // 1. Update L1 + L2 Redis Quote Snapshot Cache
-        QuoteSnapshot snapshot = mapper.toQuoteSnapshot(event);
+        QuoteSnapshot snapshot = mapper.toQuoteSnapshot(event).withCanonicalInstrumentId(canonicalId);
         quoteCacheWriter.updateQuoteCache(snapshot);
 
         // 2. Enqueue into lock-free TimescaleDB Micro-Batch Buffer
-        TickEntity tickEntity = mapper.toTickEntity(event.tick());
+        TickEntity tickEntity = mapper.toTickEntity(event.tick()).withCanonicalInstrumentId(canonicalId);
         persistenceWriter.bufferTickForPersistence(tickEntity);
     }
 }

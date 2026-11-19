@@ -2,7 +2,7 @@ package com.marketdata.historical.backfill;
 
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.HistoricalTestProperties;
-import com.marketdata.historical.client.KiteHistoricalClient;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.controller.dto.DiscoverBackfillRequestDto;
 import com.marketdata.historical.controller.exception.InvalidHistoricalRequestException;
 import com.marketdata.instrument.model.DerivativeContract;
@@ -29,7 +29,7 @@ class MultiInstrumentBackfillEngineTest {
     void reportsUnmatchedInstrumentSelectionAsInvalidRequest() {
         InstrumentRepository repository = mock(InstrumentRepository.class);
         BackfillTaskCoordinator coordinator = mock(BackfillTaskCoordinator.class);
-        KiteHistoricalClient client = mock(KiteHistoricalClient.class);
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         when(client.isEntitlementActive()).thenReturn(true);
         when(repository.findKnownIndices(anyCollection())).thenReturn(List.of());
 
@@ -50,7 +50,7 @@ class MultiInstrumentBackfillEngineTest {
     void discoversUnderlyingOptionsAndFuturesFromInstrumentMaster() {
         InstrumentRepository repository = mock(InstrumentRepository.class);
         BackfillTaskCoordinator coordinator = mock(BackfillTaskCoordinator.class);
-        KiteHistoricalClient client = mock(KiteHistoricalClient.class);
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         when(client.isEntitlementActive()).thenReturn(true);
         Instrument index = new Instrument(100L, UUID.randomUUID(), 1L, "NIFTY 50", "NIFTY 50",
                 BigDecimal.ONE, BigDecimal.valueOf(0.05), 0, InstrumentType.INDEX, "INDICES", "NSE", true);
