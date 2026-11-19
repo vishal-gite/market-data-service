@@ -7,6 +7,7 @@ import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.publishing.dlq.FallbackDiskSpooler;
 import com.marketdata.publishing.dlq.SpoolWriteException;
+import com.marketdata.publishing.kafka.PartitionKeyResolver;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.EventMetadata;
 import com.marketdata.publishing.model.EventType;
@@ -85,13 +86,7 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
                 canonicalId
         );
 
-        String partitionKey;
-        if (canonicalId != null && !canonicalId.isBlank()) {
-            partitionKey = canonicalId;
-        } else {
-            metrics.recordCanonicalIdFallback();
-            partitionKey = String.valueOf(tick.instrumentToken());
-        }
+        String partitionKey = PartitionKeyResolver.resolve(metadata, metrics);
 
         violations.stream().filter(v -> v.severity() == ValidationSeverity.CRITICAL).findFirst()
                 .ifPresent(reason -> logQuarantineSample(tick, reason));

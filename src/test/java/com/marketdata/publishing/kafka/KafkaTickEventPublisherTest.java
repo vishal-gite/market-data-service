@@ -76,7 +76,7 @@ class KafkaTickEventPublisherTest {
         verify(kafkaTemplate).send(recordCaptor.capture());
         ProducerRecord<String, Object> sentRecord = recordCaptor.getValue();
         assertEquals("marketdata.ticks.normalized", sentRecord.topic());
-        assertEquals("12345", sentRecord.key());
+        assertEquals("kite:12345", sentRecord.key());
         assertEquals("1234567890", new String(
                 sentRecord.headers().lastHeader("trace-id").value(),
                 java.nio.charset.StandardCharsets.US_ASCII));
@@ -156,7 +156,7 @@ class KafkaTickEventPublisherTest {
 
         ArgumentCaptor<ProducerRecord<String, Object>> recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
         verify(kafkaTemplate).send(recordCaptor.capture());
-        assertEquals("12345", recordCaptor.getValue().key());
+        assertEquals("kite:12345", recordCaptor.getValue().key());
         verify(metrics).recordCanonicalIdFallback();
     }
 

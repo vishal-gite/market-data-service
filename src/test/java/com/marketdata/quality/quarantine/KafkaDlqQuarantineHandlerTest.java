@@ -64,7 +64,7 @@ class KafkaDlqQuarantineHandlerTest {
                     org.mockito.ArgumentCaptor.forClass(ProducerRecord.class);
             verify(kafka, times(2)).send(records.capture());
             assertEquals("quality-dlq", records.getValue().topic());
-            assertEquals("501", records.getValue().key());
+            assertEquals("kite:501", records.getValue().key());
             assertEquals("00-000000000000000000000000499602d2-0123456789abcdef-01",
                     new String(records.getValue().headers().lastHeader("traceparent").value(),
                             StandardCharsets.US_ASCII));
