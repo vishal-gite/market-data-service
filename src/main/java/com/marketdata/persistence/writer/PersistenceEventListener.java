@@ -4,6 +4,7 @@ import com.marketdata.common.models.QuoteSnapshot;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.normalization.model.EnrichedNormalizedEvent;
+import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import com.marketdata.persistence.entity.TickEntity;
 import com.marketdata.persistence.mapper.PersistenceEntityMapper;
 import org.springframework.context.event.EventListener;
@@ -16,21 +17,28 @@ public class PersistenceEventListener {
     private final RedisQuoteCacheWriter quoteCacheWriter;
     private final MarketDataPersistenceWriter persistenceWriter;
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
+    private final MarketDataMetricsFacade metricsFacade;
 
     public PersistenceEventListener(
             PersistenceEntityMapper mapper,
             RedisQuoteCacheWriter quoteCacheWriter,
             MarketDataPersistenceWriter persistenceWriter,
-            CanonicalInstrumentIdResolver canonicalIdResolver
+            CanonicalInstrumentIdResolver canonicalIdResolver,
+            MarketDataMetricsFacade metricsFacade
     ) {
         this.mapper = mapper;
         this.quoteCacheWriter = quoteCacheWriter;
         this.persistenceWriter = persistenceWriter;
         this.canonicalIdResolver = canonicalIdResolver;
+        this.metricsFacade = metricsFacade;
     }
 
     @EventListener
     public void onNormalizedMarketEvent(EnrichedNormalizedEvent event) {
+        // E1: count every tick reaching this fan-out stage, so a scheduled reconciliation job
+        // can compare it against upstream quality-passed and downstream DB-inserted counts.
+        metricsFacade.incrementPersistenceListenerEvents();
+
         // Phase 4: resolve canonical instrument id once (read-optimized, no per-tick DB/REST
         // call -- same in-memory resolver used for Phase 3 Kafka partitioning) and stamp it
         // onto both persistence targets. Only Kite is live in production today (Phase 2 scope).

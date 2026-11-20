@@ -29,7 +29,7 @@ document (see "Files changed" below) and by the full regression suite staying gr
 | 6 | `JdbcTimescaleTickRepository` | **OPTIMIZE** | Insert/read paths carry the new column through; malformed canonical ids are defensively ignored (logged, not fatal). |
 | 7 | `AsyncTimescaleBatchWriter` | **OPTIMIZE** | Added a `@PreDestroy` graceful-shutdown hook (`onShutdown()`) that calls the already-existing `drainAllRemaining()`; previously nothing invoked it on JVM shutdown. |
 | 8 | `MarketDataMetricsFacade` / `MetricConstants` | **OPTIMIZE** (additive) | Three new counters: Redis write failures, stale-rejected updates, successful L2 writes. |
-| 9 | Cross-component reconciliation (Rust output vs Kafka vs Redis vs TimescaleDB counts) | **NOT IMPLEMENTED** (see §4 below) | Scoped out this phase with an explicit rationale and recommended design rather than ship a fragile/unverified reconciliation service. |
+| 9 | Cross-component reconciliation (Rust output vs Kafka vs Redis vs TimescaleDB counts) | **NOT IMPLEMENTED** (see §4 below) | Scoped out this phase with an explicit rationale and recommended design rather than ship a fragile/unverified reconciliation service. **Update (E1, later remediation phase): the tick-count-across-pipeline-stages subset of this gap was implemented — see the "E1 update" addendum at the end of §5.** |
 
 ---
 
@@ -274,6 +274,39 @@ a scheduled `PipelineConsistencyReconciliationService` that, per time window:
   between Rust and Kafka (already metered via `QUALITY_DROPS_TOTAL`), (b) `ON CONFLICT DO
   NOTHING` idempotent duplicate suppression in TimescaleDB (a replayed/retried tick is correctly
   not re-counted), and (c) the Redis stale-rejection count above.
+
+### E1 update (later remediation phase) — implemented
+
+The tick-count-across-pipeline-stages subset of the above recommended design was implemented:
+
+- Two new counters were added at the exact call sites this document already identified, with
+  no new infrastructure: `MetricConstants.PERSISTENCE_LISTENER_EVENTS_TOTAL` (incremented once
+  per event in `PersistenceEventListener.onNormalizedMarketEvent` — the single line this
+  document predicted) and `MetricConstants.PERSISTENCE_DB_INSERTED_TOTAL` (a running total
+  added in `AsyncTimescaleBatchWriter.persistBatchSafely`'s success branch, wrapping
+  `tickRepository.batchInsertTicks(...)`'s existing return value).
+- A new read-only `PipelineConsistencyReconciliationService`
+  (`com.marketdata.recovery.reconciliation`) runs on a `@Scheduled` interval (default 60s,
+  `marketdata.recovery.reconciliation.pipeline-check-interval-ms`), reading only
+  already-registered Micrometer counters (quality passed/quarantined/duplicates, publish
+  success/failed/dropped, the two new counters above, Redis writes/stale-rejected) — no new
+  database table, Kafka topic, or external service was introduced.
+- It computes `unexplainedPublishGap = qualityPassed - (publishSuccess + publishFailed +
+  publishDropped)` and `unexplainedDbGap = persistenceListenerEvents - dbInserted`, and only
+  WARNs when the gap exceeds a configurable relative tolerance
+  (`marketdata.recovery.reconciliation.pipeline-gap-tolerance`, default 1%) of total volume —
+  this avoids false-positiving on routine async-buffering lag (ticks sitting in
+  `TickBatchBuffer`, not yet flushed) while still catching a genuine multi-percent loss.
+- **What this does NOT cover** (explicitly, consistent with the mandate's "do not fabricate"
+  instruction): the Rust-side emitted-event count is still not ingested into this Java service
+  — the Rust sidecar publishes to its own isolated topic (see D4 finding) and is not part of
+  the live Kite ingestion path today, so there was no live Rust counter to reconcile against in
+  this environment. Kafka-*consumer*-side counts (a separate consumer group actually reading
+  back off the topic, e.g. in S2) are also out of scope for S1 by the mandate's own service
+  boundaries. This closes the **intra-S1** tick-accounting gap only.
+- Tests: `PipelineConsistencyReconciliationServiceTest` (4 tests, pure `SimpleMeterRegistry`,
+  no live broker/DB needed) — no-gap baseline, routine-lag tolerance, genuine-gap detection,
+  and scheduled-run snapshot exposure.
 
 ---
 

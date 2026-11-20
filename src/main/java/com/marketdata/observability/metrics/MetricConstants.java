@@ -24,4 +24,14 @@ public final class MetricConstants {
     public static final String REDIS_QUOTE_WRITE_FAILURES_TOTAL = "marketdata.persistence.redis.write.failures.total";
     public static final String REDIS_QUOTE_STALE_REJECTED_TOTAL = "marketdata.persistence.redis.stale.rejected.total";
     public static final String REDIS_QUOTE_WRITES_TOTAL = "marketdata.persistence.redis.writes.total";
+
+    // E1: cross-stage reconciliation. These two counters close the two gaps identified in
+    // docs/S1_PHASE_4_PERSISTENCE.md Sec.5 ("Kafka consumed count: no dedicated consumer-side
+    // counter exists" / "TimescaleDB inserts: not currently aggregated into a running total").
+    // Named "persistence.listener" rather than "kafka.consumed" because this in-process
+    // PersistenceEventListener is fed by an in-JVM Spring ApplicationEvent published from the
+    // normalization pipeline, not by a @KafkaListener -- it is the correct reuse point the
+    // prior doc identified, but it must not be mislabeled as a Kafka-consumer-group metric.
+    public static final String PERSISTENCE_LISTENER_EVENTS_TOTAL = "marketdata.persistence.listener.events.total";
+    public static final String PERSISTENCE_DB_INSERTED_TOTAL = "marketdata.persistence.db.inserted.total";
 }

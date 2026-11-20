@@ -70,4 +70,27 @@ public class MarketDataMetricsFacade {
     public void incrementRedisQuoteWrites() {
         registry.counter(MetricConstants.REDIS_QUOTE_WRITES_TOTAL).increment();
     }
+
+    /**
+     * E1: a normalized tick reached the in-process persistence-fan-out stage
+     * ({@code PersistenceEventListener}), i.e. it is about to be written to the Redis quote
+     * cache and buffered for TimescaleDB. Used by {@code PipelineConsistencyReconciliationService}
+     * to compare against upstream quality-passed and downstream DB-inserted counts.
+     */
+    public void incrementPersistenceListenerEvents() {
+        registry.counter(MetricConstants.PERSISTENCE_LISTENER_EVENTS_TOTAL).increment();
+    }
+
+    /**
+     * E1: {@code count} ticks were just durably committed to TimescaleDB in a single batch
+     * insert. A running total (not per-tick) so it can be compared against the persistence
+     * listener's per-event count to detect an unexplained gap between "handed to the writer"
+     * and "actually committed".
+     */
+    public void addDbInsertedTicks(long count) {
+        if (count <= 0) {
+            return;
+        }
+        registry.counter(MetricConstants.PERSISTENCE_DB_INSERTED_TOTAL).increment(count);
+    }
 }

@@ -214,6 +214,9 @@ public class AsyncTimescaleBatchWriter implements MarketDataPersistenceWriter {
             long elapsedNanos = System.nanoTime() - startNanos;
             if (metricsFacade != null) {
                 metricsFacade.recordStageLatency(STAGE_DB_BATCH_WRITE, elapsedNanos);
+                // E1: running total of actually-committed rows, compared by the reconciliation
+                // job against the persistence-listener's per-event count.
+                metricsFacade.addDbInsertedTicks(inserted);
             }
             log.debug("Successfully persisted {} ticks to TimescaleDB in {}us", inserted, elapsedNanos / 1_000);
             // Checkpoint may only advance past ticks that are confirmed durable; the DB insert above
