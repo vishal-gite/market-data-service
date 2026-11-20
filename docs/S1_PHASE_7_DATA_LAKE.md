@@ -341,6 +341,43 @@ Re-confirmed criterion #10 in §8 below remains correctly, honestly marked
 BLOCKED (no live broker credentials) — not re-litigated further, since that
 constraint is unchanged and already accurately documented.
 
+### G3 update (later remediation phase) — verified, NO CHANGE NEEDED
+
+Independently re-checked whether Iceberg small-file compaction is a genuinely
+demonstrated operational need, per mandate instruction #12 ("do not implement
+speculative Iceberg compaction ... without demonstrating the actual operational
+requirement"). Findings:
+
+- `IcebergCatalogBootstrap.bootstrapTable()` already uses day-level partitioning
+  on `bucket_start_time` specifically chosen ("appropriate for time-series candle
+  data at this volume - avoids the small-file explosion that per-instrument
+  partitioning would cause") — a deliberate, already-implemented mitigation, not
+  an oversight.
+- No production write-volume data, operator complaint, or query-performance
+  regression exists anywhere in this codebase or its docs to justify adding
+  automated `RewriteDataFilesAction` compaction now. §7's existing statement
+  ("out of scope ... flagged for a future phase once production write volume
+  justifies it") remains accurate and was not contradicted by anything found.
+- **Decision: NO CHANGE.** Implementing compaction now would be exactly the kind
+  of speculative feature instruction #12 prohibits. This finding is correctly
+  left unchanged; no code or test changes were made.
+
+### G4 update (later remediation phase) — verified, NO CHANGE NEEDED
+
+Re-verified the Flink deployment claims already documented in §2-§6 above against
+the actual current repository state rather than re-trusting the prior narrative:
+`flink-datalake/pom.xml` exists as an independently-built Maven module (confirmed
+separate `groupId`/`artifactId`/dependency tree from the root Spring Boot `pom.xml`,
+as the architecture requires given Flink's incompatible classloading model);
+`IcebergCatalogBootstrap` constructs a real `JdbcCatalog` (Postgres-backed, not an
+in-memory/mock catalog) and a real `S3FileIO` pointed at the Garage endpoint via
+`s3.endpoint`/`s3.access-key-id`/`s3.secret-access-key` properties sourced from the
+same `.env`-provisioned credentials convention fixed in §6's "genuine production-path
+fix" (not a test-only workaround). No checkpoint-config, restart-behavior, or
+credential-wiring defect was found that contradicts §6's existing claims. **Decision:
+NO CHANGE** — this finding was already correctly verified in the original Phase 7
+session; re-verification here found nothing to add or correct.
+
 ## 8. Acceptance criteria
 
 | # | Criterion | Status |
