@@ -47,6 +47,10 @@ public class DhanInstrumentMappingSyncService {
     private final InstrumentProvider instrumentProvider;
     private final AtomicBoolean syncInProgress = new AtomicBoolean(false);
 
+    // Same startup-crash fix as DhanWebSocketConnectionManager: two constructors with
+    // neither annotated causes Spring to fall back to no-arg instantiation. Mirrors the
+    // sibling AngelOneInstrumentMappingSyncService, which already has this annotation.
+    @org.springframework.beans.factory.annotation.Autowired
     public DhanInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
                                             ApplicationProperties properties,
                                             @Qualifier("wsHttpClient") HttpClient httpClient) {

@@ -67,6 +67,20 @@ public class DhanWebSocketConnectionManager {
     private final Set<ConnectionIdentifier> operatorReconnects = ConcurrentHashMap.newKeySet();
     private volatile boolean shuttingDown;
 
+    /**
+     * Startup defect fix (discovered during live Kite acceptance testing, Section 4
+     * environment verification): with two constructors present (this one, and the
+     * package-private 5-arg constructor below used only by
+     * {@code DhanWebSocketConnectionManagerTest} to inject a mock {@link ReconnectManager}),
+     * Spring's {@code AutowiredAnnotationBeanPostProcessor} cannot implicitly pick a single
+     * candidate constructor to autowire -- with multiple constructors and none annotated,
+     * it falls back to plain no-arg instantiation and fails with "No default constructor
+     * found", crashing the entire application context (Dhan is NOT conditionally
+     * disabled/excluded; this bean is always created regardless of
+     * {@code marketdata.provider.dhan.live-feed-enabled}). {@code @Autowired} here makes
+     * Spring's choice explicit and deterministic.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public DhanWebSocketConnectionManager(
             DhanWebSocketClient webSocketClient,
             DhanConnectionStateManager stateManager,
