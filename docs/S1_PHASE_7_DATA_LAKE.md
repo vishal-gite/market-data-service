@@ -314,6 +314,33 @@ than building the speculative full reconciliation job the old comment implied:
   `HistoricalArchiveRecord` and on `BackfillTaskCoordinator`'s job/chunk
   persistence, so a future reconciliation job would not need new identifiers.
 
+### G2 update (later remediation phase) — verified, 1 test gap closed
+
+Independently re-verified the actual backfill-job -> archive-publisher wiring
+against current code (not the architecture diagram alone): `BackfillWorker.run()`
+calls `repository.batchUpsertHistoricalCandles(completeCandles)` (the durable
+TimescaleDB write) strictly before `publishArchiveEvents(completeCandles, chunk)`
+within the same per-chunk attempt, and `publishArchiveEvents` only runs if the
+TimescaleDB write did not throw — confirming the Phase 7 ordering guarantee
+("archive only what is already durably persisted") is genuinely implemented, not
+just documented.
+
+Found one real gap while verifying: `BackfillWorkerTest` had **zero** test
+coverage of the archive-publisher wiring itself — every existing test used the
+short legacy constructor (`archivePublisher == null`), only exercising the no-op
+path. Added two targeted tests: one confirming `archivePublisher.publishCandle`
+is invoked with the correct persisted candle, job id, and chunk id, in the
+correct order relative to the TimescaleDB write (via Mockito `InOrder`); one
+confirming the archive publisher is **not** invoked when persistence fails for a
+chunk. No production code changes were needed for G2 — the wiring itself was
+already correct; only its test coverage was missing. Full Java suite after this
+addition: 81 classes / 363 tests, 0 failures/errors, 1 pre-existing unrelated
+Docker-gated skip.
+
+Re-confirmed criterion #10 in §8 below remains correctly, honestly marked
+BLOCKED (no live broker credentials) — not re-litigated further, since that
+constraint is unchanged and already accurately documented.
+
 ## 8. Acceptance criteria
 
 | # | Criterion | Status |

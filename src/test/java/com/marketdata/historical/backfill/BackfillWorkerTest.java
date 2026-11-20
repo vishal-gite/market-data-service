@@ -9,6 +9,7 @@ import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -77,6 +78,50 @@ class BackfillWorkerTest {
 
         verify(client, never()).fetchCandles(anyLong(), any(), any(), any(), anyBoolean(), anyBoolean());
         verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.CANCELLED, "Cancelled by operator");
+    }
+
+    @Test
+    void publishesArchiveEventOnlyAfterSuccessfulPersistenceWithCorrectJobAndChunkIds() {
+        // G2: verify BackfillWorker's actual wiring to HistoricalArchiveEventPublisher --
+        // the archive publish must happen for each persisted candle, using this job's
+        // and this chunk's own ids, and only after batchUpsertHistoricalCandles succeeds.
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher =
+                mock(com.marketdata.historical.archive.HistoricalArchiveEventPublisher.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+
+        InOrder inOrder = inOrder(repository, archivePublisher);
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, archivePublisher).run();
+
+        inOrder.verify(repository).batchUpsertHistoricalCandles(List.of(candle));
+        inOrder.verify(archivePublisher).publishCandle(candle, job.jobId(), chunk.chunkId());
+    }
+
+    @Test
+    void doesNotPublishArchiveEventWhenPersistenceFailsForChunk() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher =
+                mock(com.marketdata.historical.archive.HistoricalArchiveEventPublisher.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+        doThrow(new org.springframework.dao.DataIntegrityViolationException("db error"))
+                .when(repository).batchUpsertHistoricalCandles(anyList());
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 0, () -> false, null, archivePublisher).run();
+
+        verify(archivePublisher, never()).publishCandle(any(), any(), any());
     }
 
     private BackfillJobProgress job() {
