@@ -1,8 +1,8 @@
 package com.marketdata.config.database;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -21,33 +21,25 @@ public class DataSourceConfig {
     @Value("${spring.datasource.password}")
     private String password;
 
+    /**
+     * E2 fix: this bean previously hardcoded pool sizing/timeouts directly on a
+     * {@code HikariConfig} object, which silently shadowed the
+     * {@code spring.datasource.hikari.*} block in application.yml -- editing that
+     * yml block (e.g. to tune connection-timeout for faster DB-outage failover)
+     * had zero effect, because this manually-constructed bean never read it.
+     * Binding with {@code @ConfigurationProperties(prefix = "spring.datasource.hikari")}
+     * is the same mechanism Spring Boot's own Hikari autoconfiguration uses, so the
+     * yml block (pool size, timeouts, data-source-properties) now actually takes effect.
+     */
     @Bean
     @Primary
+    @ConfigurationProperties(prefix = "spring.datasource.hikari")
     public DataSource dataSource() {
-        HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(jdbcUrl);
-        config.setUsername(username);
-        config.setPassword(password);
-        config.setDriverClassName("org.postgresql.Driver");
-
-        // Pool Sizing
-        config.setMaximumPoolSize(25);
-        config.setMinimumIdle(10);
-        config.setPoolName("MarketData-HikariCP");
-
-        // Timeouts
-        config.setConnectionTimeout(20000); // 20s
-        config.setIdleTimeout(300000);       // 5m
-        config.setMaxLifetime(1200000);     // 20m
-        config.setValidationTimeout(3000);   // 3s
-
-        // PostgreSQL & Timescale performance tweaks
-        config.addDataSourceProperty("cachePrepStmts", "true");
-        config.addDataSourceProperty("prepStmtCacheSize", "250");
-        config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-        config.addDataSourceProperty("useServerPrepStmts", "true");
-        config.addDataSourceProperty("reWriteBatchedInserts", "true"); // Crucial for bulk candle/tick batch writes
-
-        return new HikariDataSource(config);
+        HikariDataSource dataSource = new HikariDataSource();
+        dataSource.setJdbcUrl(jdbcUrl);
+        dataSource.setUsername(username);
+        dataSource.setPassword(password);
+        dataSource.setDriverClassName("org.postgresql.Driver");
+        return dataSource;
     }
 }

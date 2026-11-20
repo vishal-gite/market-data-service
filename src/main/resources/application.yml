@@ -14,13 +14,24 @@ spring:
       maximum-pool-size: 25
       minimum-idle: 10
       idle-timeout: 300000
-      connection-timeout: 20000
+      max-lifetime: 1200000
+      validation-timeout: 3000
+      # E2 fix: previously 20000ms and previously *silently ignored* because
+      # DataSourceConfig built the pool from a hand-coded HikariConfig instead
+      # of binding this prefix. Now that this block actually takes effect, 20s
+      # is too slow during a full DB outage: AsyncTimescaleBatchWriter's batch
+      # flush would block up to 20s per attempt waiting for a connection before
+      # falling back to disk-spool, directly hurting recovery latency and P99
+      # predictability during an outage. 5s is enough slack for transient network
+      # blips while failing over to the spool path far faster during a real outage.
+      connection-timeout: 5000
       pool-name: MDS-HikariCP
       data-source-properties:
         reWriteBatchedInserts: true
         cachePrepStmts: true
         prepStmtCacheSize: 250
         prepStmtCacheSqlLimit: 2048
+        useServerPrepStmts: true
 
   data:
     redis:

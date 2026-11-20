@@ -188,6 +188,10 @@ and the existing primary-key-only indexing strategy (no redundant secondary inde
 `market_ticks` before this phase). No changes were made to these — **RETAIN** decision, no
 measurable deficiency found.
 
+**Correction (E2, later remediation phase):** the "HikariCP pooling" claim above was only
+partially accurate — see the "E2 update" addendum at the end of §4.1 for a real defect found
+in how the pool was actually constructed (not in the pool-sizing numbers themselves).
+
 ---
 
 ## 4. Write reliability
@@ -214,6 +218,46 @@ shutdown hook addressed below.
 - **Evidence:** `AsyncTimescaleBatchWriterTest.shutdownHookDrainsBufferedTicksBeforeExit`,
   `shutdownHookNeverThrowsEvenWhenDrainFailsHard`.
 - **Classification: IMPLEMENTED AND VERIFIED.**
+
+### E2 update (later remediation phase) — implemented
+
+**Finding (confirmed by direct inspection of `DataSourceConfig.java` and
+`application.yml`):** `DataSourceConfig.dataSource()` was a `@Bean @Primary` method that built
+the pool from a hand-constructed `HikariConfig` with pool size/timeout values hardcoded
+directly in Java (`maximumPoolSize=25`, `connectionTimeout=20000`, etc.). The
+`spring.datasource.hikari.*` block in `application.yml` — which looked like the live,
+operator-tunable configuration — was **never actually read**; it was dead/misleading
+configuration. An operator editing `application.yml` to change pool size or timeout during an
+incident would have had **zero effect**, because the `@Primary` bean never bound to it.
+
+- **Root cause:** the bean used `new HikariConfig()` + manual setters instead of letting Spring
+  bind `spring.datasource.hikari.*` onto it.
+- **Fix:** `DataSourceConfig.dataSource()` is now annotated
+  `@ConfigurationProperties(prefix = "spring.datasource.hikari")` on a plain `HikariDataSource`
+  instance (the same binding mechanism Spring Boot's own Hikari autoconfiguration uses), with
+  only `jdbcUrl`/`username`/`password`/`driverClassName` still set explicitly from
+  `spring.datasource.*`. `application.yml`'s hikari block now actually takes effect.
+- **Connection-timeout change, with rationale (not just cosmetic cleanup):** `connection-timeout`
+  was `20000` (20s) and, now that it is finally live, was assessed as too slow for the fast-
+  recovery objective: during a full TimescaleDB outage, `AsyncTimescaleBatchWriter`'s batch
+  flush would block up to 20s per attempt waiting for a pool connection before falling back to
+  the disk spool, hurting both recovery latency and P99 predictability during an outage window.
+  Reduced to `5000` (5s) — still generous for transient network blips, far faster to fail over
+  to the already-correct spool path during a genuine outage. `max-lifetime` (1200000) and
+  `validation-timeout` (3000), previously also only hardcoded in Java and absent from the yml
+  block, were added to the yml block so no previously-effective value was silently lost.
+- **Scope/limitation, stated honestly:** this is a configuration-binding fix, not independently
+  unit-testable without a live connection pool (no new test was written for it — a test
+  asserting "the yml value made it onto the bean" would just be re-testing Spring's own
+  `@ConfigurationProperties` binding, not this service's logic). Verified instead by: (a) a
+  clean compile, (b) full existing suite still green post-change (confirms no other component
+  depended on the old hardcoded bean shape), (c) manual reading of Spring's documented
+  `@ConfigurationProperties`-on-`@Bean` binding semantics for Hikari, which is the identical
+  pattern Spring Boot's own `DataSourceConfiguration.Hikari` autoconfiguration class uses
+  internally. The actual behavioral effect under a real DB outage (does failover to spool now
+  measurably happen faster) remains **not verified against a live TimescaleDB outage** in this
+  environment (no reachable Docker daemon for Testcontainers here) — flagged as a remaining
+  verification gap, not claimed as proven.
 
 ### 4.3 No silent loss of drained batches
 
