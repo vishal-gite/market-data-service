@@ -21,13 +21,18 @@ import java.util.UUID;
  *
  * <p><b>Must not synchronously depend on the data-lake pipeline (Phase 7 mandate
  * section 1):</b> every publish is fire-and-forget over the existing async
- * {@code KafkaTemplate}; a publish failure (including "canonical mapping not yet
- * known") is logged and counted but never thrown back into
+ * {@code KafkaTemplate}; a publish failure is never thrown back into
  * {@link com.marketdata.historical.backfill.BackfillWorker}'s chunk loop. Losing an
- * archive-event publish never fails, retries, or blocks a backfill job — the
- * worst case is a gap in the data lake that a future re-run of this phase's
- * reconciliation tooling can detect and backfill from TimescaleDB, not a lost or
- * stalled historical ingestion run.</p>
+ * archive-event publish never fails, retries synchronously, or blocks a backfill
+ * job — but (G1 remediation) a genuine Kafka-send failure is no longer simply
+ * logged and forgotten: the fully-constructed event is durably spooled via
+ * {@link HistoricalArchiveSpooler} and later retried by
+ * {@link HistoricalArchiveSpoolReplayEngine}, mirroring the same spool/replay
+ * pattern already proven for live ticks ({@code FallbackDiskSpooler}/
+ * {@code SpoolReplayEngine}). The "no canonical mapping yet" skip case is
+ * deliberately NOT spooled here: it is not a publish failure, it is a day-to-day
+ * expected state (mapping arrives later) and TimescaleDB already retains the
+ * candle as the durable source of record for it.</p>
  */
 @Component
 public class HistoricalArchiveEventPublisher {
@@ -38,17 +43,20 @@ public class HistoricalArchiveEventPublisher {
     private final String archiveTopic;
     private final CanonicalInstrumentMappingService mappingService;
     private final CanonicalInstrumentRepository canonicalInstrumentRepository;
+    private final HistoricalArchiveSpooler spooler;
 
     public HistoricalArchiveEventPublisher(
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
             com.marketdata.config.kafka.KafkaTopicProperties topicProperties,
             CanonicalInstrumentMappingService mappingService,
-            CanonicalInstrumentRepository canonicalInstrumentRepository
+            CanonicalInstrumentRepository canonicalInstrumentRepository,
+            HistoricalArchiveSpooler spooler
     ) {
         this.kafkaTemplate = kafkaTemplate;
         this.archiveTopic = topicProperties.historicalArchive();
         this.mappingService = mappingService;
         this.canonicalInstrumentRepository = canonicalInstrumentRepository;
+        this.spooler = spooler;
     }
 
     /**
@@ -105,10 +113,19 @@ public class HistoricalArchiveEventPublisher {
             kafkaTemplate.send(archiveTopic, instrument.canonicalInstrumentId().toString(), event)
                     .whenComplete((result, ex) -> {
                         if (ex != null) {
-                            log.error("Failed to publish historical archive event for canonical instrument {} "
-                                            + "(job={}, chunk={}). Data-lake archival for this candle will be missing "
-                                            + "until reconciled; TimescaleDB remains the durable source of record.",
-                                    instrument.canonicalInstrumentId(), sourceJobId, sourceChunkId, ex);
+                            boolean spooled = spooler.spool(event);
+                            if (spooled) {
+                                log.error("Failed to publish historical archive event for canonical instrument {} "
+                                                + "(job={}, chunk={}); durably spooled to disk for retry by "
+                                                + "HistoricalArchiveSpoolReplayEngine.",
+                                        instrument.canonicalInstrumentId(), sourceJobId, sourceChunkId, ex);
+                            } else {
+                                log.error("CRITICAL: failed to publish historical archive event for canonical "
+                                                + "instrument {} (job={}, chunk={}) AND the fallback disk spool also "
+                                                + "failed. Data-lake archival for this candle will be permanently "
+                                                + "missing; TimescaleDB remains the durable source of record.",
+                                        instrument.canonicalInstrumentId(), sourceJobId, sourceChunkId, ex);
+                            }
                         }
                     });
         } catch (Exception e) {

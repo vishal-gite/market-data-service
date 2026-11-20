@@ -156,6 +156,12 @@ marketdata:
       max-concurrent-requests: 2
       retry-attempts: 3
       max-chunk-days: 60
+    archive:
+      # G1: disk-fallback spool for historical archive events that failed to publish
+      # to Kafka, and the interval at which HistoricalArchiveSpoolReplayEngine retries
+      # them. Mirrors the existing live-tick fallback-spool-dir/replay pattern.
+      fallback-spool-dir: ${HISTORICAL_ARCHIVE_SPOOL_DIR:./var/spool/historical-archive}
+      spool-replay-interval-ms: 60000
   subscription:
     options:
       atm-wing-count: 10

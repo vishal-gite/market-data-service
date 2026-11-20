@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -42,11 +43,12 @@ class HistoricalArchiveEventPublisherTest {
     private final KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
     private final CanonicalInstrumentMappingService mappingService = mock(CanonicalInstrumentMappingService.class);
     private final CanonicalInstrumentRepository canonicalInstrumentRepository = mock(CanonicalInstrumentRepository.class);
+    private final HistoricalArchiveSpooler spooler = mock(HistoricalArchiveSpooler.class);
     private final KafkaTopicProperties topicProperties = new KafkaTopicProperties(
             "marketdata.ticks.normalized", "marketdata.candles.1m", "marketdata.quality.dlq", "marketdata.system.events");
 
     private final HistoricalArchiveEventPublisher publisher = new HistoricalArchiveEventPublisher(
-            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository);
+            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler);
 
     @Test
     void publishesArchiveEventWhenCanonicalMappingResolves() {
@@ -109,6 +111,61 @@ class HistoricalArchiveEventPublisherTest {
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
         verify(kafkaTemplate, times(1)).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void spoolsEventToDiskWhenKafkaSendCompletesExceptionally() {
+        // G1: a genuine Kafka-send failure must be durably spooled for later replay by
+        // HistoricalArchiveSpoolReplayEngine rather than just logged and forgotten.
+        UUID canonicalId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID chunkId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
+        when(spooler.spool(any(HistoricalArchiveRecord.class))).thenReturn(true);
+
+        publisher.publishCandle(candle, jobId, chunkId);
+
+        verify(spooler, times(1)).spool(argThat(record ->
+                record.canonicalInstrumentId().equals(canonicalId.toString())
+                        && record.sourceJobId().equals(jobId)
+                        && record.sourceChunkId().equals(chunkId)));
+    }
+
+    @Test
+    void doesNotSpoolWhenKafkaSendSucceeds() {
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(spooler, never()).spool(any());
+    }
+
+    @Test
+    void doesNotSpoolWhenCanonicalMappingIsUnresolved() {
+        // Deferred-mapping skip is not a publish failure; it must not be spooled.
+        HistoricalCandleRecord candle = candle();
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(spooler, never()).spool(any());
     }
 
     @Test

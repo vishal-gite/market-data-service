@@ -258,6 +258,62 @@ without interruption or restart. Confirmed by consuming
   which is schema-identical to what `HistoricalArchiveEventPublisher` actually
   publishes.
 
+### G1 update (later remediation phase) — implemented
+
+`HistoricalArchiveEventPublisher`'s own Javadoc/log messages previously promised
+that "a future re-run of this phase's reconciliation tooling can detect and
+backfill from TimescaleDB" as the recovery mechanism for a swallowed archive
+Kafka-publish failure. An independent search of the codebase (`com.marketdata
+.recovery.reconciliation` package, `BackfillTaskCoordinator`/`BackfillWorker`, and
+every scheduled job referencing `HistoricalArchiveRecord`) confirmed **no such
+tooling actually existed** — the promise was aspirational, not built. The two
+reconciliation services that do exist (`EodReconciliationService` and the E1
+`PipelineConsistencyReconciliationService`) are both scoped to live-ingestion tick
+counts, not historical-archive-publish gaps.
+
+This was a genuine gap against mandate instruction #11 ("ensure failed events can
+be recovered and replayed"), so a minimal, targeted fix was implemented rather
+than building the speculative full reconciliation job the old comment implied:
+
+- **`HistoricalArchiveSpooler`** (new, modeled directly on the proven
+  `FallbackDiskSpooler` pattern): on a genuine Kafka-send failure,
+  `HistoricalArchiveEventPublisher` now durably appends the fully-constructed,
+  already-serializable `HistoricalArchiveRecord` to an fsync'd on-disk spool file,
+  instead of only logging the failure.
+- **`HistoricalArchiveSpoolReplayEngine`** (new, modeled directly on
+  `SpoolReplayEngine`'s Kafka-directory replay logic): a `@Scheduled` job
+  (default 60s, `marketdata.historical.archive.spool-replay-interval-ms`) that
+  re-publishes spooled records and — per mandate instruction #7's "never delete
+  before a successful Kafka acknowledgement" rule, applied here by direct analogy
+  — only removes a line from the spool file after its replay `.send(...).get()`
+  genuinely succeeds; a still-failing line is rewritten back to disk (atomic
+  temp-then-move) for the next scheduled attempt.
+- The deliberate "no canonical mapping yet" skip path is **not** spooled: it is
+  not a publish failure, it is an expected day-to-day state (the mapping arrives
+  later), and TimescaleDB already retains the candle as the durable record for it
+  — spooling it would be scope creep against instruction #12's "don't implement
+  speculative features without a demonstrated operational need."
+- The publisher's Javadoc and log messages were corrected to describe this actual
+  mechanism instead of the old aspirational "future reconciliation tooling"
+  promise.
+- Fully unit-tested (`HistoricalArchiveSpoolerTest`, 2 tests;
+  `HistoricalArchiveSpoolReplayEngineTest`, 3 tests, including an explicit
+  "retains spooled record on disk and never deletes before ack" regression test;
+  `HistoricalArchiveEventPublisherTest` extended with 3 new tests covering
+  spool-on-failure, no-spool-on-success, and no-spool-on-mapping-skip). Full Java
+  suite: 81 classes / 361 tests, 0 failures/errors, 1 pre-existing unrelated
+  Docker-gated skip.
+- **Scope limitation, stated honestly**: this closes the Kafka-publish-failure
+  gap only. It does not add a TimescaleDB-vs-archive-topic row-count
+  reconciliation job (e.g. detecting a gap caused by a backfill run that crashed
+  before `publishCandle` was ever called for some candles) — no such crash
+  scenario was demonstrated as an actual occurring problem in this codebase, and
+  building that would be the kind of speculative infrastructure instruction #9/#12
+  caution against without a demonstrated need. If that scenario becomes a real
+  operational concern, `sourceJobId`/`sourceChunkId` are already present on every
+  `HistoricalArchiveRecord` and on `BackfillTaskCoordinator`'s job/chunk
+  persistence, so a future reconciliation job would not need new identifiers.
+
 ## 8. Acceptance criteria
 
 | # | Criterion | Status |
