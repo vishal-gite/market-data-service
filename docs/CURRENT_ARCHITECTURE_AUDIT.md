@@ -117,11 +117,15 @@ in-repo validation that consumer-side partitioning/ordering assumptions hold.
 - `instrument_master_versions` / `exchange_instruments` — versioned instrument master with
   atomic activation.
 - `stream_checkpoints`, gap/reconciliation tables (`V5__recovery_and_reconciliation.sql`).
-- **Migration numbering defect:** two files both declare version 8
-  (`V8__dhan_historical_instrument_mappings.sql` and
-  `V8__adaptive_subscription_selection.sql`). Flyway requires unique versions per
-  migration; this will fail validation/apply unless already resolved at runtime — needs
-  verification against the actual Flyway history table.
+- **Migration numbering defect — RESOLVED.** This section previously flagged two
+  files both declaring version 8 (`V8__dhan_historical_instrument_mappings.sql`
+  and `V8__adaptive_subscription_selection.sql`). Re-verified against the current
+  repository (`deploy-config-defects` remediation pass): the Dhan mapping
+  migration is now `V10__dhan_historical_instrument_mappings.sql`, and every
+  migration version from V1 through V12 is unique (confirmed via a directory
+  listing of `src/main/resources/db/migration/`). No duplicate version remains;
+  no further action needed. This stale note is kept, corrected, rather than
+  deleted, as a record that the defect was real and is now fixed.
 - HikariCP: max pool 25, min idle 10, `reWriteBatchedInserts=true`, prepared statement
   caching enabled.
 
