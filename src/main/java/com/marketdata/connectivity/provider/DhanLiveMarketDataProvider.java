@@ -110,8 +110,13 @@ public class DhanLiveMarketDataProvider implements LiveMarketDataProvider {
         ApplicationProperties.Dhan dhan = properties.provider().dhan();
         return new ProviderCapabilities(
                 PROVIDER_ID,
-                // Not "working, tested" live: offline unit-tested only, never run against Dhan,
-                // and the sidecar does not yet dispatch provider-tagged frames to dhan-decoder.
+                // Not "working, tested" live: offline unit-tested only, never run against Dhan.
+                // F remediation: the previous wording here ("the sidecar does not yet dispatch
+                // provider-tagged frames to dhan-decoder") was stale -- RustFrameForwardingBridge
+                // already tags every Dhan frame with PROVIDER_ID and rust/sidecar's
+                // decode_for_provider() already routes "dhan" to dhan_decoder::decode (see
+                // rust/sidecar/src/main.rs, B1/B2 tests). The only real remaining blocker is the
+                // lack of live Dhan credentials/fixtures to verify end-to-end.
                 false,
                 dhan.enabled(),
                 true,
@@ -119,11 +124,12 @@ public class DhanLiveMarketDataProvider implements LiveMarketDataProvider {
                 dhan.maxWebsocketConnections(),
                 dhan.maxTokensPerConnection(),
                 5,
-                "Live feed adapter (JavaNetDhanWebSocketClient + rust/dhan-decoder) implemented and "
-                        + "unit-tested offline only. BLOCKED: no live Dhan credentials to verify against the "
-                        + "real feed, and Rust sidecar provider-tagged dispatch to dhan-decoder is not yet "
-                        + "wired. Limits per https://dhanhq.co/docs/v2/live-market-feed/ (5 connections, "
-                        + "5000 instruments/connection); depth = 5 levels (Full packet)."
+                "Live feed adapter (JavaNetDhanWebSocketClient + RustFrameForwardingBridge + "
+                        + "rust/dhan-decoder) implemented, wired end-to-end (frames are provider-tagged and "
+                        + "routed to dhan-decoder by the Rust sidecar) and unit-tested offline only. BLOCKED: "
+                        + "no live Dhan credentials or captured real-feed fixtures to verify against the "
+                        + "actual broker feed. Limits per https://dhanhq.co/docs/v2/live-market-feed/ (5 "
+                        + "connections, 5000 instruments/connection); depth = 5 levels (Full packet)."
         );
     }
 }
