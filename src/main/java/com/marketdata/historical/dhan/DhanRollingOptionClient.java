@@ -3,8 +3,10 @@ package com.marketdata.historical.dhan;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.client.HistoricalClientException;
+import com.marketdata.historical.dhan.rollingoption.RollingOptionDataField;
 import com.marketdata.historical.dhan.rollingoption.RollingOptionObservation;
 import com.marketdata.historical.dhan.rollingoption.RollingOptionSeriesRequest;
+import com.marketdata.instrument.model.OptionType;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -12,31 +14,39 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Client for Dhan's ATM-relative rolling-option historical series endpoint
- * ({@code /v2/charts/rollingoption} per this mandate's own field specification).
+ * ({@code POST /v2/charts/rollingoption}, the official Python SDK's {@code expired_options_data()}).
  *
- * <p><strong>Verification status:</strong> the exact request/response field names implemented
- * here could not be confirmed against Dhan's live, credential-gated API documentation in this
- * environment (the public docs site renders its content client-side and could not be retrieved
- * as plain text). This client is implemented strictly from the field-level description supplied
- * by the governing mandate, follows the same parallel-array response convention Dhan uses for
- * its other historical endpoints ({@link com.marketdata.historical.dhan.DhanHistoricalClient}),
- * and is disabled by default via {@code marketdata.provider.dhan.rolling-option-enabled}. Do not
- * enable in any environment until the request/response shape has been confirmed against a real
- * Dhan sandbox response, per the mandate's own instruction to flag unverifiable integrations
- * rather than silently asserting correctness.
+ * <p><strong>Verification status:</strong> the <em>request</em> body shape implemented here
+ * (field names {@code securityId}/{@code exchangeSegment}/{@code instrument}/{@code expiryFlag}/
+ * {@code expiryCode}/{@code strike}/{@code drvOptionType}/{@code requiredData}/{@code fromDate}/
+ * {@code toDate}/{@code interval}) is <strong>verified</strong> against the official
+ * {@code dhanhq} Python SDK source (dhan-oss/DhanHQ-py, {@code src/dhanhq/_historical_data.py},
+ * method {@code expired_options_data}, fetched from GitHub raw content during the provider-doc
+ * verification audit) -- not guessed. An earlier revision of this client implemented a purely
+ * speculative request shape that did not match the real API; see git history for the
+ * correction.
+ *
+ * <p>The <em>response</em> shape remains <strong>unverified</strong>: the Python SDK itself
+ * returns the raw response JSON without parsing it, so there is no accessible authoritative
+ * source for the exact response field names. This client's response parsing is a best-effort
+ * inference that reuses the parallel-array convention and {@code timestamp} field name already
+ * confirmed for Dhan's sibling historical endpoints ({@link DhanHistoricalClient}), and reads
+ * each requested data array under the same short name used in the request's {@code requiredData}
+ * (e.g. {@code "oi"}, not {@code "open_interest"}). Do not enable in any environment
+ * (controlled by {@code marketdata.provider.dhan.rolling-option-enabled}) until the response
+ * shape has been confirmed against a real Dhan sandbox response.
  *
  * <p>Deliberately does <em>not</em> implement {@code HistoricalMarketDataProvider}: a rolling
  * series is not an exact-contract candle series (see {@link RollingOptionObservation}'s
@@ -48,13 +58,12 @@ public class DhanRollingOptionClient {
     private static final String ROLLING_OPTION_ENDPOINT = "/v2/charts/rollingoption";
     private static final int MAX_RETRIES = 2;
     private static final Instant EPOCH_1980 = Instant.parse("1980-01-01T00:00:00Z");
-    private static final DateTimeFormatter DATE_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
     private final ApplicationProperties properties;
     private final DhanHistoricalHttpTransport transport;
     private final DhanRequestRateLimiter requestLimiter;
     private final MeterRegistry meters;
-    private final ZoneId requestZone;
     private final ApplicationProperties.TimestampUnit timestampUnit;
     private final Instant timestampEpoch;
 
@@ -67,7 +76,6 @@ public class DhanRollingOptionClient {
         this.transport = transport;
         this.meters = meters;
         this.requestLimiter = new DhanRequestRateLimiter(properties);
-        this.requestZone = ZoneId.of(properties.provider().dhan().requestTimezone());
         this.timestampUnit = ApplicationProperties.TimestampUnit.valueOf(
                 properties.provider().dhan().timestampUnit().trim().toUpperCase(Locale.ROOT));
         this.timestampEpoch = switch (ApplicationProperties.TimestampEpoch.valueOf(
@@ -104,17 +112,18 @@ public class DhanRollingOptionClient {
     }
 
     private Map<String, Object> requestBody(RollingOptionSeriesRequest request) {
-        LocalDateTime fromLocal = LocalDateTime.ofInstant(request.from(), requestZone);
-        LocalDateTime toLocal = LocalDateTime.ofInstant(request.to(), requestZone);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("underlyingSecurityId", request.underlyingSecurityId());
+        body.put("securityId", request.underlyingSecurityId());
         body.put("exchangeSegment", request.exchangeSegment());
-        body.put("expirySeries", request.expirySeries().name());
-        body.put("atmOffset", request.atmOffset());
-        body.put("optionType", request.optionType().name());
-        body.put("fromDate", fromLocal.format(DATE_TIME_FORMAT));
-        body.put("toDate", toLocal.format(DATE_TIME_FORMAT));
-        body.put("interval", request.intervalCode());
+        body.put("instrument", request.instrumentType());
+        body.put("expiryFlag", request.expiryFlag().name());
+        body.put("expiryCode", request.expiryCode());
+        body.put("strike", request.strike());
+        body.put("drvOptionType", request.optionType() == OptionType.CE ? "CALL" : "PUT");
+        body.put("requiredData", request.requiredData().stream().map(RollingOptionDataField::wireName).toList());
+        body.put("fromDate", request.fromDate().format(DATE_FORMAT));
+        body.put("toDate", request.toDate().format(DATE_FORMAT));
+        body.put("interval", request.intervalMinutes());
         return body;
     }
 
@@ -163,23 +172,19 @@ public class DhanRollingOptionClient {
 
     private List<RollingOptionObservation> mapResponse(RollingOptionSeriesRequest request, JsonNode response) {
         JsonNode timestamps = requiredArray(response, "timestamp");
-        JsonNode opens = requiredArray(response, "open");
-        JsonNode highs = requiredArray(response, "high");
-        JsonNode lows = requiredArray(response, "low");
-        JsonNode closes = requiredArray(response, "close");
-        JsonNode volumes = requiredArray(response, "volume");
-        JsonNode oi = requiredArray(response, "open_interest");
-        JsonNode strikes = requiredArray(response, "strike");
-        JsonNode expiries = requiredArray(response, "expiry");
-        JsonNode spots = requiredArray(response, "underlying_price");
-        JsonNode ivs = response.get("implied_volatility");
         int size = timestamps.size();
-        if (opens.size() != size || highs.size() != size || lows.size() != size
-                || closes.size() != size || volumes.size() != size || oi.size() != size
-                || strikes.size() != size || expiries.size() != size || spots.size() != size
-                || (ivs != null && !ivs.isNull() && (!ivs.isArray() || ivs.size() != size))) {
-            throw new HistoricalClientException("Dhan rolling-option response arrays have inconsistent lengths");
-        }
+        Set<RollingOptionDataField> requested = EnumSet.copyOf(request.requiredData());
+
+        JsonNode opens = optionalArray(response, requested, RollingOptionDataField.OPEN, size);
+        JsonNode highs = optionalArray(response, requested, RollingOptionDataField.HIGH, size);
+        JsonNode lows = optionalArray(response, requested, RollingOptionDataField.LOW, size);
+        JsonNode closes = optionalArray(response, requested, RollingOptionDataField.CLOSE, size);
+        JsonNode volumes = optionalArray(response, requested, RollingOptionDataField.VOLUME, size);
+        JsonNode openInterests = optionalArray(response, requested, RollingOptionDataField.OI, size);
+        JsonNode strikes = optionalArray(response, requested, RollingOptionDataField.STRIKE, size);
+        JsonNode spots = optionalArray(response, requested, RollingOptionDataField.SPOT, size);
+        JsonNode ivs = optionalArray(response, requested, RollingOptionDataField.IV, size);
+
         List<RollingOptionObservation> observations = new ArrayList<>(size);
         Instant previous = null;
         for (int i = 0; i < size; i++) {
@@ -189,25 +194,24 @@ public class DhanRollingOptionClient {
                         "Dhan rolling-option response timestamps are duplicated or out of order");
             }
             previous = observationTime;
-            BigDecimal impliedVolatility = ivs == null || ivs.isNull() || ivs.get(i).isNull()
-                    ? null : price(ivs.get(i), "implied_volatility");
             observations.add(new RollingOptionObservation(
                     request.underlyingSecurityId(),
                     request.exchangeSegment(),
-                    request.expirySeries(),
-                    request.atmOffset(),
+                    request.instrumentType(),
+                    request.expiryFlag(),
+                    request.expiryCode(),
+                    request.strike(),
                     request.optionType(),
                     observationTime,
-                    price(opens.get(i), "open"),
-                    price(highs.get(i), "high"),
-                    price(lows.get(i), "low"),
-                    price(closes.get(i), "close"),
-                    nonnegativeLong(volumes.get(i), "volume"),
-                    nonnegativeLong(oi.get(i), "open_interest"),
-                    price(strikes.get(i), "strike"),
-                    parseExpiry(expiries.get(i)),
-                    price(spots.get(i), "underlying_price"),
-                    impliedVolatility,
+                    optionalPrice(opens, i, "open"),
+                    optionalPrice(highs, i, "high"),
+                    optionalPrice(lows, i, "low"),
+                    optionalPrice(closes, i, "close"),
+                    optionalNonnegativeLong(volumes, i, "volume"),
+                    optionalNonnegativeLong(openInterests, i, "oi"),
+                    optionalPrice(strikes, i, "strike"),
+                    optionalPrice(spots, i, "spot"),
+                    optionalPrice(ivs, i, "iv"),
                     "DHAN"));
         }
         return observations;
@@ -217,6 +221,21 @@ public class DhanRollingOptionClient {
         JsonNode node = response.get(field);
         if (node == null || !node.isArray()) {
             throw new HistoricalClientException("Dhan rolling-option response is missing array: " + field);
+        }
+        return node;
+    }
+
+    private JsonNode optionalArray(
+            JsonNode response, Set<RollingOptionDataField> requested, RollingOptionDataField field, int expectedSize
+    ) {
+        if (!requested.contains(field)) {
+            return null;
+        }
+        JsonNode node = response.get(field.wireName());
+        if (node == null || !node.isArray() || node.size() != expectedSize) {
+            throw new HistoricalClientException(
+                    "Dhan rolling-option response is missing or has a mismatched-length array for requested field: "
+                            + field.wireName());
         }
         return node;
     }
@@ -234,18 +253,11 @@ public class DhanRollingOptionClient {
         }
     }
 
-    private LocalDate parseExpiry(JsonNode node) {
-        if (node == null || node.isNull() || !node.isTextual()) {
-            throw new HistoricalClientException("Dhan rolling-option response contains an invalid expiry");
+    private BigDecimal optionalPrice(JsonNode array, int index, String field) {
+        if (array == null) {
+            return null;
         }
-        try {
-            return LocalDate.parse(node.textValue());
-        } catch (RuntimeException invalidDate) {
-            throw new HistoricalClientException("Dhan rolling-option response contains an unparsable expiry", invalidDate);
-        }
-    }
-
-    private BigDecimal price(JsonNode node, String field) {
+        JsonNode node = array.get(index);
         if (node == null || !node.isNumber()) {
             throw new HistoricalClientException("Dhan rolling-option response contains a non-numeric " + field);
         }
@@ -256,7 +268,11 @@ public class DhanRollingOptionClient {
         return value;
     }
 
-    private long nonnegativeLong(JsonNode node, String field) {
+    private Long optionalNonnegativeLong(JsonNode array, int index, String field) {
+        if (array == null) {
+            return null;
+        }
+        JsonNode node = array.get(index);
         if (node == null || !node.isIntegralNumber() || !node.canConvertToLong() || node.longValue() < 0) {
             throw new HistoricalClientException("Dhan rolling-option response contains an invalid " + field);
         }
