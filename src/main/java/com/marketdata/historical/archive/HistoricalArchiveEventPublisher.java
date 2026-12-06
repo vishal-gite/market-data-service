@@ -198,6 +198,82 @@ public class HistoricalArchiveEventPublisher {
         }
     }
 
+    /**
+     * Publishes a normal (non-corrected) completed live candle for data-lake archival.
+     *
+     * <p>Prior to this method, {@link #publishCandle} (historical backfill) and
+     * {@link #publishCorrectedCandle} (live corrections) were the only routes into the
+     * data-lake archive; a completed live candle that was never subsequently corrected had
+     * no archival path at all and would never reach Iceberg/the bounded Flink derivation
+     * job. This closes that gap, reusing the exact same canonical-identity-as-of-{@code
+     * bucketStartTime} resolution and fire-and-forget spool/replay guarantees.</p>
+     *
+     * <p>There is no backfill job/chunk or correction behind a normal live close, so
+     * {@link HistoricalArchiveRecord#sourceJobId} uses the fixed
+     * {@link HistoricalArchiveRecord#LIVE_NORMAL_PSEUDO_JOB_ID} sentinel and {@code
+     * sourceChunkId} is a fresh random id (no stable natural key exists for a one-off
+     * normal close the way a correction has {@code correctionId}).</p>
+     *
+     * <p>Must be called only after the candle's own TimescaleDB persistence has committed,
+     * mirroring the "persistence before publication" rule already enforced by the caller.</p>
+     */
+    public void publishNormalLiveCandle(CandleBar closedCandle) {
+        UUID sourceJobId = HistoricalArchiveRecord.LIVE_NORMAL_PSEUDO_JOB_ID;
+        UUID sourceChunkId = UUID.randomUUID();
+        try {
+            ProviderName provider = liveProvider.current();
+            Optional<UUID> canonicalId = mappingService.resolveCanonicalId(
+                    provider, String.valueOf(closedCandle.instrumentToken()), closedCandle.bucketStartTime());
+
+            if (canonicalId.isEmpty()) {
+                log.warn("Skipping data-lake archive publish for normal live candle token={}: no canonical mapping "
+                                + "resolved. Never fabricating identity; candle remains durable in TimescaleDB and "
+                                + "can be re-published once the mapping exists.",
+                        closedCandle.instrumentToken());
+                return;
+            }
+
+            Optional<CanonicalInstrument> canonicalInstrument = canonicalInstrumentRepository.findById(canonicalId.get());
+            if (canonicalInstrument.isEmpty()) {
+                log.warn("Skipping normal-live-candle archive publish: mapping resolved to canonical id {} but no "
+                                + "canonical instrument row exists for it (token={}).",
+                        canonicalId.get(), closedCandle.instrumentToken());
+                return;
+            }
+
+            CanonicalInstrument instrument = canonicalInstrument.get();
+            HistoricalArchiveRecord event = new HistoricalArchiveRecord(
+                    HistoricalArchiveRecord.CURRENT_SCHEMA_VERSION,
+                    UUID.randomUUID(),
+                    instrument.canonicalInstrumentId().toString(),
+                    provider.name(),
+                    closedCandle.instrumentToken(),
+                    instrument.exchange(),
+                    instrument.segment(),
+                    instrument.tradingSymbol(),
+                    closedCandle.timeFrame().name(),
+                    closedCandle.bucketStartTime(),
+                    closedCandle.bucketEndTime(),
+                    closedCandle.open(),
+                    closedCandle.high(),
+                    closedCandle.low(),
+                    closedCandle.close(),
+                    closedCandle.volume(),
+                    closedCandle.openInterest(),
+                    sourceJobId,
+                    sourceChunkId,
+                    Instant.now(),
+                    HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_NORMAL,
+                    0
+            );
+
+            send(event, instrument.canonicalInstrumentId().toString(), sourceJobId, sourceChunkId);
+        } catch (Exception e) {
+            log.error("Unexpected error publishing normal-live-candle archive event for token={}",
+                    closedCandle.instrumentToken(), e);
+        }
+    }
+
     private void send(HistoricalArchiveRecord event, String canonicalInstrumentId, UUID sourceJobId, UUID sourceChunkId) {
         kafkaTemplate.send(archiveTopic, canonicalInstrumentId, event)
                     .whenComplete((result, ex) -> {

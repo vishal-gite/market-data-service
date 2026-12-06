@@ -5,6 +5,7 @@ import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.observability.tracing.KafkaTraceHeaders;
@@ -45,6 +46,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
     private final NumericTraceIdAllocator traceIdAllocator;
     private final KafkaTemplate<String, Object> systemEventKafkaTemplate;
     private final String systemEventsTopic;
+    private final HistoricalArchiveEventPublisher historicalArchiveEventPublisher;
 
     public MarketDataPublishingServiceImpl(
             KafkaTickEventPublisher tickPublisher,
@@ -56,7 +58,8 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             @Value("${spring.application.name:market-data-service}") String appName,
             NumericTraceIdAllocator traceIdAllocator,
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> systemEventKafkaTemplate,
-            KafkaTopicProperties topicProperties
+            KafkaTopicProperties topicProperties,
+            HistoricalArchiveEventPublisher historicalArchiveEventPublisher
     ) {
         this.tickPublisher = tickPublisher;
         this.durablePublisher = durablePublisher;
@@ -68,6 +71,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
         this.traceIdAllocator = traceIdAllocator;
         this.systemEventKafkaTemplate = systemEventKafkaTemplate;
         this.systemEventsTopic = topicProperties.systemEvents();
+        this.historicalArchiveEventPublisher = historicalArchiveEventPublisher;
     }
 
     @Override
@@ -132,6 +136,15 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             log.warn("Persisted synthetic {} candle for local use; suppressing finalized Kafka publication (token={}, bucket={})",
                     closedCandle.timeFrame().getCode(), closedCandle.instrumentToken(), closedCandle.bucketStartTime());
             return;
+        }
+
+        // 2. Data-lake archival: only the 1-minute candle is the authoritative source for the
+        // bounded Flink derivation job (3m/5m/.../1d are all derived from it there); archiving
+        // every live-aggregated timeframe here would create duplicate/competing authoritative
+        // records for the same underlying observation. Higher timeframes (5m/15m) published to
+        // Kafka below remain live-display-only, exactly as before this change.
+        if (closedCandle.timeFrame() == TimeFrame.ONE_MINUTE) {
+            historicalArchiveEventPublisher.publishNormalLiveCandle(closedCandle);
         }
 
         publishFinalizedCandle(closedCandle, null);

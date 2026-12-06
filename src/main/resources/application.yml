@@ -97,6 +97,11 @@ marketdata:
       # TICKER (RequestCode 15) | QUOTE (17) | FULL (21, includes 5-level depth + OI)
       subscription-mode: ${DHAN_SUBSCRIPTION_MODE:QUOTE}
       instruments-url: ${DHAN_INSTRUMENTS_URL:https://images.dhan.co/api-data/api-scrip-master.csv}
+      # Mandate section 10: Dhan's rolling-option historical endpoint (ATM-relative strike
+      # series, never an exact-contract series). Off by default: this integration's request/
+      # response shape cannot be credential-verified against live Dhan docs in this environment
+      # (see DhanRollingOptionClient class javadoc) and must be validated before enabling.
+      rolling-option-enabled: ${DHAN_ROLLING_OPTION_ENABLED:false}
     angel-one:
       # SmartAPI WebSocket Streaming 2.0 (https://smartapi.angelbroking.com/docs/WebSocket2).
       # Auth is the documented loginByPassword API (client code + PIN + TOTP); the returned

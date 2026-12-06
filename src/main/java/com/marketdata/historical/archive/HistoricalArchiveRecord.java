@@ -64,4 +64,16 @@ public record HistoricalArchiveRecord(
     public static final UUID LIVE_CORRECTION_PSEUDO_JOB_ID =
             UUID.fromString("00000000-0000-0000-0000-000000000C07");
     public static final String SOURCE_SYSTEM_LIVE_CORRECTION = "S1-LIVE-CORRECTION";
+
+    /**
+     * Pseudo source-job id for records published from the normal (non-corrected) live
+     * 1-minute candle-close path (AGENTS.md remediation: completed live candles previously
+     * had no archival route at all -- only historical backfill and live corrections did).
+     * No real {@code historical_backfill_jobs} row exists for a normal live candle either, so
+     * this mirrors {@link #LIVE_CORRECTION_PSEUDO_JOB_ID}'s fixed-sentinel approach with a
+     * distinct well-known UUID.
+     */
+    public static final UUID LIVE_NORMAL_PSEUDO_JOB_ID =
+            UUID.fromString("00000000-0000-0000-0000-000000000C08");
+    public static final String SOURCE_SYSTEM_LIVE_NORMAL = "S1-LIVE-NORMAL";
 }

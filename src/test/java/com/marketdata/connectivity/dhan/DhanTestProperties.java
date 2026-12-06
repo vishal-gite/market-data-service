@@ -13,7 +13,7 @@ public final class DhanTestProperties {
                                                       int tokensPerConnection, String mode) {
         return new ApplicationProperties.Dhan(false, token, "", "", "", "", 0,
                 true, clientId, "wss://api-feed.dhan.co", connections, tokensPerConnection, mode,
-                "https://images.dhan.co/api-data/api-scrip-master.csv");
+                "https://images.dhan.co/api-data/api-scrip-master.csv", false);
     }
 
     public static ApplicationProperties liveEnabled() {

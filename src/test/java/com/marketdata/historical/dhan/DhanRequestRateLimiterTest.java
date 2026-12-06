@@ -47,7 +47,7 @@ class DhanRequestRateLimiterTest {
         ApplicationProperties.Dhan dhan = new ApplicationProperties.Dhan(
                 true, "token", baseDhan.timestampUnit(), baseDhan.timestampEpoch(),
                 baseDhan.intradayEndBoundary(), baseDhan.requestTimezone(), rate,
-                false, "", "", 0, 0, "", "");
+                false, "", "", 0, 0, "", "", false);
         return new ApplicationProperties(
                 new ApplicationProperties.Provider("dhan", base.provider().kite(), dhan),
                 base.ingestion(), base.buffer(), base.health(), base.historical());

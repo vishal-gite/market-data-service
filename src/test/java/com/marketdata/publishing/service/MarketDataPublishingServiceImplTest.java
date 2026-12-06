@@ -4,6 +4,7 @@ import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.config.kafka.KafkaTopicProperties;
+import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
 import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
@@ -54,7 +55,8 @@ class MarketDataPublishingServiceImplTest {
                 "test",
                 mock(NumericTraceIdAllocator.class),
                 mock(KafkaTemplate.class),
-                TOPIC_PROPERTIES
+                TOPIC_PROPERTIES,
+                mock(HistoricalArchiveEventPublisher.class)
         );
         when(durablePublisher.publish(any())).thenReturn(CompletableFuture.completedFuture(null));
         Instant start = Instant.parse("2026-11-12T04:00:00Z");
@@ -90,7 +92,8 @@ class MarketDataPublishingServiceImplTest {
                 "test",
                 mock(NumericTraceIdAllocator.class),
                 mock(KafkaTemplate.class),
-                TOPIC_PROPERTIES
+                TOPIC_PROPERTIES,
+                mock(HistoricalArchiveEventPublisher.class)
         );
         Instant start = Instant.parse("2026-11-12T04:00:00Z");
         CandleBar synthetic = CandleBar.createSyntheticGap(
@@ -105,6 +108,72 @@ class MarketDataPublishingServiceImplTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service.publishFinalizedCandle(synthetic, "synthetic-test"));
         verify(durablePublisher, never()).publish(any());
+    }
+
+    @Test
+    void archivesNormalCompletedOneMinuteCandlesButNotHigherTimeframes() {
+        KafkaDurableEventPublisher durablePublisher = mock(KafkaDurableEventPublisher.class);
+        when(durablePublisher.publish(any())).thenReturn(CompletableFuture.completedFuture(null));
+        CandleRepository candleRepository = mock(CandleRepository.class);
+        HistoricalArchiveEventPublisher archivePublisher = mock(HistoricalArchiveEventPublisher.class);
+        NumericTraceIdAllocator traceIdAllocator = mock(NumericTraceIdAllocator.class);
+        when(traceIdAllocator.nextId()).thenReturn("1234567890");
+        MarketDataPublishingServiceImpl service = new MarketDataPublishingServiceImpl(
+                mock(KafkaTickEventPublisher.class),
+                durablePublisher,
+                mock(MarketEventSchemaRegistry.class),
+                candleRepository,
+                mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
+                "test",
+                traceIdAllocator,
+                mock(KafkaTemplate.class),
+                TOPIC_PROPERTIES,
+                archivePublisher
+        );
+        Instant start = Instant.parse("2026-11-12T04:00:00Z");
+        CandleBar oneMinute = new CandleBar(12345L, start, start.plusSeconds(60), TimeFrame.ONE_MINUTE,
+                BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN,
+                1L, null, 1, true, false, start.plusSeconds(60));
+        CandleBar fiveMinute = new CandleBar(12345L, start, start.plusSeconds(300), TimeFrame.FIVE_MINUTE,
+                BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN,
+                1L, null, 1, true, false, start.plusSeconds(300));
+
+        service.onCandleClosedEvent(oneMinute);
+        service.onCandleClosedEvent(fiveMinute);
+
+        verify(archivePublisher).publishNormalLiveCandle(oneMinute);
+        verify(archivePublisher, never()).publishNormalLiveCandle(fiveMinute);
+    }
+
+    @Test
+    void doesNotArchiveWhenCandlePersistenceFails() {
+        KafkaDurableEventPublisher durablePublisher = mock(KafkaDurableEventPublisher.class);
+        CandleRepository candleRepository = mock(CandleRepository.class);
+        org.mockito.Mockito.doThrow(new RuntimeException("simulated DB outage"))
+                .when(candleRepository).upsertBatch(any());
+        HistoricalArchiveEventPublisher archivePublisher = mock(HistoricalArchiveEventPublisher.class);
+        MarketDataPublishingServiceImpl service = new MarketDataPublishingServiceImpl(
+                mock(KafkaTickEventPublisher.class),
+                durablePublisher,
+                mock(MarketEventSchemaRegistry.class),
+                candleRepository,
+                mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
+                "test",
+                mock(NumericTraceIdAllocator.class),
+                mock(KafkaTemplate.class),
+                TOPIC_PROPERTIES,
+                archivePublisher
+        );
+        Instant start = Instant.parse("2026-11-12T04:00:00Z");
+        CandleBar oneMinute = new CandleBar(12345L, start, start.plusSeconds(60), TimeFrame.ONE_MINUTE,
+                BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN,
+                1L, null, 1, true, false, start.plusSeconds(60));
+
+        service.onCandleClosedEvent(oneMinute);
+
+        verifyNoInteractions(archivePublisher);
     }
 
     @Test
@@ -124,7 +193,8 @@ class MarketDataPublishingServiceImplTest {
                 "test",
                 mock(NumericTraceIdAllocator.class),
                 systemEventKafkaTemplate,
-                TOPIC_PROPERTIES
+                TOPIC_PROPERTIES,
+                mock(HistoricalArchiveEventPublisher.class)
         );
 
         service.publishSystemEvent("MARKET_PAUSED", "payload");
@@ -153,7 +223,8 @@ class MarketDataPublishingServiceImplTest {
                 "test",
                 mock(NumericTraceIdAllocator.class),
                 systemEventKafkaTemplate,
-                TOPIC_PROPERTIES
+                TOPIC_PROPERTIES,
+                mock(HistoricalArchiveEventPublisher.class)
         );
 
         service.publishSystemEvent("MARKET_PAUSED", "payload");

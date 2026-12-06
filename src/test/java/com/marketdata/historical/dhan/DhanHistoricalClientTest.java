@@ -510,7 +510,7 @@ class DhanHistoricalClientTest {
         return new ApplicationProperties(
                 new ApplicationProperties.Provider("dhan", base.provider().kite(),
                         new ApplicationProperties.Dhan(enabled, token, unit, epoch, boundary, timezone, rate,
-                                false, "", "", 0, 0, "", "")),
+                                false, "", "", 0, 0, "", "", false)),
                 base.ingestion(), base.buffer(), base.health(), base.historical());
     }
 

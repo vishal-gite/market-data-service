@@ -197,7 +197,12 @@ public record ApplicationProperties(
             @Min(0) @Max(5) int maxWebsocketConnections,
             @Min(0) @Max(5000) int maxTokensPerConnection,
             String subscriptionMode,
-            String instrumentsUrl
+            String instrumentsUrl,
+            // mandate section 10: Dhan's rolling-option historical endpoint (ATM-relative
+            // strike series, not an exact-contract). Independent off-by-default flag since this
+            // integration cannot be credential-verified against live Dhan docs in this
+            // environment; see DhanRollingOptionClient's class javadoc.
+            boolean rollingOptionEnabled
     ) {}
 
     /** Dhan live-feed subscription modes and their subscribe/unsubscribe request codes (annexure). */
