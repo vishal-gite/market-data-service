@@ -145,7 +145,8 @@ see the updated `p52-flink-orchestration` / `p55-timeframe-derivation` rows belo
 
 ## 3. Blocked items reconciliation (mandate section 3)
 
-- `p0-kafka-canonical-key`, `p2-flink-iceberg-parquet`: not yet re-reconciled against `S1_IMPLEMENTATION_STATUS.md` this session — pending.
+- `p0-kafka-canonical-key`: **reconciled, confirmed closed.** `S1_IMPLEMENTATION_STATUS.md` §"Explicitly deferred / out of scope this pass" already documents this as superseded — `PartitionKeyResolver` resolves the canonical instrument id as the Kafka partition key (falling back to a provider-qualified token only on an unmapped-instrument cache miss), closed in an earlier Phase 5 remediation pass.
+- `p2-flink-iceberg-parquet`: **reconciled, confirmed closed.** `S1_IMPLEMENTATION_STATUS.md`'s "untouched this pass" note (written before Batch 5.2-5.7) is now stale and has been updated in place to point at this tracker's rows `p52-derivation-engine-core` through `p57-lineage-observability` above, all RUNTIME VERIFIED or CODE-LEVEL VERIFIED. `PENDING_WORK.md`'s reconciliation row for both items has been removed since reconciliation is complete.
 
 ## 4. Scale/honesty note
 

@@ -249,9 +249,16 @@ apart from the renamed/added control messages).
   string. Deferred in favor of the Rust dedup/canonical fixes, which prevent
   genuine silent data loss — the mandate's own highest stated priority.
   Flagged, not silently dropped.
-- **Flink / Parquet / Iceberg** (mandate P2): untouched this pass, consistent
-  with the mandate's own P0-before-P2 priority ordering. Tracked as `blocked`
-  in the session's todo list.
+- **Flink / Parquet / Iceberg** (mandate P2): **superseded — resolved.** This
+  item was untouched at the time this document was written, but the
+  subsequent Phase 5 Batch 5.2-5.7 effort (see
+  `docs/archive/service-1-phase5/EXECUTION_TRACKER.md`) fully implemented and
+  runtime-verified the bounded Flink `DatasetDerivationJob`, Iceberg RowDelta
+  authoritative-replace writer, Iceberg compaction/manifest-rewrite/
+  expire-snapshots maintenance, and the Parquet export writer (including a
+  real end-to-end Flink-cluster run reaching `FINISHED` and a real Garage
+  presigned-URL round-trip). Left below for historical record of the
+  original triage decision, not as current status.
 - **Rust instrument-mapping versioning** (Section 7): see above.
 - **Cross-language golden fixtures / shared binary schema** (Sections 5.3,
   8.2): see above.
