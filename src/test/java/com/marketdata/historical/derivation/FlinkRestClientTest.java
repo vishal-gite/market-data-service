@@ -83,11 +83,40 @@ class FlinkRestClientTest {
         server.start();
 
         FlinkRestClient client = clientFor("http://127.0.0.1:" + server.getAddress().getPort());
-        String jobId = client.submitJob("[{\"canonicalInstrumentId\":\"NSE:X\"}]");
+        String jobId = client.submitJob("[{\"canonicalInstrumentId\":\"NSE:X\"}]", null);
 
         assertThat(jobId).isEqualTo("deadbeefdeadbeefdeadbeefdeadbeef");
         assertThat(capturedEntryClass.get()).isEqualTo("com.marketdata.datalake.job.DatasetDerivationJob");
         assertThat(capturedProgramArg.get()).isEqualTo("[{\"canonicalInstrumentId\":\"NSE:X\"}]");
+    }
+
+    @Test
+    void submitJobIncludesResultsFilePathAsASecondProgramArgumentWhenNonNull() throws Exception {
+        AtomicReference<JsonNode> capturedProgramArgs = new AtomicReference<>();
+
+        server.createContext("/jars", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respondJson(exchange, 200, "{\"files\":[]}");
+            } else {
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        server.createContext("/jars/upload", exchange ->
+                respondJson(exchange, 200, "{\"filename\":\"/tmp/abc123_flink-datalake-job.jar\",\"status\":\"success\"}"));
+        server.createContext("/jars/abc123_flink-datalake-job.jar/run", exchange -> {
+            String body = readBody(exchange);
+            capturedProgramArgs.set(objectMapper.readTree(body).path("programArgsList"));
+            respondJson(exchange, 200, "{\"jobid\":\"deadbeefdeadbeefdeadbeefdeadbeef\"}");
+        });
+        server.start();
+
+        FlinkRestClient client = clientFor("http://127.0.0.1:" + server.getAddress().getPort());
+        client.submitJob("[]", "/tmp/results/job-1.jsonl");
+
+        JsonNode args = capturedProgramArgs.get();
+        assertThat(args.size()).isEqualTo(2);
+        assertThat(args.get(0).asText()).isEqualTo("[]");
+        assertThat(args.get(1).asText()).isEqualTo("/tmp/results/job-1.jsonl");
     }
 
     @Test
@@ -105,7 +134,7 @@ class FlinkRestClientTest {
         server.start();
 
         FlinkRestClient client = clientFor("http://127.0.0.1:" + server.getAddress().getPort());
-        String jobId = client.submitJob("[]");
+        String jobId = client.submitJob("[]", null);
 
         assertThat(jobId).isEqualTo("job-1");
         assertThat(uploadCallCount.get()).isZero();
@@ -150,8 +179,73 @@ class FlinkRestClientTest {
 
         FlinkRestClient client = clientFor("http://127.0.0.1:" + server.getAddress().getPort());
 
-        assertThatThrownBy(() -> client.submitJob("[]"))
+        assertThatThrownBy(() -> client.submitJob("[]", null))
                 .isInstanceOf(FlinkRestClient.FlinkSubmissionException.class);
+    }
+
+    @Test
+    void submitJobIncludesJobNameAsAThirdProgramArgumentWhenProvided() throws Exception {
+        AtomicReference<JsonNode> capturedProgramArgs = new AtomicReference<>();
+
+        server.createContext("/jars", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respondJson(exchange, 200, "{\"files\":[]}");
+            } else {
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        server.createContext("/jars/upload", exchange ->
+                respondJson(exchange, 200, "{\"filename\":\"/tmp/abc123_flink-datalake-job.jar\",\"status\":\"success\"}"));
+        server.createContext("/jars/abc123_flink-datalake-job.jar/run", exchange -> {
+            String body = readBody(exchange);
+            capturedProgramArgs.set(objectMapper.readTree(body).path("programArgsList"));
+            respondJson(exchange, 200, "{\"jobid\":\"deadbeefdeadbeefdeadbeefdeadbeef\"}");
+        });
+        server.start();
+
+        FlinkRestClient client = clientFor("http://127.0.0.1:" + server.getAddress().getPort());
+        client.submitJob("[]", "/tmp/results/job-1.jsonl", "dataset-derivation-xyz");
+
+        JsonNode args = capturedProgramArgs.get();
+        assertThat(args.size()).isEqualTo(3);
+        assertThat(args.get(1).asText()).isEqualTo("/tmp/results/job-1.jsonl");
+        assertThat(args.get(2).asText()).isEqualTo("dataset-derivation-xyz");
+    }
+
+    @Test
+    void findJobIdByNameReturnsMatchingJobFromOverviewListing() throws Exception {
+        server.createContext("/jobs/overview", exchange -> respondJson(exchange, 200,
+                "{\"jobs\":[{\"jid\":\"job-a\",\"name\":\"other-job\"},"
+                        + "{\"jid\":\"job-b\",\"name\":\"dataset-derivation-xyz\"}]}"));
+        server.start();
+
+        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+                .findJobIdByName("dataset-derivation-xyz");
+
+        assertThat(found).contains("job-b");
+    }
+
+    @Test
+    void findJobIdByNameReturnsEmptyWhenNoJobMatches() throws Exception {
+        server.createContext("/jobs/overview", exchange -> respondJson(exchange, 200,
+                "{\"jobs\":[{\"jid\":\"job-a\",\"name\":\"other-job\"}]}"));
+        server.start();
+
+        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+                .findJobIdByName("dataset-derivation-xyz");
+
+        assertThat(found).isEmpty();
+    }
+
+    @Test
+    void findJobIdByNameReturnsEmptyWithoutThrowingWhenOverviewRequestFails() throws Exception {
+        server.createContext("/jobs/overview", exchange -> exchange.sendResponseHeaders(500, -1));
+        server.start();
+
+        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+                .findJobIdByName("dataset-derivation-xyz");
+
+        assertThat(found).isEmpty();
     }
 
     @Test

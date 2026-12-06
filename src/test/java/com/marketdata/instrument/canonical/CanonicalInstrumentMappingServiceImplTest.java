@@ -233,6 +233,59 @@ class CanonicalInstrumentMappingServiceImplTest {
         assertThat(service.resolveCanonicalId(ProviderName.KITE, "256265", asOfWithinOriginalWindow)).isEmpty();
     }
 
+    // Part 1 residual remediation (item 1): an A -> B -> A mapping-validity transition is
+    // invisible to a two-endpoint check (both endpoints resolve to A), but must still be
+    // detected because B was genuinely in effect for part of the range.
+    @Test
+    void resolveDistinctCanonicalIdsOverlappingDetectsAnIntermediateTransitionInvisibleToEndpoints() throws InterruptedException {
+        CanonicalInstrumentAttributes optionA = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(22000), OptionType.CE);
+        CanonicalInstrumentAttributes optionB = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(23000), OptionType.CE);
+
+        Instant rangeStart = Instant.now();
+        MappingRegistrationResult first = service.registerMapping(request(ProviderName.KITE, "55555", optionA));
+        Thread.sleep(5);
+        MappingRegistrationResult middle = service.registerMapping(request(ProviderName.KITE, "55555", optionB));
+        Thread.sleep(5);
+        MappingRegistrationResult revertedToA = service.registerMapping(request(ProviderName.KITE, "55555", optionA));
+        Thread.sleep(5);
+        Instant rangeEnd = Instant.now();
+
+        UUID idA = first.canonicalInstrument().canonicalInstrumentId();
+        UUID idB = middle.canonicalInstrument().canonicalInstrumentId();
+        assertThat(revertedToA.canonicalInstrument().canonicalInstrumentId()).isEqualTo(idA);
+        assertThat(idA).isNotEqualTo(idB);
+
+        // Endpoints alone would both resolve to A -- confirm the harder, more informative
+        // full-history check actually surfaces B as well.
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "55555", rangeStart)).contains(idA);
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "55555", rangeEnd)).contains(idA);
+
+        List<UUID> overlapping = service.resolveDistinctCanonicalIdsOverlapping(
+                ProviderName.KITE, "55555", rangeStart, rangeEnd);
+        assertThat(overlapping).containsExactlyInAnyOrder(idA, idB);
+    }
+
+    @Test
+    void resolveDistinctCanonicalIdsOverlappingReturnsSingleIdWhenNoTransitionOccurred() {
+        MappingRegistrationResult result = service.registerMapping(request(ProviderName.KITE, "66666", niftyIndex()));
+        UUID canonicalId = result.canonicalInstrument().canonicalInstrumentId();
+        Instant from = result.mapping().effectiveFrom().minusSeconds(10);
+        Instant to = Instant.now().plusSeconds(10);
+
+        assertThat(service.resolveDistinctCanonicalIdsOverlapping(ProviderName.KITE, "66666", from, to))
+                .containsExactly(canonicalId);
+    }
+
+    @Test
+    void resolveDistinctCanonicalIdsOverlappingReturnsEmptyWhenNothingOverlapsTheRange() {
+        MappingRegistrationResult result = service.registerMapping(request(ProviderName.KITE, "77777", niftyIndex()));
+        Instant longBeforeMapping = result.mapping().effectiveFrom().minusSeconds(3600);
+        Instant stillBeforeMapping = result.mapping().effectiveFrom().minusSeconds(1800);
+
+        assertThat(service.resolveDistinctCanonicalIdsOverlapping(
+                ProviderName.KITE, "77777", longBeforeMapping, stillBeforeMapping)).isEmpty();
+    }
+
     // 8. Concurrent mapping reads and updates.
     @Test
     void concurrentRegistrationsOfTheSameKeyProduceAConsistentVersionSequence() throws InterruptedException {

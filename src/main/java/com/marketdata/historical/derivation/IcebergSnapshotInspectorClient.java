@@ -131,6 +131,68 @@ public class IcebergSnapshotInspectorClient {
         }
     }
 
+    /**
+     * Part 1 residual remediation (item 3 / KI-41): invokes {@code SnapshotInspector verify-job
+     * <jobId>} to check whether any row with this job's {@code source_job_id} exists in the
+     * current Iceberg snapshot of {@code historical.candles} -- bounded, filter-pushdown
+     * verification (short-circuits on the first matching data file), not a full table scan.
+     *
+     * @return {@link Boolean#TRUE}/{@link Boolean#FALSE} if the inspector ran successfully, or
+     *          empty if the jar is missing, the subprocess timed out/failed, or output could not
+     *          be parsed -- callers must treat empty as "unknown", never as "not committed".
+     */
+    public Optional<Boolean> verifyJobCommitted(String jobId) {
+        if (!Files.exists(Path.of(jarPath))) {
+            log.debug("Iceberg snapshot inspector jar not found at {}; cannot verify job commit for {}.", jarPath, jobId);
+            return Optional.empty();
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder("java", "-cp", jarPath, INSPECTOR_MAIN_CLASS, "verify-job", jobId);
+            pb.redirectErrorStream(false);
+            Process process = pb.start();
+            String stdout = readFully(process.getInputStream());
+            String stderr = readFully(process.getErrorStream());
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log.warn("Iceberg snapshot inspector (verify-job) timed out after {}s for job {}", timeoutSeconds, jobId);
+                return Optional.empty();
+            }
+            if (process.exitValue() != 0) {
+                log.warn("Iceberg snapshot inspector (verify-job) exited with code {} for job {}: stderr={}",
+                        process.exitValue(), jobId, stderr);
+                return Optional.empty();
+            }
+            return parseJobCommitted(stdout);
+        } catch (IOException e) {
+            log.warn("Failed to invoke Iceberg snapshot inspector (verify-job) for job {}: {}", jobId, e.getMessage());
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for Iceberg snapshot inspector (verify-job) for job {}", jobId);
+            return Optional.empty();
+        }
+    }
+
+    static Optional<Boolean> parseJobCommitted(String stdout) {
+        for (String line : stdout.lines().toList()) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("JOB_COMMITTED=")) {
+                String value = trimmed.substring("JOB_COMMITTED=".length());
+                if ("true".equalsIgnoreCase(value)) {
+                    return Optional.of(Boolean.TRUE);
+                }
+                if ("false".equalsIgnoreCase(value)) {
+                    return Optional.of(Boolean.FALSE);
+                }
+                log.warn("Iceberg snapshot inspector printed unparsable JOB_COMMITTED value: {}", value);
+                return Optional.empty();
+            }
+        }
+        log.warn("Iceberg snapshot inspector output did not contain a JOB_COMMITTED line: {}", stdout);
+        return Optional.empty();
+    }
+
     static Optional<Long> parseSnapshotId(String stdout) {
         for (String line : stdout.lines().toList()) {
             String trimmed = line.trim();

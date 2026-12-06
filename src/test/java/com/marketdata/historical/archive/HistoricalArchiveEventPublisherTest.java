@@ -158,6 +158,64 @@ class HistoricalArchiveEventPublisherTest {
     }
 
     @Test
+    void writesAheadADurableSpoolEntryBeforeAttemptingTheKafkaSend() {
+        // Part 1 residual remediation (item 7): the archival-intent write-ahead must happen
+        // synchronously BEFORE the Kafka send is attempted, not only as a failure fallback --
+        // otherwise a crash before a confirmed ack would lose the candle's archival intent.
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(spooler, times(1)).spoolPending(any(HistoricalArchiveRecord.class));
+    }
+
+    @Test
+    void acknowledgesTheWriteAheadSpoolEntryWhenKafkaSendSucceeds() {
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+        when(spooler.spoolPending(any(HistoricalArchiveRecord.class))).thenReturn(true);
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(spooler, times(1)).acknowledge(any(UUID.class));
+    }
+
+    @Test
+    void doesNotDoubleSpoolOnFailureWhenTheWriteAheadEntryAlreadySucceeded() {
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
+        when(spooler.spoolPending(any(HistoricalArchiveRecord.class))).thenReturn(true);
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(spooler, never()).spool(any());
+        verify(spooler, never()).acknowledge(any());
+    }
+
+    @Test
     void doesNotSpoolWhenCanonicalMappingIsUnresolved() {
         // Deferred-mapping skip is not a publish failure; it must not be spooled.
         HistoricalCandleRecord candle = candle();

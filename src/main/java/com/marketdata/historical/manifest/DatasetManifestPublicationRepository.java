@@ -35,4 +35,14 @@ public interface DatasetManifestPublicationRepository {
      * attempt isn't retried concurrently with itself).
      */
     List<DatasetManifestPublicationRecord> findRetryable(int maxAttempts, Instant olderThan);
+
+    /**
+     * Part 1 residual remediation (item 2): finds {@code PUBLISHED}/{@code COMPLETE} rows whose
+     * {@code DATASET_READY} event has not yet been confirmed published, for the readiness
+     * reconciliation sweep to re-evaluate.
+     */
+    List<DatasetManifestPublicationRecord> findPublishedAwaitingDatasetReady();
+
+    /** Marks {@code DATASET_READY} as confirmed published for this logical identity. Idempotent. */
+    void markDatasetReadyPublished(UUID jobId, int datasetVersion, DatasetCompletenessStatus completenessStatus);
 }

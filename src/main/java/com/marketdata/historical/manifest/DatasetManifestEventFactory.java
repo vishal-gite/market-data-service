@@ -27,21 +27,30 @@ import java.util.UUID;
  * whether the data was ever evaluated for quality gaps, or whether it reached the Kafka archive
  * topic that feeds the downstream data-lake pipeline. {@code DATASET_READY} is now additionally
  * withheld (falling back to {@code JOB_COMPLETED} only, never blocking or failing the job
- * itself) when either:
+ * itself) when any of the following holds:
  * <ul>
  *   <li>{@code missingDataEvaluationStatus != EVALUATED} — the coverage-gap evaluation never
  *       actually ran, so "no missing data" cannot be asserted; or</li>
- *   <li>{@code archivePublicationCounts} is known and reports at least one unconfirmed
- *       archive-topic publish — a send that is known to have failed and is not yet known to
- *       have reached the archive topic (whether or not the disk-spool retry path later
- *       succeeds).</li>
+ *   <li>{@code missingDataSummary} is non-empty — coverage is known to be incomplete; or</li>
+ *   <li>{@code archivePublicationCounts} is {@code null} (tracking unavailable in this
+ *       deployment) or reports at least one unconfirmed archive-topic publish — missing or
+ *       incomplete archive tracking is no longer treated as "no evidence of a problem" (Part 1
+ *       residual remediation item 2: a dataset must not be marked READY purely because nobody
+ *       was watching); or</li>
+ *   <li>{@code canonicalInstrumentId} is unresolved (ambiguous mapping history, or no mapping at
+ *       all) — an unresolved identity must not qualify a dataset as consumption-ready; or</li>
+ *   <li>{@code icebergArchiveCommitStatus != COMMITTED} — Kafka archive-topic delivery is not
+ *       proof the data-lake Iceberg table actually committed the rows (KI-41); {@code
+ *       UNKNOWN} (verification unavailable) is treated the same as {@code NOT_COMMITTED}, never
+ *       as a pass.</li>
  * </ul>
- * A {@code null} {@code archivePublicationCounts} (tracking not wired in this deployment) does
- * not by itself withhold {@code DATASET_READY} — there is no evidence of a problem, only an
- * absence of visibility, consistent with this system's existing fire-and-forget archive
- * publication design (see {@code HistoricalArchiveEventPublisher}). This is a best-effort,
- * point-in-time check, not a hard guarantee; it does not confirm the corresponding Iceberg
- * table commit (see {@code KNOWN_ISSUES.md} KI-41).
+ * This is a best-effort, point-in-time check performed at manifest-build time, not a hard
+ * guarantee the first evaluation will ever observe every condition satisfied simultaneously (an
+ * unconfirmed archive send may confirm moments later, or the Iceberg streaming-archive consumer
+ * may commit after a short lag). See {@link DatasetManifestPublicationRecoveryScheduler
+ * #reconcileDatasetReadiness()} for the durable reconciliation sweep that re-evaluates a
+ * previously-withheld {@code DATASET_READY} and publishes it once conditions are actually
+ * satisfied.
  */
 public final class DatasetManifestEventFactory {
 
@@ -74,8 +83,17 @@ public final class DatasetManifestEventFactory {
         if (manifest.missingDataEvaluationStatus() != MissingDataEvaluationStatus.EVALUATED) {
             return false;
         }
+        if (!manifest.missingDataSummary().isEmpty()) {
+            return false;
+        }
         ArchivePublicationCounts counts = manifest.archivePublicationCounts();
-        return counts == null || counts.unconfirmed() == 0;
+        if (counts == null || counts.unconfirmed() != 0) {
+            return false;
+        }
+        if (manifest.canonicalInstrumentId() == null) {
+            return false;
+        }
+        return manifest.icebergArchiveCommitStatus() == IcebergArchiveCommitStatus.COMMITTED;
     }
 
     private static String notReadyReason(DatasetManifest manifest) {
@@ -83,9 +101,23 @@ public final class DatasetManifestEventFactory {
             return "missing-data/quality evaluation status is " + manifest.missingDataEvaluationStatus()
                     + " (coverage gaps were never actually evaluated)";
         }
+        if (!manifest.missingDataSummary().isEmpty()) {
+            return "coverage is incomplete (" + manifest.missingDataSummary().size() + " unresolved gap(s))";
+        }
         ArchivePublicationCounts counts = manifest.archivePublicationCounts();
-        return "archive-topic publication has " + counts.unconfirmed() + " unconfirmed send(s) out of "
-                + counts.attempted() + " attempted";
+        if (counts == null) {
+            return "archive-publication tracking is unavailable in this deployment (no evidence the data reached "
+                    + "the archive topic)";
+        }
+        if (counts.unconfirmed() != 0) {
+            return "archive-topic publication has " + counts.unconfirmed() + " unconfirmed send(s) out of "
+                    + counts.attempted() + " attempted";
+        }
+        if (manifest.canonicalInstrumentId() == null) {
+            return "manifest-level canonical_instrument_id is unresolved (ambiguous or no overlapping mapping)";
+        }
+        return "Iceberg archive commit status is " + manifest.icebergArchiveCommitStatus()
+                + " (not confirmed COMMITTED)";
     }
 
     /**

@@ -69,7 +69,53 @@ class DatasetManifestPublicationRecoverySchedulerTest {
     private static DatasetManifestPublicationRecord record(UUID jobId) {
         return new DatasetManifestPublicationRecord(
                 jobId, 1, DatasetCompletenessStatus.COMPLETE, "dataset-id",
-                DatasetManifestPublicationStatus.FAILED, 1, "broker unavailable", Instant.now(), Instant.now()
+                DatasetManifestPublicationStatus.FAILED, 1, "broker unavailable", Instant.now(), Instant.now(), false
+        );
+    }
+
+    @Test
+    void reconcilesEachPublicationStillAwaitingDatasetReady() {
+        UUID jobA = UUID.randomUUID();
+        UUID jobB = UUID.randomUUID();
+        when(publicationRepository.findPublishedAwaitingDatasetReady()).thenReturn(List.of(
+                readyAwaitingRecord(jobA), readyAwaitingRecord(jobB)
+        ));
+
+        scheduler.reconcileDatasetReadiness();
+
+        verify(datasetManifestService).reconcileDatasetReadiness(jobA);
+        verify(datasetManifestService).reconcileDatasetReadiness(jobB);
+    }
+
+    @Test
+    void doesNothingWhenNoPublicationsAreAwaitingDatasetReady() {
+        when(publicationRepository.findPublishedAwaitingDatasetReady()).thenReturn(List.of());
+
+        scheduler.reconcileDatasetReadiness();
+
+        verify(datasetManifestService, never()).reconcileDatasetReadiness(any());
+    }
+
+    @Test
+    void continuesReconciliationSweepWhenOneRowThrowsUnexpectedly() {
+        UUID failing = UUID.randomUUID();
+        UUID succeeding = UUID.randomUUID();
+        when(publicationRepository.findPublishedAwaitingDatasetReady()).thenReturn(List.of(
+                readyAwaitingRecord(failing), readyAwaitingRecord(succeeding)
+        ));
+        doThrow(new RuntimeException("unexpected"))
+                .when(datasetManifestService).reconcileDatasetReadiness(failing);
+
+        scheduler.reconcileDatasetReadiness();
+
+        verify(datasetManifestService).reconcileDatasetReadiness(failing);
+        verify(datasetManifestService).reconcileDatasetReadiness(succeeding);
+    }
+
+    private static DatasetManifestPublicationRecord readyAwaitingRecord(UUID jobId) {
+        return new DatasetManifestPublicationRecord(
+                jobId, 1, DatasetCompletenessStatus.COMPLETE, "dataset-id",
+                DatasetManifestPublicationStatus.PUBLISHED, 1, null, Instant.now(), Instant.now(), false
         );
     }
 }

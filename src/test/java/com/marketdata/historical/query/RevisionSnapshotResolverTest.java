@@ -83,7 +83,7 @@ class RevisionSnapshotResolverTest {
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L, null)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L, null, null, null, null)));
 
         RevisionSnapshotResolver.Resolution resolution = resolver.resolve(
                 datasetId, revisionId, instrumentId, "1m",
@@ -105,10 +105,10 @@ class RevisionSnapshotResolverTest {
                 constituent(LocalDate.of(2024, 1, 3), secondSourceJobId)));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null, null, null, null)));
         when(processingJobRepository.findById(secondSourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(secondSourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null)));
+                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null, null, null, null)));
         // Numerically smaller id (500) is the true latest per sequence number -- proves the
         // resolver is not simply taking max().
         when(snapshotInspectorClient.resolveLatest(List.of(500L, 999L))).thenReturn(Optional.of(500L));
@@ -128,10 +128,10 @@ class RevisionSnapshotResolverTest {
                 constituent(LocalDate.of(2024, 1, 3), secondSourceJobId)));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null, null, null, null)));
         when(processingJobRepository.findById(secondSourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(secondSourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null)));
+                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null, null, null, null)));
         when(snapshotInspectorClient.resolveLatest(List.of(500L, 999L))).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> resolver.resolve(datasetId, revisionId, instrumentId, "1m",
@@ -185,7 +185,7 @@ class RevisionSnapshotResolverTest {
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", null, null)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", null, null, null, null, null)));
 
         assertThatThrownBy(() -> resolver.resolve(datasetId, revisionId, instrumentId, "1m",
                 Instant.parse("2024-01-02T00:00:00Z"), Instant.parse("2024-01-03T00:00:00Z")))

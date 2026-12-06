@@ -51,6 +51,13 @@ import java.util.UUID;
  * confirmation only; it does not confirm the corresponding Iceberg table commit (see {@code
  * KNOWN_ISSUES.md} KI-41 for that explicitly scoped-out capability). See
  * {@link DatasetManifestEventFactory} for how this field gates {@code DATASET_READY}.
+ *
+ * <p><b>Part 1 residual remediation (item 3 / KI-41 closed):</b> {@code icebergArchiveCommitStatus}
+ * was added (bumping {@code CURRENT_SCHEMA_VERSION} to 4) to close the gap the preceding
+ * paragraph explicitly flagged as scoped out: Kafka archive-topic delivery is no longer treated
+ * as proof that the data-lake Iceberg table actually committed this job's rows. See {@link
+ * IcebergArchiveCommitStatus} and {@link DatasetManifestEventFactory#eventsFor} for how this
+ * additionally gates {@code DATASET_READY}.
  */
 public record DatasetManifest(
         String datasetId,
@@ -75,10 +82,11 @@ public record DatasetManifest(
         List<DatasetManifestGap> missingDataSummary,
         Instant jobCreatedAt,
         Instant generatedAt,
-        ArchivePublicationCounts archivePublicationCounts
+        ArchivePublicationCounts archivePublicationCounts,
+        IcebergArchiveCommitStatus icebergArchiveCommitStatus
 ) {
     /** Current shape of this manifest; bump whenever a field is added/removed/retyped. */
-    public static final int CURRENT_SCHEMA_VERSION = 3;
+    public static final int CURRENT_SCHEMA_VERSION = 4;
 
     /** Deterministic, stable dataset identity for one (instrument, timeframe, date-range) combination. */
     public static String datasetIdFor(long instrumentToken, HistoricalInterval timeframe, Instant from, Instant to) {

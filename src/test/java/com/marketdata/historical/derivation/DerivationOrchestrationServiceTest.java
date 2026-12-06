@@ -40,7 +40,8 @@ class DerivationOrchestrationServiceTest {
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private final DerivationOrchestrationService orchestrationService = new DerivationOrchestrationService(
-            sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper, snapshotInspectorClient);
+            sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper, snapshotInspectorClient,
+            "./flink-derivation-results");
 
     @BeforeEach
     void stubTradingDay() {
@@ -50,16 +51,17 @@ class DerivationOrchestrationServiceTest {
                 LocalTime.of(9, 0), LocalTime.of(9, 15), LocalTime.of(9, 15), LocalTime.of(15, 30),
                 LocalTime.of(16, 0), true));
         when(snapshotInspectorClient.currentSnapshotId()).thenReturn(java.util.Optional.empty());
+        when(flinkRestClient.findJobIdByName(anyString())).thenReturn(java.util.Optional.empty());
     }
 
     @Test
     void submitsANewBatchAndRecordsTheReturnedFlinkJobId() throws Exception {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null, null, null, null);
         when(processingJobService.startOrResume(eq(ProcessingJobType.TIMEFRAME_DERIVATION), eq(null), anyString()))
                 .thenReturn(startedJob);
-        when(flinkRestClient.submitJob(anyString())).thenReturn("flink-job-1");
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString())).thenReturn("flink-job-1");
 
         DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
                 List.of("NSE:RELIANCE"), "KITE",
@@ -67,18 +69,21 @@ class DerivationOrchestrationServiceTest {
                 MarketSegment.NSE_EQUITY, List.of("PT5M"));
 
         assertThat(result).isEqualTo(startedJob);
+        verify(processingJobService).recordSubmissionAttempted(jobId);
         verify(processingJobService).recordFlinkJobId(jobId, "flink-job-1");
+        verify(processingJobService).recordResultsFile(eq(jobId), eq(1),
+                eq("./flink-derivation-results/" + jobId + ".jsonl"));
     }
 
     @Test
     void capturesPreSubmissionIcebergSnapshotBeforeSubmittingToFlink() throws Exception {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null, null, null, null);
         when(processingJobService.startOrResume(eq(ProcessingJobType.TIMEFRAME_DERIVATION), eq(null), anyString()))
                 .thenReturn(startedJob);
         when(snapshotInspectorClient.currentSnapshotId()).thenReturn(java.util.Optional.of(42L));
-        when(flinkRestClient.submitJob(anyString())).thenReturn("flink-job-1");
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString())).thenReturn("flink-job-1");
 
         orchestrationService.submitDerivationBatch(
                 List.of("NSE:RELIANCE"), "KITE",
@@ -92,7 +97,7 @@ class DerivationOrchestrationServiceTest {
     void skipsResubmissionWhenTheBatchAlreadyHasAFlinkJobId() {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob alreadySubmitted = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "existing-flink-job", null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "existing-flink-job", null, null, null, null, null);
         when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(alreadySubmitted);
 
         DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
@@ -105,12 +110,12 @@ class DerivationOrchestrationServiceTest {
     }
 
     @Test
-    void marksJobFailedAndRethrowsWhenFlinkSubmissionFails() throws Exception {
+    void marksJobFailedAndRethrowsWhenFlinkSubmissionFailsAndFlinkHasNoReconcilableJob() throws Exception {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null, null, null, null);
         when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(startedJob);
-        when(flinkRestClient.submitJob(anyString()))
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString()))
                 .thenThrow(new FlinkRestClient.FlinkSubmissionException("boom"));
 
         assertThatThrownBy(() -> orchestrationService.submitDerivationBatch(
@@ -120,6 +125,31 @@ class DerivationOrchestrationServiceTest {
                 .isInstanceOf(DerivationOrchestrationService.DerivationSubmissionException.class);
 
         verify(processingJobService).fail(eq(jobId), anyString());
+        verify(processingJobService, never()).recordFlinkJobId(any(), anyString());
+    }
+
+    /** Part 1 residual remediation (item 6): the submission HTTP call itself fails/times out,
+     * but Flink actually accepted the request under the deterministic job name -- this must be
+     * adopted, never treated as a failed/retryable submission (which would risk a duplicate). */
+    @Test
+    void adoptsExistingFlinkJobWhenSubmissionCallFailsButFlinkAlreadyAcceptedIt() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null, null, null, null);
+        when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(startedJob);
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString()))
+                .thenThrow(new FlinkRestClient.FlinkSubmissionException("timeout"));
+        when(flinkRestClient.findJobIdByName(DerivationOrchestrationService.deterministicFlinkJobName(jobId)))
+                .thenReturn(java.util.Optional.of("flink-job-reconciled"));
+
+        DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        assertThat(result).isEqualTo(startedJob);
+        verify(processingJobService).recordFlinkJobId(jobId, "flink-job-reconciled");
+        verify(processingJobService, never()).fail(any(), anyString());
     }
 
     @Test
@@ -139,8 +169,8 @@ class DerivationOrchestrationServiceTest {
         when(processingJobService.startOrResume(any(), any(), anyString()))
                 .thenAnswer(invocation -> new DatasetProcessingJob(UUID.randomUUID(),
                         ProcessingJobType.TIMEFRAME_DERIVATION, null, ProcessingJobStatus.RUNNING,
-                        invocation.getArgument(2), Instant.now(), null, null, null, null, null));
-        when(flinkRestClient.submitJob(anyString())).thenReturn("job-x");
+                        invocation.getArgument(2), Instant.now(), null, null, null, null, null, null, null, null));
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString())).thenReturn("job-x");
 
         orchestrationService.submitDerivationBatch(List.of("NSE:RELIANCE"), "KITE",
                 LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10), MarketSegment.NSE_EQUITY, List.of("PT5M"));

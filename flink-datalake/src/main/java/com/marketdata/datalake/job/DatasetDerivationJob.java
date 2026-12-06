@@ -41,12 +41,21 @@ import java.util.List;
  * one day) and its own atomic write-back, so task failures are isolated to the one instrument/
  * date pair that failed and do not affect any other task in the same job run.</p>
  *
- * <p><b>Configuration</b> is supplied as a JSON array of {@link DerivationTaskSpec} via either
- * the {@code DERIVATION_JOB_TASKS_FILE} environment variable (a path readable from every
- * TaskManager, e.g. a shared/NFS/S3 location -- the production deployment mechanism) or {@code
- * DERIVATION_JOB_TASKS_JSON} (the literal JSON, convenient for small task batches and for tests).
- * Session-boundary resolution (holidays, special/shortened sessions) is performed by the caller
- * (the Spring orchestration service) and baked into each task's {@code sessionStart}/{@code
+ * <p><b>Configuration (Part 1 residual remediation item 4 correction):</b> the actual
+ * production submission path ({@code FlinkRestClient#submitJob}) sends the task-spec JSON as
+ * {@code programArgsList[0]} via the JobManager's {@code /jars/:id/run} REST call -- TaskManager
+ * environment variables are fixed for the cluster's lifetime and cannot vary per submission, so
+ * {@code main(String[] args)} now reads {@code args[0]} first. {@code DERIVATION_JOB_TASKS_FILE}
+ * / {@code DERIVATION_JOB_TASKS_JSON} env vars remain a fallback for local/manual {@code flink
+ * run} invocations. {@code args[1]} (or {@code DERIVATION_JOB_RESULTS_FILE}) is the shared path
+ * {@link DerivationResultFileSink} writes one JSON {@link DerivationTaskResult} line per task to,
+ * which is this job's durable, job-specific commit evidence for the Spring-side poller. {@code
+ * args[2]}, when present (Part 1 residual remediation item 6), is a deterministic Flink job name
+ * derived from the submitting {@code dataset_processing_jobs} row id, so an "accepted by Flink
+ * but external job id never persisted locally" submission can be reconciled by name via Flink's
+ * {@code /jobs/overview} rather than blindly resubmitted as a possible duplicate run. Session-
+ * boundary resolution (holidays, special/shortened sessions) is performed by the caller (the
+ * Spring orchestration service) and baked into each task's {@code sessionStart}/{@code
  * sessionEnd} -- this job itself has no calendar awareness (see {@link DerivationTaskSpec}
  * class javadoc).</p>
  */
@@ -60,14 +69,30 @@ public final class DatasetDerivationJob {
     public static void main(String[] args) throws Exception {
         java.util.Map<String, String> env = System.getenv();
         IcebergBootstrapConfig icebergConfig = IcebergBootstrapConfig.fromEnv(env);
-        List<DerivationTaskSpec> tasks = loadTasks(env);
+        // Part 1 residual remediation (item 4): FlinkRestClient submits the tasks JSON (and,
+        // when the Spring side opts in, a results-file path) as program arguments via the
+        // JobManager's /jars/:id/run "programArgsList" -- NOT as TaskManager-process environment
+        // variables, which are fixed for the lifetime of the cluster and cannot vary per
+        // submission. Args therefore take precedence; DERIVATION_JOB_TASKS_FILE/_JSON remain
+        // supported for local/manual `flink run` invocations that do pass env vars.
+        String tasksJson = args.length > 0 ? args[0] : null;
+        List<DerivationTaskSpec> tasks = tasksJson != null ? deserializeTasks(tasksJson) : loadTasks(env);
+        String resultsFilePath = args.length > 1 ? args[1] : env.get("DERIVATION_JOB_RESULTS_FILE");
+        // Part 1 residual remediation (item 6): args[2], when present, is a deterministic job
+        // name derived from the dataset_processing_jobs row id (see
+        // com.marketdata.historical.derivation.DerivationOrchestrationService). This lets the
+        // Spring side reconcile an "accepted by Flink but flink_job_id never persisted locally"
+        // submission via Flink's /jobs/overview (name is searchable there even though job id is
+        // not known ahead of submission time) instead of blindly resubmitting a possible
+        // duplicate.
+        String jobName = args.length > 2 && args[2] != null && !args[2].isBlank() ? args[2] : "dataset-derivation-job";
         Long pinnedSnapshotId = env.containsKey("DERIVATION_JOB_PINNED_SNAPSHOT_ID")
                 ? Long.parseLong(env.get("DERIVATION_JOB_PINNED_SNAPSHOT_ID"))
                 : null;
         int parallelism = Integer.parseInt(env.getOrDefault("DERIVATION_JOB_PARALLELISM", "4"));
 
         if (tasks.isEmpty()) {
-            log.warn("DatasetDerivationJob: no tasks configured (DERIVATION_JOB_TASKS_FILE / "
+            log.warn("DatasetDerivationJob: no tasks configured (program arg / DERIVATION_JOB_TASKS_FILE / "
                     + "DERIVATION_JOB_TASKS_JSON empty or absent); exiting without submitting a job graph.");
             return;
         }
@@ -75,11 +100,19 @@ public final class DatasetDerivationJob {
         StreamExecutionEnvironment streamEnv = StreamExecutionEnvironment.getExecutionEnvironment();
         streamEnv.setParallelism(parallelism);
 
-        buildPipeline(streamEnv, tasks, icebergConfig, pinnedSnapshotId);
+        DataStream<DerivationTaskResult> results = buildPipeline(streamEnv, tasks, icebergConfig, pinnedSnapshotId);
+        if (resultsFilePath != null && !resultsFilePath.isBlank()) {
+            results.addSink(new DerivationResultFileSink(resultsFilePath))
+                    .setParallelism(1)
+                    .name("derivation-results-sink");
+        } else {
+            log.warn("DatasetDerivationJob: no results file configured; per-task outcomes will not be "
+                    + "durably recorded for Spring-side commit verification (Part 1 item 4).");
+        }
 
-        log.info("Starting DatasetDerivationJob: {} task(s), parallelism={}, pinnedSnapshotId={}",
-                tasks.size(), parallelism, pinnedSnapshotId);
-        streamEnv.execute("dataset-derivation-job");
+        log.info("Starting DatasetDerivationJob '{}': {} task(s), parallelism={}, pinnedSnapshotId={}, resultsFile={}",
+                jobName, tasks.size(), parallelism, pinnedSnapshotId, resultsFilePath);
+        streamEnv.execute(jobName);
     }
 
     /** Extracted from {@link #main} so the job graph can be built/inspected without execution (test seam). */

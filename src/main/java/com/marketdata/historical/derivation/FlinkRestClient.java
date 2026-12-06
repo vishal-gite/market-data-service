@@ -59,12 +59,31 @@ public class FlinkRestClient {
         this.requestTimeout = Duration.ofSeconds(requestTimeoutSeconds);
     }
 
-    /** Submits the derivation job with the given JSON task list; returns the Flink job id. */
-    public String submitJob(String tasksJson) throws IOException, InterruptedException {
+    /** Backward-compatible overload (no deterministic job name); delegates to {@link
+     * #submitJob(String, String, String)} with {@code jobName = null}. */
+    public String submitJob(String tasksJson, String resultsFilePath) throws IOException, InterruptedException {
+        return submitJob(tasksJson, resultsFilePath, null);
+    }
+
+    /** Submits the derivation job with the given JSON task list; returns the Flink job id.
+     * {@code resultsFilePath}, when non-null, is passed as a second program argument -- the
+     * shared-filesystem path {@link com.marketdata.datalake.job.DerivationResultFileSink
+     * (flink-datalake)} writes per-task commit evidence to for Part 1 residual remediation
+     * item 4's job-specific completion verification. {@code jobName}, when non-null, is passed
+     * as a third program argument and becomes the Flink job's display name (Part 1 residual
+     * remediation item 6), so an uncertain submission can later be reconciled by name via
+     * {@link #findJobIdByName}. */
+    public String submitJob(String tasksJson, String resultsFilePath, String jobName) throws IOException, InterruptedException {
         String jarId = resolveJarId();
         ObjectNode body = objectMapper.createObjectNode();
         ArrayNode argsList = body.putArray("programArgsList");
         argsList.add(tasksJson);
+        if (resultsFilePath != null || jobName != null) {
+            argsList.add(resultsFilePath == null ? "" : resultsFilePath);
+        }
+        if (jobName != null) {
+            argsList.add(jobName);
+        }
         body.put("entryClass", ENTRY_CLASS);
 
         HttpRequest request = HttpRequest.newBuilder()
@@ -98,6 +117,46 @@ public class FlinkRestClient {
             throw new FlinkSubmissionException("Flink job submission response missing jobid: " + response.body());
         }
         return jobIdNode.asText();
+    }
+
+    /**
+     * Searches Flink's {@code /jobs/overview} listing (covers both currently-running and
+     * recently-completed/archived jobs the JobManager still remembers) for a job whose {@code
+     * name} exactly matches {@code jobName}, returning its Flink job id if found. Used by Part 1
+     * residual remediation item 6's uncertain-submission reconciliation: when a submission's
+     * HTTP outcome was lost (e.g. a crash or timeout after Flink already accepted the request),
+     * the job can still be found by the deterministic name it was submitted under, without
+     * risking a duplicate resubmission. Returns {@link Optional#empty()} (never throws) if no
+     * matching job is found or the listing itself fails -- callers must treat "not found" as
+     * "genuinely unknown to Flink", triggering normal fail+retry, not as an error in its own
+     * right.
+     */
+    public java.util.Optional<String> findJobIdByName(String jobName) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/jobs/overview"))
+                    .timeout(requestTimeout)
+                    .GET()
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                log.warn("Flink /jobs/overview listing failed: HTTP {} body={}", response.statusCode(), response.body());
+                return java.util.Optional.empty();
+            }
+            JsonNode jobs = objectMapper.readTree(response.body()).path("jobs");
+            for (JsonNode job : jobs) {
+                if (jobName.equals(job.path("name").asText())) {
+                    return java.util.Optional.of(job.path("jid").asText());
+                }
+            }
+            return java.util.Optional.empty();
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            log.warn("Failed to query Flink /jobs/overview while reconciling job name {}: {}", jobName, e.getMessage());
+            return java.util.Optional.empty();
+        }
     }
 
     /** Polls the current state of a previously submitted Flink job. */

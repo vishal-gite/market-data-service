@@ -121,6 +121,20 @@ class DatasetProcessingFoundationPostgresTest {
                 )
                 """);
 
+        // V18 creates `dataset_manifest_publications`, baselined out of this run like the other
+        // pre-V19 tables above; Part 1 residual remediation item 2's V35 ALTERs that table, so it
+        // now also needs a minimal structural stub as an ALTER target.
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE dataset_manifest_publications (
+                    job_id UUID NOT NULL,
+                    dataset_version INTEGER NOT NULL,
+                    completeness_status VARCHAR(16) NOT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (job_id, dataset_version, completeness_status)
+                )
+                """);
+
         Flyway flyway = Flyway.configure()
                 .dataSource(dataSource)
                 .locations("classpath:db/migration")

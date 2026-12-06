@@ -66,7 +66,12 @@ public class HistoricalArchiveEventPublisher {
      * tracker. {@code null} is accepted (every pre-existing constructor/test above) and simply
      * skips counter tracking -- {@code DatasetManifestService} then reports archive-publication
      * status as unavailable rather than fabricating zero counts.
+     *
+     * <p>Part 1 residual remediation (item 9): explicitly marked {@code @Autowired} so Spring's
+     * constructor selection is unambiguous by declaration, not merely by the (correct, but
+     * implicit) "greediest fully-satisfiable constructor wins" resolution rule.
      */
+    @org.springframework.beans.factory.annotation.Autowired
     public HistoricalArchiveEventPublisher(
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
             com.marketdata.config.kafka.KafkaTopicProperties topicProperties,
@@ -303,10 +308,29 @@ public class HistoricalArchiveEventPublisher {
         if (trackable) {
             publicationTracker.recordAttempted(sourceJobId);
         }
+        // Part 1 residual remediation (item 7): write a durable, recoverable archival-intent
+        // record to disk BEFORE attempting the Kafka send, not only as a failure-callback
+        // fallback. Without this write-ahead step, a JVM crash anywhere between the
+        // candle's TimescaleDB commit and a confirmed Kafka ack (including a crash during
+        // the send itself, before this callback could ever run) permanently loses the
+        // archival intent for that specific candle with no recovery path -- TimescaleDB
+        // remains durable, but the data-lake archive copy would be silently missing
+        // forever. spoolPending() failing is itself only logged (never blocks the publish
+        // attempt), consistent with this publisher's "never fail the caller" contract.
+        boolean spooledAhead = spooler.spoolPending(event);
+        if (!spooledAhead) {
+            log.error("CRITICAL: failed to durably write-ahead the archival intent for historical archive "
+                            + "record {} (canonical instrument {}, job={}, chunk={}) before attempting Kafka "
+                            + "publish; a crash before a confirmed Kafka ack would permanently lose this "
+                            + "candle's data-lake archival (TimescaleDB remains the durable source of record).",
+                    event.recordId(), canonicalInstrumentId, sourceJobId, sourceChunkId);
+        }
         kafkaTemplate.send(archiveTopic, canonicalInstrumentId, event)
                     .whenComplete((result, ex) -> {
                         if (ex != null) {
-                            boolean spooled = spooler.spool(event);
+                            // Already durably spooled ahead of this attempt (unless the write-ahead
+                            // itself failed, in which case we still try once more here as a last resort).
+                            boolean spooled = spooledAhead || spooler.spool(event);
                             if (spooled) {
                                 log.error("Failed to publish historical archive event for canonical instrument {} "
                                                 + "(job={}, chunk={}); durably spooled to disk for retry by "
@@ -322,8 +346,15 @@ public class HistoricalArchiveEventPublisher {
                             if (trackable) {
                                 publicationTracker.recordUnconfirmed(sourceJobId);
                             }
-                        } else if (trackable) {
-                            publicationTracker.recordConfirmed(sourceJobId);
+                        } else {
+                            // Confirmed delivery: remove the now-redundant write-ahead spool entry so
+                            // HistoricalArchiveSpoolReplayEngine does not later re-publish a duplicate.
+                            if (spooledAhead) {
+                                spooler.acknowledge(event.recordId());
+                            }
+                            if (trackable) {
+                                publicationTracker.recordConfirmed(sourceJobId);
+                            }
                         }
                     });
     }

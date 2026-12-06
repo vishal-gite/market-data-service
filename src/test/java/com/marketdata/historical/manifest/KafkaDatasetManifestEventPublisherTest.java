@@ -3,6 +3,7 @@ package com.marketdata.historical.manifest;
 import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.historical.repository.ArchivePublicationCounts;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.junit.jupiter.api.Test;
@@ -76,7 +77,7 @@ class KafkaDatasetManifestEventPublisherTest {
                 false,
                 MarketSegment.NSE_EQUITY,
                 "KITE",
-                null,
+                UUID.randomUUID(),
                 HistoricalInterval.MINUTE,
                 from,
                 to,
@@ -89,7 +90,8 @@ class KafkaDatasetManifestEventPublisherTest {
                 List.of(),
                 from,
                 Instant.now(),
-                null
+                new ArchivePublicationCounts(10, 10, 0),
+                IcebergArchiveCommitStatus.COMMITTED
         );
     }
 }

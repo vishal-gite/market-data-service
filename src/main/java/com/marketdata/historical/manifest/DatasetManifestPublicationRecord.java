@@ -21,6 +21,11 @@ import java.util.UUID;
  * @param lastError          last recorded failure message, or {@code null} if never failed.
  * @param createdAt          when this row was first created (first attempt).
  * @param updatedAt          when this row was last updated.
+ * @param datasetReadyPublished whether {@code DATASET_READY} has actually been confirmed
+ *                           published for this logical identity (Part 1 residual remediation
+ *                           item 2) -- distinct from {@code status == PUBLISHED}, which only
+ *                           confirms {@code JOB_COMPLETED} delivery. See {@link
+ *                           DatasetManifestPublicationRecoveryScheduler#reconcileDatasetReadiness()}.
  */
 public record DatasetManifestPublicationRecord(
         UUID jobId,
@@ -31,6 +36,7 @@ public record DatasetManifestPublicationRecord(
         int attemptCount,
         String lastError,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        boolean datasetReadyPublished
 ) {
 }

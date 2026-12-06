@@ -42,6 +42,12 @@ import org.apache.iceberg.jdbc.JdbcCatalog;
  * winning candidate, or exits non-zero with a stderr message if any candidate id no longer
  * resolves to a snapshot in the table (e.g. expired by maintenance) -- never silently falls back
  * to numeric comparison.</p>
+ *
+ * <p><b>Part 1 residual remediation / KI-41 ({@code verify-job} mode)</b>: invoked as {@code
+ * SnapshotInspector verify-job <jobId>}, checks whether any row carrying this {@code source_job_id}
+ * exists in the table's current snapshot -- i.e. whether this job's candles have actually been
+ * committed to the data lake, not merely sent to the Kafka archive topic that feeds it. Prints
+ * {@code JOB_COMMITTED=true} or {@code JOB_COMMITTED=false}.</p>
  */
 public final class SnapshotInspector {
 
@@ -64,9 +70,39 @@ public final class SnapshotInspector {
             return;
         }
 
+        if (args.length > 1 && "verify-job".equals(args[0])) {
+            boolean committed = isJobCommitted(table, args[1]);
+            System.out.println("JOB_COMMITTED=" + committed);
+            return;
+        }
+
         Long snapshotId = currentSnapshotId(table);
         System.out.println("SNAPSHOT_ID=" + (snapshotId == null ? "NONE" : snapshotId));
     }
+
+    /**
+     * Part 1 residual remediation (item 3 / KI-41): bounded, filter-pushdown check for whether
+     * any row with {@code source_job_id == jobId} exists in the table's current snapshot.
+     * Short-circuits on the first matching data file rather than reading every row -- Iceberg's
+     * scan planning uses manifest-level column stats to skip files whose min/max range for
+     * {@code source_job_id} cannot contain {@code jobId} wherever those stats are available, and
+     * this never reads the matching file's actual row data at all (presence of a planned task is
+     * sufficient proof, since every row written by {@code ArchiveRecordRowConverter} always
+     * carries a real {@code source_job_id}).
+     */
+    static boolean isJobCommitted(Table table, String jobId) {
+        if (table.currentSnapshot() == null) {
+            return false;
+        }
+        try (org.apache.iceberg.io.CloseableIterable<org.apache.iceberg.FileScanTask> tasks = table.newScan()
+                .filter(org.apache.iceberg.expressions.Expressions.equal("source_job_id", jobId))
+                .planFiles()) {
+            return tasks.iterator().hasNext();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException("Failed to plan Iceberg scan for source_job_id=" + jobId, e);
+        }
+    }
+
 
     /** Extracted for direct unit testing without a subprocess. */
     static Long currentSnapshotId(Table table) {

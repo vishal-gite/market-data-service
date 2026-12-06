@@ -71,4 +71,37 @@ public class DatasetManifestPublicationRecoveryScheduler {
             }
         }
     }
+
+    /**
+     * Part 1 residual remediation (item 2): durable readiness reconciliation. A {@code
+     * PUBLISHED}/{@code COMPLETE} logical publication whose {@code DATASET_READY} event was
+     * previously withheld (unconfirmed archive publication, unresolved canonical mapping,
+     * incomplete coverage, or unknown Iceberg commit status) is never retried by {@link
+     * #retryPendingPublications()}, because {@code findRetryable} only selects {@code PENDING}/
+     * {@code FAILED} rows -- the row itself reached {@code PUBLISHED} the moment {@code
+     * JOB_COMPLETED} was confirmed delivered. This separate sweep re-builds the manifest fresh
+     * and re-evaluates it on its own schedule, so a dataset whose blocking condition resolves
+     * later (e.g. the archive send confirms, or the Iceberg streaming-archive consumer commits
+     * after a short lag) is not permanently stuck at "ingestion complete, readiness unknown".
+     */
+    @Scheduled(fixedDelayString = "${marketdata.historical.manifest.readiness.sweep-interval-ms:300000}")
+    public void reconcileDatasetReadiness() {
+        if (publicationRepository == null) {
+            return;
+        }
+        List<DatasetManifestPublicationRecord> awaitingReady = publicationRepository.findPublishedAwaitingDatasetReady();
+        if (awaitingReady.isEmpty()) {
+            return;
+        }
+        log.info("Dataset readiness reconciliation sweep found {} publication(s) still awaiting DATASET_READY",
+                awaitingReady.size());
+        for (DatasetManifestPublicationRecord record : awaitingReady) {
+            try {
+                datasetManifestService.reconcileDatasetReadiness(record.jobId());
+            } catch (RuntimeException e) {
+                log.error("Unexpected error reconciling dataset readiness for job {}: {}",
+                        record.jobId(), e.getMessage(), e);
+            }
+        }
+    }
 }

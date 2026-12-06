@@ -182,6 +182,34 @@ public class CanonicalInstrumentMappingServiceImpl implements CanonicalInstrumen
     }
 
     /**
+     * Residual Part-1 remediation (item 1): an A -&gt; B -&gt; A mapping-validity transition is
+     * invisible to a two-endpoint check (both {@code job.startTime()} and {@code job.endTime()}
+     * resolve to A even though B was genuinely in effect for part of the range). This walks the
+     * full mapping-version history exactly like {@link #resolveCanonicalId} does for a single
+     * instant, but collects every distinct canonical id whose validity window overlaps any part
+     * of {@code [from, to)} rather than stopping at the first match for one instant.
+     */
+    @Override
+    public List<UUID> resolveDistinctCanonicalIdsOverlapping(
+            ProviderName provider, String providerInstrumentId, Instant from, Instant to) {
+        List<ProviderInstrumentMapping> history = mappingRepository.findMappingHistory(provider, providerInstrumentId);
+        java.util.LinkedHashSet<UUID> distinct = new java.util.LinkedHashSet<>();
+        for (ProviderInstrumentMapping mapping : history) {
+            if (mapping.validationStatus() != ValidationStatus.VALID
+                    || mapping.canonicalInstrumentId() == null
+                    || mapping.mappingStatus() == MappingStatus.REVOKED) {
+                continue;
+            }
+            boolean overlaps = mapping.effectiveFrom().isBefore(to)
+                    && (mapping.effectiveTo() == null || mapping.effectiveTo().isAfter(from));
+            if (overlaps) {
+                distinct.add(mapping.canonicalInstrumentId());
+            }
+        }
+        return List.copyOf(distinct);
+    }
+
+    /**
      * Finding C2 fix: {@code currentSyncVersion()} and {@code findAllActive()} are two
      * separate SQL statements. Under Postgres's default READ COMMITTED isolation each
      * statement gets its own fresh snapshot, so a mapping change committed by another

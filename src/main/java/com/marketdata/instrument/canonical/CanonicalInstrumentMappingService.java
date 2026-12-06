@@ -1,6 +1,7 @@
 package com.marketdata.instrument.canonical;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,6 +37,19 @@ public interface CanonicalInstrumentMappingService {
      * an identity (unknown provider token case).
      */
     Optional<UUID> resolveCanonicalId(ProviderName provider, String providerInstrumentId, Instant asOf);
+
+    /**
+     * Resolves every distinct canonical instrument id that was validly mapped to
+     * (provider, providerInstrumentId) for ANY part of {@code [from, to)} -- not merely at
+     * the two endpoints. An endpoints-only check cannot detect a mapping-validity
+     * transition that reverts to its original value by the time the range ends
+     * (A -&gt; B -&gt; A): both endpoints resolve to A, yet B was genuinely in effect for
+     * part of the range. This method examines the full mapping-version history so such
+     * an intermediate transition is never silently missed. Returns an empty list if no
+     * valid mapping overlaps the range at all.
+     */
+    List<UUID> resolveDistinctCanonicalIdsOverlapping(
+            ProviderName provider, String providerInstrumentId, Instant from, Instant to);
 
     /** Builds the full current mapping snapshot (every currently-resolvable mapping), tagged with the current sync version. */
     MappingSnapshot buildFullSnapshot();

@@ -128,6 +128,29 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
     }
 
     @Override
+    public boolean recordResultsFile(UUID id, int expectedTaskCount, String resultsFilePath) {
+        String sql = """
+            UPDATE dataset_processing_jobs SET expected_task_count = :expectedTaskCount, results_file_path = :resultsFilePath
+            WHERE id = :id AND status = 'RUNNING'
+            """;
+        int rows = jdbcTemplate.update(sql, new MapSqlParameterSource()
+                .addValue("id", id, Types.OTHER)
+                .addValue("expectedTaskCount", expectedTaskCount)
+                .addValue("resultsFilePath", resultsFilePath));
+        return rows > 0;
+    }
+
+    @Override
+    public boolean recordSubmissionAttempted(UUID id) {
+        String sql = """
+            UPDATE dataset_processing_jobs SET submission_attempted_at = now()
+            WHERE id = :id AND status = 'RUNNING'
+            """;
+        int rows = jdbcTemplate.update(sql, new MapSqlParameterSource().addValue("id", id, Types.OTHER));
+        return rows > 0;
+    }
+
+    @Override
     public java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType) {
         String sql = SELECT_COLUMNS + " WHERE job_type = :jobType AND status = 'RUNNING' AND flink_job_id IS NOT NULL";
         return jdbcTemplate.query(sql, new MapSqlParameterSource("jobType", jobType.name()), ROW_MAPPER);
@@ -145,7 +168,8 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
 
     private static final String SELECT_COLUMNS = """
         SELECT id, job_type, research_dataset_id, status, idempotency_key, started_at, completed_at,
-            failure_reason, flink_job_id, produced_iceberg_snapshot_id, pre_submission_iceberg_snapshot_id
+            failure_reason, flink_job_id, produced_iceberg_snapshot_id, pre_submission_iceberg_snapshot_id,
+            expected_task_count, results_file_path, submission_attempted_at
         FROM dataset_processing_jobs
         """;
 
@@ -155,6 +179,9 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
         boolean snapshotIdNull = rs.wasNull();
         long preSubmissionSnapshotId = rs.getLong("pre_submission_iceberg_snapshot_id");
         boolean preSubmissionSnapshotIdNull = rs.wasNull();
+        int expectedTaskCount = rs.getInt("expected_task_count");
+        boolean expectedTaskCountNull = rs.wasNull();
+        Timestamp submissionAttemptedAt = rs.getTimestamp("submission_attempted_at");
         return new DatasetProcessingJob(
                 (UUID) rs.getObject("id"),
                 ProcessingJobType.valueOf(rs.getString("job_type")),
@@ -166,7 +193,10 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
                 rs.getString("failure_reason"),
                 rs.getString("flink_job_id"),
                 snapshotIdNull ? null : snapshotId,
-                preSubmissionSnapshotIdNull ? null : preSubmissionSnapshotId
+                preSubmissionSnapshotIdNull ? null : preSubmissionSnapshotId,
+                expectedTaskCountNull ? null : expectedTaskCount,
+                rs.getString("results_file_path"),
+                submissionAttemptedAt == null ? null : submissionAttemptedAt.toInstant()
         );
     };
 }

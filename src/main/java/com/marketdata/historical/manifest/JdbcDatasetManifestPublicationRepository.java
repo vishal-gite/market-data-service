@@ -11,6 +11,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -35,7 +36,7 @@ public class JdbcDatasetManifestPublicationRepository implements DatasetManifest
     ) {
         String sql = """
             SELECT job_id, dataset_version, completeness_status, dataset_id, status,
-                   attempt_count, last_error, created_at, updated_at
+                   attempt_count, last_error, created_at, updated_at, dataset_ready_published
             FROM dataset_manifest_publications
             WHERE job_id = :jobId AND dataset_version = :datasetVersion AND completeness_status = :status
             """;
@@ -96,7 +97,7 @@ public class JdbcDatasetManifestPublicationRepository implements DatasetManifest
     public List<DatasetManifestPublicationRecord> findRetryable(int maxAttempts, Instant olderThan) {
         String sql = """
             SELECT job_id, dataset_version, completeness_status, dataset_id, status,
-                   attempt_count, last_error, created_at, updated_at
+                   attempt_count, last_error, created_at, updated_at, dataset_ready_published
             FROM dataset_manifest_publications
             WHERE status IN ('PENDING', 'FAILED')
               AND attempt_count < :maxAttempts
@@ -107,6 +108,28 @@ public class JdbcDatasetManifestPublicationRepository implements DatasetManifest
                 .addValue("maxAttempts", maxAttempts)
                 .addValue("olderThan", Timestamp.from(olderThan));
         return jdbcTemplate.query(sql, params, ROW_MAPPER);
+    }
+
+    @Override
+    public List<DatasetManifestPublicationRecord> findPublishedAwaitingDatasetReady() {
+        String sql = """
+            SELECT job_id, dataset_version, completeness_status, dataset_id, status,
+                   attempt_count, last_error, created_at, updated_at, dataset_ready_published
+            FROM dataset_manifest_publications
+            WHERE status = 'PUBLISHED' AND completeness_status = 'COMPLETE' AND dataset_ready_published = false
+            ORDER BY updated_at
+            """;
+        return jdbcTemplate.query(sql, Map.of(), ROW_MAPPER);
+    }
+
+    @Override
+    public void markDatasetReadyPublished(UUID jobId, int datasetVersion, DatasetCompletenessStatus completenessStatus) {
+        String sql = """
+            UPDATE dataset_manifest_publications
+            SET dataset_ready_published = true, updated_at = now()
+            WHERE job_id = :jobId AND dataset_version = :datasetVersion AND completeness_status = :status
+            """;
+        jdbcTemplate.update(sql, identityParams(jobId, datasetVersion, completenessStatus));
     }
 
     private static MapSqlParameterSource identityParams(
@@ -137,7 +160,8 @@ public class JdbcDatasetManifestPublicationRepository implements DatasetManifest
                     rs.getInt("attempt_count"),
                     rs.getString("last_error"),
                     rs.getTimestamp("created_at").toInstant(),
-                    rs.getTimestamp("updated_at").toInstant()
+                    rs.getTimestamp("updated_at").toInstant(),
+                    rs.getBoolean("dataset_ready_published")
             );
         }
     };

@@ -11,6 +11,7 @@ import com.marketdata.historical.model.BackfillAuditRecordFactory;
 import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.archive.HistoricalArchivePublicationTracker;
+import com.marketdata.historical.derivation.IcebergSnapshotInspectorClient;
 import com.marketdata.historical.repository.ArchivePublicationCounts;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
@@ -62,6 +63,7 @@ public class DatasetManifestService {
     private final KafkaDatasetManifestEventPublisher manifestEventPublisher;
     private final DatasetManifestPublicationRepository publicationRepository;
     private final HistoricalArchivePublicationTracker archivePublicationTracker;
+    private final IcebergSnapshotInspectorClient icebergSnapshotInspectorClient;
 
     public DatasetManifestService(
             HistoricalBackfillRepository repository,
@@ -112,6 +114,11 @@ public class DatasetManifestService {
      * {@code archivePublicationCounts} (tracking unavailable, never fabricated as all-zero) —
      * {@link DatasetManifestEventFactory} treats that as "no evidence of a problem" and does not
      * withhold {@code DATASET_READY} on that basis alone.
+     *
+     * <p>Part 1 residual remediation (item 9): explicitly marked {@code @Autowired} so Spring's
+     * constructor selection is unambiguous by declaration (all four collaborators added here are
+     * unconditional {@code @Service}/{@code @Component}/{@code @Repository} beans, so this
+     * constructor is always satisfiable).
      */
     public DatasetManifestService(
             HistoricalBackfillRepository repository,
@@ -122,6 +129,33 @@ public class DatasetManifestService {
             DatasetManifestPublicationRepository publicationRepository,
             HistoricalArchivePublicationTracker archivePublicationTracker
     ) {
+        this(repository, canonicalMappingService, properties, coverageService, manifestEventPublisher,
+                publicationRepository, archivePublicationTracker, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Part 1 residual remediation (item 3 / KI-41)
+     * Iceberg archive-commit verifier used to populate {@link
+     * DatasetManifest#icebergArchiveCommitStatus()}. {@code null} is accepted (every
+     * pre-existing constructor above) and simply yields {@link IcebergArchiveCommitStatus#UNKNOWN}
+     * -- never fabricated as {@code COMMITTED} -- which {@link DatasetManifestEventFactory}
+     * treats the same as {@code NOT_COMMITTED} for {@code DATASET_READY} gating purposes.
+     *
+     * <p>Explicitly marked {@code @Autowired} so Spring's constructor selection is unambiguous
+     * by declaration (every collaborator here is an unconditional {@code @Service}/{@code
+     * @Component}/{@code @Repository} bean, so this constructor is always satisfiable).
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public DatasetManifestService(
+            HistoricalBackfillRepository repository,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            ApplicationProperties properties,
+            HistoricalCoverageGapDetectionService coverageService,
+            KafkaDatasetManifestEventPublisher manifestEventPublisher,
+            DatasetManifestPublicationRepository publicationRepository,
+            HistoricalArchivePublicationTracker archivePublicationTracker,
+            IcebergSnapshotInspectorClient icebergSnapshotInspectorClient
+    ) {
         this.repository = repository;
         this.canonicalMappingService = canonicalMappingService;
         this.properties = properties;
@@ -129,6 +163,7 @@ public class DatasetManifestService {
         this.manifestEventPublisher = manifestEventPublisher;
         this.publicationRepository = publicationRepository;
         this.archivePublicationTracker = archivePublicationTracker;
+        this.icebergSnapshotInspectorClient = icebergSnapshotInspectorClient;
     }
 
     public DatasetManifest buildManifest(UUID jobId) {
@@ -160,6 +195,7 @@ public class DatasetManifestService {
         );
         MissingDataEvaluation missingData = missingDataSummary(job);
         ArchivePublicationCounts archivePublicationCounts = archivePublicationCounts(job);
+        IcebergArchiveCommitStatus icebergArchiveCommitStatus = icebergArchiveCommitStatus(job);
 
         return new DatasetManifest(
                 DatasetManifest.datasetIdFor(job.instrumentToken(), job.interval(), job.startTime(), job.endTime()),
@@ -184,7 +220,8 @@ public class DatasetManifestService {
                 missingData.gaps(),
                 job.createdAt(),
                 Instant.now(),
-                archivePublicationCounts
+                archivePublicationCounts,
+                icebergArchiveCommitStatus
         );
     }
 
@@ -199,19 +236,30 @@ public class DatasetManifestService {
             return null;
         }
         String tokenStr = Long.toString(job.instrumentToken());
-        Optional<UUID> atStart = canonicalMappingService.resolveCanonicalId(providerName.get(), tokenStr, job.startTime());
-        Optional<UUID> atEnd = canonicalMappingService.resolveCanonicalId(providerName.get(), tokenStr, job.endTime());
+        // Part 1 residual remediation (item 1): check the FULL mapping-version history
+        // overlapping the job's whole [startTime, endTime) range, not merely the two
+        // endpoints -- an endpoints-only check cannot detect an A -> B -> A transition
+        // (both endpoints resolve to A even though B was genuinely in effect mid-range).
+        List<UUID> distinctIds = canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(
+                providerName.get(), tokenStr, job.startTime(), job.endTime());
 
-        if (atStart.isPresent() && atEnd.isPresent() && !atStart.get().equals(atEnd.get())) {
-            log.warn("Job {} spans multiple canonical mapping-validity periods for instrument_token={} "
-                            + "(resolved {} at startTime={} but {} at endTime={}) -- leaving manifest-level "
-                            + "canonical_instrument_id unresolved rather than fabricating a single value. "
-                            + "Per-candle canonical_instrument_id values persisted during the backfill remain "
-                            + "authoritative and are unaffected by this summary-field ambiguity.",
-                    job.jobId(), job.instrumentToken(), atStart.get(), job.startTime(), atEnd.get(), job.endTime());
+        if (distinctIds.isEmpty()) {
+            log.warn("No resolvable canonical mapping overlaps job {}'s range [{}, {}) for instrument_token={} "
+                            + "-- leaving manifest-level canonical_instrument_id unresolved. Per-candle "
+                            + "canonical_instrument_id values persisted during the backfill remain authoritative.",
+                    job.jobId(), job.startTime(), job.endTime(), job.instrumentToken());
             return null;
         }
-        return atStart.or(() -> atEnd).orElse(null);
+        if (distinctIds.size() > 1) {
+            log.warn("Job {} spans {} distinct canonical mapping-validity periods ({}) across its full range "
+                            + "[{}, {}) for instrument_token={} -- not merely at the two endpoints -- leaving "
+                            + "manifest-level canonical_instrument_id unresolved rather than fabricating a "
+                            + "single value. Per-candle canonical_instrument_id values persisted during the "
+                            + "backfill remain authoritative and are unaffected by this summary-field ambiguity.",
+                    job.jobId(), distinctIds.size(), distinctIds, job.startTime(), job.endTime(), job.instrumentToken());
+            return null;
+        }
+        return distinctIds.get(0);
     }
 
     /**
@@ -376,5 +424,80 @@ public class DatasetManifestService {
             return null;
         }
         return archivePublicationTracker.findCounts(job.jobId()).orElse(null);
+    }
+
+    /**
+     * Part 1 residual remediation (item 3 / KI-41): verifies whether this job's candles have
+     * actually been committed to the data-lake Iceberg table, via a bounded subprocess
+     * invocation (see {@link IcebergSnapshotInspectorClient}). Never fabricates {@code
+     * COMMITTED}: an unwired collaborator or a failed/unavailable verification both yield {@link
+     * IcebergArchiveCommitStatus#UNKNOWN}, which {@link DatasetManifestEventFactory} treats the
+     * same as {@code NOT_COMMITTED} for {@code DATASET_READY} gating.
+     */
+    private IcebergArchiveCommitStatus icebergArchiveCommitStatus(BackfillJobProgress job) {
+        if (icebergSnapshotInspectorClient == null) {
+            return IcebergArchiveCommitStatus.UNKNOWN;
+        }
+        return icebergSnapshotInspectorClient.verifyJobCommitted(job.jobId().toString())
+                .map(committed -> committed ? IcebergArchiveCommitStatus.COMMITTED : IcebergArchiveCommitStatus.NOT_COMMITTED)
+                .orElse(IcebergArchiveCommitStatus.UNKNOWN);
+    }
+
+    /**
+     * Part 1 residual remediation (item 2): re-evaluates a {@code PUBLISHED}/{@code COMPLETE}
+     * logical publication whose {@code DATASET_READY} event was previously withheld, and
+     * publishes it if the manifest is now actually ready (see {@link
+     * DatasetManifestEventFactory}). Used only by {@link DatasetManifestPublicationRecoveryScheduler
+     * #reconcileDatasetReadiness()}.
+     *
+     * <p>Deliberately republishes the full event set returned by {@link
+     * DatasetManifestEventFactory#eventsFor} (i.e. {@code JOB_COMPLETED} alongside {@code
+     * DATASET_READY}) rather than inventing a DATASET_READY-only send path: {@code
+     * DatasetManifestEventFactory} derives a deterministic {@code eventId} from {@code
+     * (datasetId, datasetVersion, eventType)}, so a redundant {@code JOB_COMPLETED} resend is a
+     * safe, consumer-deduplicable no-op, consistent with this system's at-least-once delivery
+     * convention.
+     */
+    DatasetManifestPublicationOutcome reconcileDatasetReadiness(UUID jobId) {
+        if (manifestEventPublisher == null || publicationRepository == null) {
+            return DatasetManifestPublicationOutcome.NOT_CONFIGURED;
+        }
+        try {
+            DatasetManifest manifest = buildManifest(jobId);
+            return reconcileDatasetReadiness(manifest);
+        } catch (RuntimeException e) {
+            log.warn("Dataset readiness reconciliation failed unexpectedly for job {}: {}", jobId, e.getMessage(), e);
+            return DatasetManifestPublicationOutcome.ERROR;
+        }
+    }
+
+    private DatasetManifestPublicationOutcome reconcileDatasetReadiness(DatasetManifest manifest) {
+        UUID jobId = manifest.jobId();
+        int datasetVersion = manifest.datasetVersion();
+        DatasetCompletenessStatus completenessStatus = manifest.completenessStatus();
+
+        boolean nowReady = DatasetManifestEventFactory.eventsFor(manifest).stream()
+                .anyMatch(event -> event.eventType() == DatasetManifestEventType.DATASET_READY);
+        if (!nowReady) {
+            return DatasetManifestPublicationOutcome.NOT_YET_READY;
+        }
+
+        List<CompletableFuture<Void>> futures = manifestEventPublisher.publish(manifest);
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).whenComplete((ignored, ex) -> {
+            try {
+                if (ex == null) {
+                    publicationRepository.markDatasetReadyPublished(jobId, datasetVersion, completenessStatus);
+                    log.info("Dataset readiness reconciliation: DATASET_READY confirmed published for job {} "
+                                    + "(datasetVersion={})", jobId, datasetVersion);
+                } else {
+                    log.error("Dataset readiness reconciliation: DATASET_READY publish failed for job {}; "
+                                    + "will re-evaluate on the next sweep.", jobId, ex);
+                }
+            } catch (RuntimeException recordingFailure) {
+                log.error("Dataset readiness reconciliation: failed to record DATASET_READY publication for "
+                                + "job {}: {}", jobId, recordingFailure.getMessage(), recordingFailure);
+            }
+        });
+        return DatasetManifestPublicationOutcome.READY_PUBLISH_ATTEMPTED;
     }
 }

@@ -95,6 +95,34 @@ public class DatasetProcessingJobService {
         }
     }
 
+    /**
+     * Records the expected per-task result count and the shared results-file path for this
+     * job's Flink submission (Part 1 residual remediation item 4), so {@link
+     * DerivationJobStatusPoller} can later confirm {@code FINISHED} against this job's own
+     * complete output rather than an unrelated concurrent Iceberg commit.
+     */
+    public void recordResultsFile(UUID jobId, int expectedTaskCount, String resultsFilePath) {
+        if (!repository.recordResultsFile(jobId, expectedTaskCount, resultsFilePath)) {
+            throw new IllegalStateException(
+                    "Cannot record results_file_path for dataset_processing_jobs " + jobId
+                            + ": no RUNNING row with that id");
+        }
+    }
+
+    /**
+     * Records that a Flink submission HTTP call is about to be made for this job (Part 1
+     * residual remediation item 6), strictly before {@link DerivationOrchestrationService}
+     * issues the request. Intentionally does NOT throw on a {@code false} result: by the time
+     * this is called the job is known to still be {@code RUNNING} (it was just resolved in the
+     * same method), so a {@code false} result here would only happen under a concurrent
+     * modification race that is already extremely narrow and not worth aborting a submission
+     * attempt over -- the worst case is simply that {@code submission_attempted_at} stays null,
+     * which the recovery scheduler treats as the more conservative "never attempted" case.
+     */
+    public void recordSubmissionAttempted(UUID jobId) {
+        repository.recordSubmissionAttempted(jobId);
+    }
+
     /** All currently in-flight (submitted, not yet terminal) jobs of a given type — the poller's work queue. */
     public java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType) {
         return repository.findRunningWithFlinkJobId(jobType);

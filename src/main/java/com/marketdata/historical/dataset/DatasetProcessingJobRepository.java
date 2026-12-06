@@ -56,6 +56,25 @@ public interface DatasetProcessingJobRepository {
      */
     boolean recordPreSubmissionSnapshot(UUID id, Long snapshotId);
 
+    /**
+     * Records the expected number of {@code DerivationTaskSpec} units submitted in this job's
+     * Flink batch, and the shared-filesystem path of the per-task results file the Flink job
+     * itself writes to (Part 1 residual remediation item 4). Both are persisted together at
+     * submission time so {@link DerivationJobStatusPoller} can later confirm a {@code FINISHED}
+     * report actually reflects this job's own complete, committed output rather than an
+     * unrelated concurrent Iceberg commit.
+     */
+    boolean recordResultsFile(UUID id, int expectedTaskCount, String resultsFilePath);
+
+    /**
+     * Records that a Flink submission HTTP call is about to be made for this {@code RUNNING}
+     * job, strictly before the call itself (Part 1 residual remediation item 6). Lets the
+     * recovery scheduler distinguish "crashed before ever contacting Flink" (safe to
+     * fail+retry immediately) from "a submission attempt genuinely happened and its outcome is
+     * uncertain" (must reconcile via Flink before failing/retrying).
+     */
+    boolean recordSubmissionAttempted(UUID id);
+
     /** All currently {@code RUNNING} jobs of the given type that have an in-flight Flink job id
      * (i.e. have actually been submitted, not merely started/reserved) — the poller's work queue. */
     java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType);

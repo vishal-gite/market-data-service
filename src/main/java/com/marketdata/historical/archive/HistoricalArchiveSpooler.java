@@ -13,8 +13,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -66,6 +70,26 @@ public class HistoricalArchiveSpooler {
      *         of truth in TimescaleDB either way -- this method never throws).
      */
     public synchronized boolean spool(HistoricalArchiveRecord record) {
+        return appendToSpoolFile(record);
+    }
+
+    /**
+     * Write-ahead durability (Part 1 residual remediation item 7): durably appends
+     * {@code record} to today's spool file BEFORE the caller attempts a Kafka publish,
+     * establishing recoverable archival intent that survives a crash occurring anywhere
+     * between a committed candle and a successful Kafka acknowledgement -- including a
+     * crash before {@link HistoricalArchiveEventPublisher}'s failure callback could ever
+     * run. Semantically identical append to {@link #spool(HistoricalArchiveRecord)};
+     * named separately only to make call-site intent self-documenting. The caller must
+     * follow a successful publish with {@link #acknowledge(java.util.UUID)} to remove the
+     * now-redundant entry; until acknowledged, {@link HistoricalArchiveSpoolReplayEngine}
+     * will durably retry it, same as any other spooled record.
+     */
+    public synchronized boolean spoolPending(HistoricalArchiveRecord record) {
+        return appendToSpoolFile(record);
+    }
+
+    private boolean appendToSpoolFile(HistoricalArchiveRecord record) {
         String dateSuffix = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
         Path targetFile = spoolDirectory.resolve("historical-archive-" + dateSuffix + ".spool");
 
@@ -97,6 +121,78 @@ public class HistoricalArchiveSpooler {
 
         totalSpooled.incrementAndGet();
         return true;
+    }
+
+    /**
+     * Removes the write-ahead spool entry for {@code recordId}, called after a successful
+     * Kafka acknowledgement so {@link HistoricalArchiveSpoolReplayEngine} does not later
+     * re-publish an already-delivered record. Checks today's and yesterday's spool files
+     * (bounded, not an unbounded directory scan) since {@link #spoolPending} always targets
+     * "today" at write time and acknowledgement normally follows within milliseconds to a
+     * few seconds -- the only realistic window in which the two calls could straddle a
+     * midnight file-rollover boundary. A record not found in either file is a benign no-op:
+     * it may already have been replayed and deleted by {@link HistoricalArchiveSpoolReplayEngine},
+     * which is a harmless, expected race (the replay engine always re-publishes before
+     * deleting, so the Kafka message was never lost -- only possibly duplicated, which
+     * downstream consumers of this at-least-once topic already tolerate).
+     */
+    public synchronized void acknowledge(UUID recordId) {
+        String today = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        String yesterday = LocalDate.now().minusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE);
+        removeRecordFromFile(spoolDirectory.resolve("historical-archive-" + today + ".spool"), recordId);
+        removeRecordFromFile(spoolDirectory.resolve("historical-archive-" + yesterday + ".spool"), recordId);
+    }
+
+    private void removeRecordFromFile(Path file, UUID recordId) {
+        if (!Files.exists(file)) {
+            return;
+        }
+        List<String> lines;
+        try {
+            lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.warn("Failed to read historical archive spool file {} while acknowledging record {}; "
+                    + "leaving it untouched (record may be harmlessly re-replayed later)", file, recordId, e);
+            return;
+        }
+
+        List<String> remaining = new ArrayList<>(lines.size());
+        boolean removed = false;
+        for (String line : lines) {
+            if (line.isBlank()) {
+                continue;
+            }
+            if (!removed && matchesRecordId(line, recordId)) {
+                removed = true;
+                continue;
+            }
+            remaining.add(line);
+        }
+        if (!removed) {
+            return;
+        }
+
+        try {
+            if (remaining.isEmpty()) {
+                Files.deleteIfExists(file);
+            } else {
+                Path tempFile = file.resolveSibling(file.getFileName().toString() + ".tmp");
+                Files.write(tempFile, remaining, StandardCharsets.UTF_8);
+                Files.move(tempFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            log.warn("Acknowledged historical archive record {} but failed to rewrite spool file {}; "
+                    + "it may be harmlessly re-replayed and re-acknowledged later", recordId, file, e);
+        }
+    }
+
+    private boolean matchesRecordId(String line, UUID recordId) {
+        try {
+            HistoricalArchiveRecord record = objectMapper.readValue(line, HistoricalArchiveRecord.class);
+            return recordId.equals(record.recordId());
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public long totalSpooled() {
