@@ -7,11 +7,16 @@ import com.marketdata.historical.dataset.ProcessingJobType;
 import com.marketdata.historical.dataset.StaleCandlePartition;
 import com.marketdata.historical.dataset.StaleCandlePartitionService;
 import com.marketdata.historical.dataset.StalePartitionStatus;
+import com.marketdata.instrument.canonical.CanonicalInstrument;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.CanonicalInstrumentRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentStatus;
+import com.marketdata.instrument.canonical.InstrumentClass;
 import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.instrument.canonical.ProviderName;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -118,5 +123,72 @@ class StalePartitionReprocessingSchedulerTest {
     private static StaleCandlePartition partition(long instrumentToken, LocalDate tradingDate) {
         return new StaleCandlePartition(instrumentToken, tradingDate, "1m", Instant.now(), Instant.now(), 1,
                 StalePartitionStatus.PENDING_REPROCESS, 1L, null, "correction-1", null, null);
+    }
+
+    // --- Task 1.7: per-partition segment resolution (closes KI-14) ---
+
+    @Test
+    void resolvesNseFnoSegmentFromTheInstrumentsOwnExchangeCodeInsteadOfTheConfiguredDefault() {
+        CanonicalInstrumentRepository canonicalInstrumentRepository = mock(CanonicalInstrumentRepository.class);
+        StalePartitionReprocessingScheduler fnoAwareScheduler = new StalePartitionReprocessingScheduler(
+                staleCandlePartitionService, canonicalInstrumentIdResolver, liveMarketDataProvider,
+                orchestrationService, linkRepository, canonicalInstrumentRepository, "NSE_EQUITY");
+
+        StaleCandlePartition partition = partition(99999L, LocalDate.of(2024, 6, 10));
+        UUID canonicalId = UUID.randomUUID();
+        when(staleCandlePartitionService.findPendingReprocess()).thenReturn(List.of(partition));
+        when(liveMarketDataProvider.current()).thenReturn(ProviderName.KITE);
+        when(canonicalInstrumentIdResolver.resolve(ProviderName.KITE, 99999L))
+                .thenReturn(Optional.of(canonicalId.toString()));
+        when(staleCandlePartitionService.beginReprocessing(99999L, partition.tradingDate(), "1m"))
+                .thenReturn(Optional.of(1L));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(fnoInstrument(canonicalId)));
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob job = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION, null,
+                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null);
+        when(orchestrationService.submitDerivationBatch(eq(List.of(canonicalId.toString())), eq("KITE"),
+                eq(partition.tradingDate()), eq(partition.tradingDate()), eq(MarketSegment.NSE_FNO),
+                any())).thenReturn(job);
+
+        fnoAwareScheduler.reprocessPendingPartitions();
+
+        verify(orchestrationService).submitDerivationBatch(eq(List.of(canonicalId.toString())), eq("KITE"),
+                eq(partition.tradingDate()), eq(partition.tradingDate()), eq(MarketSegment.NSE_FNO), any());
+    }
+
+    @Test
+    void fallsBackToConfiguredDefaultSegmentWhenCanonicalInstrumentCannotBeFound() {
+        CanonicalInstrumentRepository canonicalInstrumentRepository = mock(CanonicalInstrumentRepository.class);
+        StalePartitionReprocessingScheduler fnoAwareScheduler = new StalePartitionReprocessingScheduler(
+                staleCandlePartitionService, canonicalInstrumentIdResolver, liveMarketDataProvider,
+                orchestrationService, linkRepository, canonicalInstrumentRepository, "NSE_EQUITY");
+
+        StaleCandlePartition partition = partition(12345L, LocalDate.of(2024, 6, 10));
+        UUID canonicalId = UUID.randomUUID();
+        when(staleCandlePartitionService.findPendingReprocess()).thenReturn(List.of(partition));
+        when(liveMarketDataProvider.current()).thenReturn(ProviderName.KITE);
+        when(canonicalInstrumentIdResolver.resolve(ProviderName.KITE, 12345L))
+                .thenReturn(Optional.of(canonicalId.toString()));
+        when(staleCandlePartitionService.beginReprocessing(12345L, partition.tradingDate(), "1m"))
+                .thenReturn(Optional.of(1L));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.empty());
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob job = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION, null,
+                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null);
+        when(orchestrationService.submitDerivationBatch(any(), anyString(), any(), any(),
+                eq(MarketSegment.NSE_EQUITY), any())).thenReturn(job);
+
+        fnoAwareScheduler.reprocessPendingPartitions();
+
+        verify(orchestrationService).submitDerivationBatch(eq(List.of(canonicalId.toString())), eq("KITE"),
+                eq(partition.tradingDate()), eq(partition.tradingDate()), eq(MarketSegment.NSE_EQUITY), any());
+    }
+
+    private static CanonicalInstrument fnoInstrument(UUID canonicalId) {
+        Instant now = Instant.now();
+        return new CanonicalInstrument(
+                canonicalId, InstrumentClass.FUTURE, "NIFTY", LocalDate.of(2024, 6, 27), null, null,
+                "NFO", "NFO-FUT", 50, new BigDecimal("0.05"), "NIFTY24JUNFUT",
+                CanonicalInstrumentStatus.ACTIVE, null, null, now, now);
     }
 }

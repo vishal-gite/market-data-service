@@ -4,7 +4,10 @@ import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.historical.dataset.DatasetProcessingJob;
 import com.marketdata.historical.dataset.StaleCandlePartition;
 import com.marketdata.historical.dataset.StaleCandlePartitionService;
+import com.marketdata.instrument.canonical.CanonicalInstrument;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.CanonicalInstrumentRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentSegmentResolver;
 import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +17,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Batch 5.3: the automatic affected-partition reprocessing half of correction reconciliation.
@@ -45,8 +49,15 @@ public class StalePartitionReprocessingScheduler {
     private final LiveMarketDataProvider liveMarketDataProvider;
     private final DerivationOrchestrationService orchestrationService;
     private final StalePartitionReprocessingLinkRepository linkRepository;
+    private final CanonicalInstrumentRepository canonicalInstrumentRepository;
     private final MarketSegment defaultSegment;
 
+    /**
+     * Pre-Task-1.7 constructor, retained so existing callers/tests that construct this scheduler
+     * without a {@link CanonicalInstrumentRepository} keep compiling. {@code canonicalInstrumentRepository}
+     * is {@code null} in that case, so every partition falls back to {@code defaultSegment} exactly
+     * as before -- no silent behavior change for callers that don't opt in.
+     */
     public StalePartitionReprocessingScheduler(
             StaleCandlePartitionService staleCandlePartitionService,
             CanonicalInstrumentIdResolver canonicalInstrumentIdResolver,
@@ -55,16 +66,32 @@ public class StalePartitionReprocessingScheduler {
             StalePartitionReprocessingLinkRepository linkRepository,
             @Value("${marketdata.historical.derivation.reprocessing.default-segment:NSE_EQUITY}") String defaultSegment
     ) {
+        this(staleCandlePartitionService, canonicalInstrumentIdResolver, liveMarketDataProvider, orchestrationService,
+                linkRepository, null, defaultSegment);
+    }
+
+    public StalePartitionReprocessingScheduler(
+            StaleCandlePartitionService staleCandlePartitionService,
+            CanonicalInstrumentIdResolver canonicalInstrumentIdResolver,
+            LiveMarketDataProvider liveMarketDataProvider,
+            DerivationOrchestrationService orchestrationService,
+            StalePartitionReprocessingLinkRepository linkRepository,
+            CanonicalInstrumentRepository canonicalInstrumentRepository,
+            @Value("${marketdata.historical.derivation.reprocessing.default-segment:NSE_EQUITY}") String defaultSegment
+    ) {
         this.staleCandlePartitionService = staleCandlePartitionService;
         this.canonicalInstrumentIdResolver = canonicalInstrumentIdResolver;
         this.liveMarketDataProvider = liveMarketDataProvider;
         this.orchestrationService = orchestrationService;
         this.linkRepository = linkRepository;
-        // NOTE: stale_candle_partitions is keyed only by (instrumentToken, tradingDate,
-        // timeframe) -- it does not carry a market segment. Every currently-live instrument is
-        // resolved against one configured default segment; if a second segment with its own
-        // trading calendar is ever onboarded to live correction processing, this scheduler must
-        // be revisited (flagged here deliberately, not silently assumed correct forever).
+        this.canonicalInstrumentRepository = canonicalInstrumentRepository;
+        // Task 1.7 remediation (closes KI-14): stale_candle_partitions is keyed only by
+        // (instrumentToken, tradingDate, timeframe) -- it does not carry a market segment itself,
+        // so the segment is now resolved per-partition from the instrument's own canonical
+        // identity (see CanonicalInstrumentSegmentResolver), which correctly distinguishes
+        // NSE_FNO/BSE_FNO/MCX_COMMODITY corrections from NSE_EQUITY/BSE_EQUITY ones. This
+        // configured value remains the fallback only for the genuinely unresolvable case: no
+        // canonical instrument row found, or an exchange code this platform doesn't yet map.
         this.defaultSegment = MarketSegment.valueOf(defaultSegment);
     }
 
@@ -103,9 +130,10 @@ public class StalePartitionReprocessingScheduler {
         }
 
         try {
+            MarketSegment resolvedSegment = resolveSegment(canonicalInstrumentId.get(), partition);
             DatasetProcessingJob job = orchestrationService.submitDerivationBatch(
                     List.of(canonicalInstrumentId.get()), liveMarketDataProvider.current().name(),
-                    partition.tradingDate(), partition.tradingDate(), defaultSegment, ALL_TARGET_TIMEFRAME_CODES);
+                    partition.tradingDate(), partition.tradingDate(), resolvedSegment, ALL_TARGET_TIMEFRAME_CODES);
             linkRepository.insert(job.id(), partition.instrumentToken(), partition.tradingDate(),
                     partition.timeframe(), claimedGeneration.get());
             log.info("Submitted reprocessing batch for stale partition instrumentToken={} tradingDate={} "
@@ -121,5 +149,42 @@ public class StalePartitionReprocessingScheduler {
             staleCandlePartitionService.abandonReprocessing(partition.instrumentToken(), partition.tradingDate(),
                     partition.timeframe());
         }
+    }
+
+    /**
+     * Task 1.7: resolves the actual {@link MarketSegment} this partition's instrument trades on
+     * (equity vs. F&amp;O vs. commodity), instead of unconditionally assuming
+     * {@link #defaultSegment}. Falls back to {@link #defaultSegment} -- logged, never silently --
+     * whenever the canonical instrument cannot be looked up or its exchange code isn't one this
+     * platform currently maps (never fabricates a segment it isn't sure of).
+     */
+    private MarketSegment resolveSegment(String canonicalInstrumentIdString, StaleCandlePartition partition) {
+        if (canonicalInstrumentRepository == null) {
+            return defaultSegment;
+        }
+        UUID canonicalId;
+        try {
+            canonicalId = UUID.fromString(canonicalInstrumentIdString);
+        } catch (IllegalArgumentException e) {
+            log.warn("Stale partition instrumentToken={}: resolved canonical id '{}' is not a UUID; "
+                            + "falling back to configured default segment {}.",
+                    partition.instrumentToken(), canonicalInstrumentIdString, defaultSegment);
+            return defaultSegment;
+        }
+        Optional<CanonicalInstrument> instrument = canonicalInstrumentRepository.findById(canonicalId);
+        if (instrument.isEmpty()) {
+            log.warn("Stale partition instrumentToken={}: no canonical instrument row found for id={}; "
+                            + "falling back to configured default segment {}.",
+                    partition.instrumentToken(), canonicalId, defaultSegment);
+            return defaultSegment;
+        }
+        Optional<MarketSegment> resolved = CanonicalInstrumentSegmentResolver.resolve(instrument.get());
+        if (resolved.isEmpty()) {
+            log.warn("Stale partition instrumentToken={}: canonical instrument {} has unrecognized exchange '{}'; "
+                            + "falling back to configured default segment {}.",
+                    partition.instrumentToken(), canonicalId, instrument.get().exchange(), defaultSegment);
+            return defaultSegment;
+        }
+        return resolved.get();
     }
 }
