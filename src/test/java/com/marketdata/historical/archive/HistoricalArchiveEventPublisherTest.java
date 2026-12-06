@@ -8,6 +8,7 @@ import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
 import com.marketdata.instrument.canonical.CanonicalInstrumentRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentStatus;
 import com.marketdata.instrument.canonical.InstrumentClass;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.instrument.canonical.ProviderName;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -48,7 +49,7 @@ class HistoricalArchiveEventPublisherTest {
             "marketdata.ticks.normalized", "marketdata.candles.1m", "marketdata.quality.dlq", "marketdata.system.events");
 
     private final HistoricalArchiveEventPublisher publisher = new HistoricalArchiveEventPublisher(
-            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler);
+            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler, new LiveMarketDataProvider());
 
     @Test
     void publishesArchiveEventWhenCanonicalMappingResolves() {
@@ -166,6 +167,28 @@ class HistoricalArchiveEventPublisherTest {
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
         verify(spooler, never()).spool(any());
+    }
+
+    @Test
+    void resolvesCanonicalIdUsingTheCandlesOwnBucketStartTimeNotWallClockNow() {
+        // R5 fix: historical archive publishing must resolve the canonical mapping as of the
+        // candle's own bucket time, not Instant.now() -- otherwise a provider token that has
+        // since been remapped would resolve to the WRONG (current) canonical instrument for an
+        // old historical candle, or fail to resolve at all.
+        UUID canonicalId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), eq(candle.bucketStartTime())))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
+
+        verify(mappingService).resolveCanonicalId(ProviderName.KITE, "738561", candle.bucketStartTime());
+        verify(kafkaTemplate).send(eq(topicProperties.historicalArchive()), eq(canonicalId.toString()), any(HistoricalArchiveRecord.class));
     }
 
     @Test

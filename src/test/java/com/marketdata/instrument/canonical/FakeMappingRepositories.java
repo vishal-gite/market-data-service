@@ -26,7 +26,31 @@ final class FakeMappingRepositories {
 
         @Override
         public boolean upsertIfAbsent(CanonicalInstrument instrument) {
-            return store.putIfAbsent(instrument.canonicalInstrumentId(), instrument) == null;
+            CanonicalInstrument previous = store.putIfAbsent(instrument.canonicalInstrumentId(), instrument);
+            if (previous == null) {
+                return true;
+            }
+            // R21: mirror the real JdbcCanonicalInstrumentRepository's refresh-on-reregistration
+            // behavior so unit tests against the service layer exercise the same contract.
+            store.put(instrument.canonicalInstrumentId(), new CanonicalInstrument(
+                    previous.canonicalInstrumentId(),
+                    previous.instrumentClass(),
+                    previous.underlying(),
+                    previous.expiryDate(),
+                    previous.strikePrice(),
+                    previous.optionType(),
+                    previous.exchange(),
+                    previous.segment(),
+                    instrument.lotSize(),
+                    instrument.tickSize(),
+                    instrument.tradingSymbol(),
+                    instrument.status(),
+                    previous.contractValidFrom(),
+                    instrument.contractValidTo(),
+                    previous.createdAt(),
+                    instrument.updatedAt()
+            ));
+            return false;
         }
 
         @Override

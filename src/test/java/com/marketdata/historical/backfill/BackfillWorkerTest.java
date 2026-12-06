@@ -124,6 +124,146 @@ class BackfillWorkerTest {
         verify(archivePublisher, never()).publishCandle(any(), any(), any());
     }
 
+    @Test
+    void reconcilesCoverageLedgerOnSuccessfulJobCompletion() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService coverageService =
+                mock(com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, null, coverageService).run();
+
+        verify(coverageService).reconcileJobCompletion(
+                eq(job.instrumentToken()), eq(job.tradingSymbol()), eq(job.derivative()),
+                eq(com.marketdata.candle.model.TimeFrame.ONE_MINUTE),
+                eq(job.startTime().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate()),
+                eq(job.endTime().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate()),
+                eq(job.jobId())
+        );
+    }
+
+    @Test
+    void reconcilesCoverageLedgerOnCancelledJob() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService coverageService =
+                mock(com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> true, null, null, coverageService).run();
+
+        verify(coverageService).reconcileJobCompletion(
+                eq(job.instrumentToken()), eq(job.tradingSymbol()), eq(job.derivative()),
+                any(), any(), any(), eq(job.jobId())
+        );
+    }
+
+    @Test
+    void jobCompletionProceedsNormallyWhenCoverageServiceThrows() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService coverageService =
+                mock(com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+        doThrow(new RuntimeException("ledger db down"))
+                .when(coverageService).reconcileJobCompletion(anyLong(), anyString(), anyBoolean(), any(), any(), any(), any());
+
+        // Must not throw, and the job's own outcome must still be persisted as COMPLETED.
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, null, coverageService).run();
+
+        verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.COMPLETED, null);
+    }
+
+    @Test
+    void autoPublishesManifestOnSuccessfulJobCompletion() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.manifest.DatasetManifestService manifestService =
+                mock(com.marketdata.historical.manifest.DatasetManifestService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+        when(manifestService.publishReliably(job.jobId()))
+                .thenReturn(com.marketdata.historical.manifest.DatasetManifestPublicationOutcome.PUBLISH_ATTEMPTED);
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, null, null,
+                manifestService, null).run();
+
+        verify(manifestService).publishReliably(job.jobId());
+    }
+
+    @Test
+    void autoPublishesManifestOnCancelledJob() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.manifest.DatasetManifestService manifestService =
+                mock(com.marketdata.historical.manifest.DatasetManifestService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(manifestService.publishReliably(job.jobId()))
+                .thenReturn(com.marketdata.historical.manifest.DatasetManifestPublicationOutcome.PUBLISH_ATTEMPTED);
+
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> true, null, null, null,
+                manifestService, null).run();
+
+        verify(manifestService).publishReliably(job.jobId());
+    }
+
+    @Test
+    void manifestAutoPublishIsNoOpWhenCollaboratorsNotWired() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+
+        // Pre-4.3 constructor: no manifest service/publisher wired at all -- must not throw.
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1).run();
+
+        verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.COMPLETED, null);
+    }
+
+    @Test
+    void jobCompletionProceedsNormallyWhenManifestAutoPublishThrows() {
+        HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
+        HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+        com.marketdata.historical.manifest.DatasetManifestService manifestService =
+                mock(com.marketdata.historical.manifest.DatasetManifestService.class);
+        BackfillJobProgress job = job();
+        HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
+        HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
+        when(repository.findSuccessfulChunks(job.jobId())).thenReturn(List.of());
+        when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
+                .thenReturn(List.of(candle));
+        when(manifestService.publishReliably(job.jobId())).thenThrow(new RuntimeException("manifest publish failed"));
+
+        // Must not throw, and the job's own outcome must still be persisted as COMPLETED.
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, null, null,
+                manifestService, null).run();
+
+        verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.COMPLETED, null);
+    }
+
     private BackfillJobProgress job() {
         Instant start = Instant.parse("2024-01-01T09:15:00Z");
         return new BackfillJobProgress(

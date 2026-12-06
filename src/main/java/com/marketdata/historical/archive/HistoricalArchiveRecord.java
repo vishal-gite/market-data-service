@@ -43,8 +43,25 @@ public record HistoricalArchiveRecord(
         UUID sourceJobId,
         UUID sourceChunkId,
         Instant ingestedAt,
-        String sourceSystem
+        String sourceSystem,
+        int archiveSequence
 ) {
-    public static final int CURRENT_SCHEMA_VERSION = 1;
+    /**
+     * Schema version 2 (Phase 5.2): adds {@code archiveSequence}, an additive, optional
+     * field (per {@code D7} schema-evolution policy -- new nullable/defaulted columns, not a
+     * breaking change). A consumer that only understands version 1 can safely ignore it.
+     * See {@code docs/service-1-phase5/PHASE_5_2_DATA_CONSISTENCY_CORRECTIONS.md} section 3.
+     */
+    public static final int CURRENT_SCHEMA_VERSION = 2;
     public static final String SOURCE_SYSTEM_HISTORICAL_BACKFILL = "S1-HISTORICAL-BACKFILL";
+
+    /**
+     * Pseudo source-job id for records published from the live correction path (no real
+     * {@code historical_backfill_jobs} row exists for a live correction). Fixed, well-known
+     * UUID so these records remain distinguishable from any real backfill job id without
+     * requiring the Iceberg {@code source_job_id} column to become nullable.
+     */
+    public static final UUID LIVE_CORRECTION_PSEUDO_JOB_ID =
+            UUID.fromString("00000000-0000-0000-0000-000000000C07");
+    public static final String SOURCE_SYSTEM_LIVE_CORRECTION = "S1-LIVE-CORRECTION";
 }

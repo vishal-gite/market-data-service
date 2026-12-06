@@ -2,9 +2,13 @@ package com.marketdata.historical.backfill;
 
 import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.calendar.resolver.TradingDayCalculator;
+import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.historical.client.HistoricalClientException;
 import com.marketdata.historical.client.HistoricalDataProvider;
+import com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService;
+import com.marketdata.historical.manifest.DatasetManifestService;
+import com.marketdata.historical.manifest.KafkaDatasetManifestEventPublisher;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalCandleRecord;
@@ -17,6 +21,7 @@ import org.springframework.dao.TransientDataAccessException;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
@@ -38,6 +43,9 @@ public class BackfillWorker implements Runnable {
     private final BooleanSupplier cancellationRequested;
     private final TradingDayCalculator tradingDayCalculator;
     private final HistoricalArchiveEventPublisher archivePublisher;
+    private final HistoricalCoverageGapDetectionService coverageService;
+    private final DatasetManifestService datasetManifestService;
+    private final KafkaDatasetManifestEventPublisher manifestEventPublisher;
 
     public BackfillWorker(
             BackfillJobProgress job,
@@ -47,15 +55,15 @@ public class BackfillWorker implements Runnable {
             boolean isOptionOrFuture,
             int retryAttempts
     ) {
-        this(job, chunks, historicalClient, repository, isOptionOrFuture, retryAttempts, () -> false, null, null);
+        this(job, chunks, historicalClient, repository, isOptionOrFuture, retryAttempts, () -> false, null, null, null);
     }
 
     /**
      * Full constructor used in production by {@link BackfillTaskCoordinator}: supports
      * cooperative cancellation (checked between chunks), session-calendar-aware
-     * missing-interval detection, and Phase 7 data-lake archive publishing. The
-     * shorter constructor above remains available for callers/tests that do not need
-     * any of these capabilities.
+     * missing-interval detection, Phase 7 data-lake archive publishing, and Batch 4.2
+     * synchronous coverage-ledger reconciliation on job completion. The shorter constructor
+     * above remains available for callers/tests that do not need any of these capabilities.
      */
     public BackfillWorker(
             BackfillJobProgress job,
@@ -68,6 +76,52 @@ public class BackfillWorker implements Runnable {
             TradingDayCalculator tradingDayCalculator,
             HistoricalArchiveEventPublisher archivePublisher
     ) {
+        this(job, chunks, historicalClient, repository, isOptionOrFuture, retryAttempts,
+                cancellationRequested, tradingDayCalculator, archivePublisher, null);
+    }
+
+    /**
+     * Overload accepting the Batch 4.2 coverage-ledger reconciliation service. {@code null} is
+     * accepted (and used by every pre-existing constructor/call site above) and simply skips
+     * synchronous reconciliation, preserving prior behavior exactly.
+     */
+    public BackfillWorker(
+            BackfillJobProgress job,
+            List<HistoricalChunkWindow> chunks,
+            HistoricalDataProvider historicalClient,
+            HistoricalBackfillRepository repository,
+            boolean isOptionOrFuture,
+            int retryAttempts,
+            BooleanSupplier cancellationRequested,
+            TradingDayCalculator tradingDayCalculator,
+            HistoricalArchiveEventPublisher archivePublisher,
+            HistoricalCoverageGapDetectionService coverageService
+    ) {
+        this(job, chunks, historicalClient, repository, isOptionOrFuture, retryAttempts,
+                cancellationRequested, tradingDayCalculator, archivePublisher, coverageService, null, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Batch 4.3 dataset-manifest auto-publish
+     * collaborators. Both are accepted as {@code null} (used by every pre-4.3 constructor/call
+     * site above) and simply skip auto-publish, preserving prior behavior exactly — the manual
+     * {@code POST /jobs/{jobId}/manifest/publish} endpoint remains the only publish path when
+     * these are absent.
+     */
+    public BackfillWorker(
+            BackfillJobProgress job,
+            List<HistoricalChunkWindow> chunks,
+            HistoricalDataProvider historicalClient,
+            HistoricalBackfillRepository repository,
+            boolean isOptionOrFuture,
+            int retryAttempts,
+            BooleanSupplier cancellationRequested,
+            TradingDayCalculator tradingDayCalculator,
+            HistoricalArchiveEventPublisher archivePublisher,
+            HistoricalCoverageGapDetectionService coverageService,
+            DatasetManifestService datasetManifestService,
+            KafkaDatasetManifestEventPublisher manifestEventPublisher
+    ) {
         this.job = job;
         this.chunks = chunks;
         this.historicalClient = historicalClient;
@@ -77,6 +131,9 @@ public class BackfillWorker implements Runnable {
         this.cancellationRequested = cancellationRequested == null ? () -> false : cancellationRequested;
         this.tradingDayCalculator = tradingDayCalculator;
         this.archivePublisher = archivePublisher;
+        this.coverageService = coverageService;
+        this.datasetManifestService = datasetManifestService;
+        this.manifestEventPublisher = manifestEventPublisher;
     }
 
     @Override
@@ -169,6 +226,8 @@ public class BackfillWorker implements Runnable {
         if (cancelled) {
             repository.reconcileJobProgress(job.jobId(), BackfillJobState.CANCELLED, "Cancelled by operator");
             log.info("Backfill job {} cancelled after {} newly persisted candles", job.jobId(), totalPersisted);
+            reconcileCoverageLedgerSafely();
+            publishManifestSafely();
             return;
         }
 
@@ -181,6 +240,54 @@ public class BackfillWorker implements Runnable {
                 failedChunks == 0 ? null : failedChunks + " historical chunk(s) failed; resume the job to retry");
         log.info("Backfill job {} finished with state {} and {} newly persisted candles",
                 job.jobId(), finalState, totalPersisted);
+        reconcileCoverageLedgerSafely();
+        publishManifestSafely();
+    }
+
+    /**
+     * Batch 4.2: synchronously reconciles the historical coverage ledger for this job's full
+     * instrument/timeframe/date range immediately on reaching a terminal state, so operators/S2/S3
+     * see job outcomes reflected without waiting for the next scheduled sweep. A no-op when no
+     * coverage service is wired (every pre-4.2 constructor/test call site). Never allowed to
+     * affect the job's own persisted outcome — any failure here is logged and swallowed.
+     */
+    private void reconcileCoverageLedgerSafely() {
+        if (coverageService == null) {
+            return;
+        }
+        try {
+            TimeFrame timeframe = TimeFrame.fromCode(job.interval().getTimeFrameCode());
+            LocalDate from = job.startTime().atZone(MARKET_ZONE).toLocalDate();
+            LocalDate to = job.endTime().atZone(MARKET_ZONE).toLocalDate();
+            coverageService.reconcileJobCompletion(
+                    job.instrumentToken(), job.tradingSymbol(), job.derivative(), timeframe, from, to, job.jobId()
+            );
+        } catch (RuntimeException e) {
+            log.warn("Coverage ledger reconciliation failed for backfill job {}: {}", job.jobId(), e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Phase 4.3 reliability fix: delegates entirely to {@link DatasetManifestService#publishReliably}
+     * so the automatic completion hook and the manual {@code POST /jobs/{jobId}/manifest/publish}
+     * endpoint share identical assembly, deduplication and durable-retry logic — no publish logic
+     * is duplicated here anymore. {@code manifestEventPublisher} is retained only for
+     * source/binary compatibility with existing constructor call sites and is no longer consulted
+     * directly: {@link DatasetManifestService} owns its own publisher reference internally.
+     * A no-op when no manifest service is wired (every pre-4.3 constructor/test call site),
+     * preserving manual-publish-only behavior exactly. Never allowed to affect the job's own
+     * persisted outcome: any failure here is logged and swallowed.
+     */
+    private void publishManifestSafely() {
+        if (datasetManifestService == null) {
+            return;
+        }
+        try {
+            var outcome = datasetManifestService.publishReliably(job.jobId());
+            log.info("Automatic dataset manifest publish for backfill job {} resulted in {}", job.jobId(), outcome);
+        } catch (RuntimeException e) {
+            log.warn("Automatic dataset manifest publish failed for backfill job {}: {}", job.jobId(), e.getMessage(), e);
+        }
     }
 
     /**

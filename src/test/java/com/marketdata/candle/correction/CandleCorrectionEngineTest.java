@@ -1,5 +1,6 @@
 package com.marketdata.candle.correction;
 
+import com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository;
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.CandleKey;
 import com.marketdata.candle.model.TimeFrame;
@@ -38,7 +39,8 @@ class CandleCorrectionEngineTest {
         CandleRepository repository = mock(CandleRepository.class);
         CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
-        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher);
+        CandleCorrectionOutboxRepository outboxRepository = mock(CandleCorrectionOutboxRepository.class);
+        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
         Instant bucketStart = Instant.parse("2026-11-11T06:59:00Z");
         CandleKey key = new CandleKey(501, bucketStart, TimeFrame.ONE_MINUTE);
         CandleBar old = new CandleBar(
@@ -48,6 +50,7 @@ class CandleCorrectionEngineTest {
         );
         when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
                 .thenReturn(Optional.of(old));
+        when(repository.applyCorrection(any())).thenReturn(1);
         NormalizedTick tick = NormalizedTick.withoutDepth(
                 501,
                 bucketStart.plusSeconds(30),
@@ -66,8 +69,45 @@ class CandleCorrectionEngineTest {
 
         assertTrue(corrected.isPresent());
         assertEquals(15L, corrected.orElseThrow().openInterest());
-        verify(repository).upsert(corrected.orElseThrow());
+        verify(repository).applyCorrection(corrected.orElseThrow());
+        verify(outboxRepository).insertPending(any(com.marketdata.candle.model.CandleCorrectionRecord.class));
         verify(eventPublisher).publishEvent(any(com.marketdata.candle.model.CandleCorrectionRecord.class));
+    }
+
+    @Test
+    void propagatesAppliedCorrectionSequenceFromRepositoryIntoPublishedRecord() {
+        CandleRepository repository = mock(CandleRepository.class);
+        CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
+        ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
+        CandleCorrectionOutboxRepository outboxRepository = mock(CandleCorrectionOutboxRepository.class);
+        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
+        Instant bucketStart = Instant.parse("2026-11-11T06:59:00Z");
+        CandleKey key = new CandleKey(501, bucketStart, TimeFrame.ONE_MINUTE);
+        CandleBar old = new CandleBar(
+                501, bucketStart, bucketStart.plusSeconds(60), TimeFrame.ONE_MINUTE,
+                new BigDecimal("22000.00"), new BigDecimal("22001.00"), new BigDecimal("21999.00"),
+                new BigDecimal("22000.50"), 100L, 15L, 10, true, false, bucketStart.plusSeconds(60)
+        );
+        when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
+                .thenReturn(Optional.of(old));
+        // Simulates a candle that has already been corrected twice before: the repository's
+        // atomic UPDATE ... RETURNING correction_sequence reports the real new ordinal, which
+        // must flow unmodified into the audited/published CandleCorrectionRecord -- this is the
+        // Phase 5.2 tie-break key the archive layer later relies on, never a value invented in
+        // this engine.
+        when(repository.applyCorrection(any())).thenReturn(3);
+        NormalizedTick tick = NormalizedTick.withoutDepth(
+                501, bucketStart.plusSeconds(30), new BigDecimal("22000.75"),
+                null, null, null, null, null, null,
+                bucketStart.plusSeconds(30), TimestampSource.EXCHANGE_WIRE
+        );
+
+        engine.handleLateArrivingTick(tick, key);
+
+        org.mockito.ArgumentCaptor<com.marketdata.candle.model.CandleCorrectionRecord> captor =
+                org.mockito.ArgumentCaptor.forClass(com.marketdata.candle.model.CandleCorrectionRecord.class);
+        verify(repository).saveCorrection(captor.capture());
+        assertEquals(3, captor.getValue().correctionSequence());
     }
 
     @Test
@@ -75,7 +115,8 @@ class CandleCorrectionEngineTest {
         CandleRepository repository = mock(CandleRepository.class);
         CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
-        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher);
+        CandleCorrectionOutboxRepository outboxRepository = mock(CandleCorrectionOutboxRepository.class);
+        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
         Instant bucketStart = Instant.parse("2026-11-11T06:59:00Z");
         CandleKey key = new CandleKey(501, bucketStart, TimeFrame.ONE_MINUTE);
         CandleBar old = new CandleBar(
@@ -85,7 +126,7 @@ class CandleCorrectionEngineTest {
         );
         when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
                 .thenReturn(Optional.of(old));
-        doThrow(new IllegalStateException("injected candle write failure")).when(repository).upsert(any());
+        doThrow(new IllegalStateException("injected candle write failure")).when(repository).applyCorrection(any());
         PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
         when(transactionManager.getTransaction(any(TransactionDefinition.class)))
                 .thenReturn(new SimpleTransactionStatus());
@@ -103,7 +144,12 @@ class CandleCorrectionEngineTest {
 
         assertThrows(IllegalStateException.class, () -> transactionalEngine.handleLateArrivingTick(tick, key));
 
-        verify(repository).saveCorrection(any());
+        // applyCorrection fails before the audit row is ever written, so saveCorrection must
+        // never be observed -- unlike the old upsert-after-audit ordering, the correction
+        // sequence is now updated atomically as part of applying the correction itself
+        // (Phase 5.2), strictly before the audit/publish steps.
+        verify(repository, never()).saveCorrection(any());
+        verify(outboxRepository, never()).insertPending(any());
         verify(transactionManager).rollback(any(TransactionStatus.class));
         verify(transactionManager, never()).commit(any(TransactionStatus.class));
         verify(eventPublisher, never()).publishEvent(any());

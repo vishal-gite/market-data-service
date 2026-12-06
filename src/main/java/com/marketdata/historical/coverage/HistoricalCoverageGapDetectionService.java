@@ -1,0 +1,154 @@
+package com.marketdata.historical.coverage;
+
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.model.MarketTimingConfig;
+import com.marketdata.calendar.resolver.TradingDayCalculator;
+import com.marketdata.candle.model.TimeFrame;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Capability E — reconciles expected NSE/BSE trading days (via the existing calendar package)
+ * against actually-persisted {@code market_candles_1m} rows, and records the result in the
+ * {@code historical_coverage_ledger} table so operators/S2/S3 can query completeness without
+ * manual inspection. Purely read/reconcile — never fabricates or backfills missing candles.
+ */
+@Service
+public class HistoricalCoverageGapDetectionService {
+
+    private static final Logger log = LoggerFactory.getLogger(HistoricalCoverageGapDetectionService.class);
+
+    private final TradingDayCalculator tradingDayCalculator;
+    private final CoverageLedgerRepository ledgerRepository;
+    private final double completenessThresholdRatio;
+
+    public HistoricalCoverageGapDetectionService(
+            TradingDayCalculator tradingDayCalculator,
+            CoverageLedgerRepository ledgerRepository,
+            @Value("${marketdata.historical.coverage.completeness-threshold-ratio:0.9}") double completenessThresholdRatio
+    ) {
+        this.tradingDayCalculator = tradingDayCalculator;
+        this.ledgerRepository = ledgerRepository;
+        this.completenessThresholdRatio = completenessThresholdRatio;
+    }
+
+    /**
+     * Reconciles a single (instrument, timeframe, trading date) cell and persists the result.
+     * Returns {@code null} (no ledger row written) when the date is not an expected trading day
+     * for the instrument's segment — such a cell is not a "gap", it simply has no applicable data.
+     */
+    public CoverageLedgerEntry reconcileDay(
+            long instrumentToken, String tradingSymbol, boolean isDerivative, TimeFrame timeframe, LocalDate tradingDate
+    ) {
+        return reconcileDay(instrumentToken, tradingSymbol, isDerivative, timeframe, tradingDate, CoverageSource.SCHEDULED, null);
+    }
+
+    /**
+     * Same as {@link #reconcileDay(long, String, boolean, TimeFrame, LocalDate)} but tags the
+     * written row with an explicit {@link CoverageSource} and originating job id. Used by
+     * job-completion-triggered reconciliation (Batch 4.2) so operators/S2/S3 can tell which path
+     * produced a given ledger row.
+     */
+    public CoverageLedgerEntry reconcileDay(
+            long instrumentToken, String tradingSymbol, boolean isDerivative, TimeFrame timeframe, LocalDate tradingDate,
+            CoverageSource source, UUID sourceJobId
+    ) {
+        MarketSegment segment = isDerivative ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
+        if (!tradingDayCalculator.isTradingDay(tradingDate, segment)) {
+            return null;
+        }
+
+        int expectedCandleCount = expectedCandleCount(isDerivative, timeframe);
+        CandleDayCount dayCount = ledgerRepository.countCandlesForDay(instrumentToken, timeframe, tradingDate);
+
+        CoverageStatus status;
+        if (dayCount.candleCount() == 0) {
+            status = CoverageStatus.MISSING;
+        } else if (dayCount.candleCount() >= expectedCandleCount * completenessThresholdRatio) {
+            status = CoverageStatus.COMPLETE;
+        } else {
+            status = CoverageStatus.PARTIAL;
+        }
+
+        CoverageLedgerEntry entry = new CoverageLedgerEntry(
+                instrumentToken, tradingSymbol, timeframe, tradingDate, isDerivative,
+                dayCount.candleCount(), expectedCandleCount, status,
+                dayCount.firstCandle(), dayCount.lastCandle(), Instant.now(), source, sourceJobId
+        );
+        ledgerRepository.upsert(entry);
+        if (status != CoverageStatus.COMPLETE) {
+            log.warn("Historical coverage gap detected: token={} symbol={} date={} status={} candles={}/{}",
+                    instrumentToken, tradingSymbol, tradingDate, status, dayCount.candleCount(), expectedCandleCount);
+        }
+        return entry;
+    }
+
+    /** Reconciles every expected trading day in [from, to] (inclusive) for one instrument. */
+    public List<CoverageLedgerEntry> reconcileRange(
+            long instrumentToken, String tradingSymbol, boolean isDerivative, TimeFrame timeframe,
+            LocalDate from, LocalDate to
+    ) {
+        return reconcileRange(instrumentToken, tradingSymbol, isDerivative, timeframe, from, to, CoverageSource.SCHEDULED, null);
+    }
+
+    /**
+     * Same as {@link #reconcileRange(long, String, boolean, TimeFrame, LocalDate, LocalDate)} but
+     * tags every written row with an explicit {@link CoverageSource} and originating job id.
+     */
+    public List<CoverageLedgerEntry> reconcileRange(
+            long instrumentToken, String tradingSymbol, boolean isDerivative, TimeFrame timeframe,
+            LocalDate from, LocalDate to, CoverageSource source, UUID sourceJobId
+    ) {
+        List<CoverageLedgerEntry> results = new ArrayList<>();
+        for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+            CoverageLedgerEntry entry = reconcileDay(instrumentToken, tradingSymbol, isDerivative, timeframe, date, source, sourceJobId);
+            if (entry != null) {
+                results.add(entry);
+            }
+        }
+        return results;
+    }
+
+    /**
+     * Reconciles the full date range covered by a just-finished backfill job, tagging every
+     * written ledger row with {@link CoverageSource#JOB_COMPLETION} and the job's id. Intended to
+     * be called synchronously by {@code BackfillWorker} once a job reaches a terminal state, so
+     * the ledger reflects job outcomes immediately rather than waiting for the next scheduled
+     * sweep. Never throws: failures are logged and swallowed so a ledger-reconciliation problem
+     * can never affect backfill job outcome bookkeeping.
+     */
+    public void reconcileJobCompletion(
+            long instrumentToken, String tradingSymbol, boolean isDerivative, TimeFrame timeframe,
+            LocalDate from, LocalDate to, UUID jobId
+    ) {
+        try {
+            reconcileRange(instrumentToken, tradingSymbol, isDerivative, timeframe, from, to, CoverageSource.JOB_COMPLETION, jobId);
+        } catch (RuntimeException e) {
+            log.warn("Coverage ledger reconciliation failed for completed backfill job {} (token={}, timeframe={}): {}",
+                    jobId, instrumentToken, timeframe, e.getMessage(), e);
+        }
+    }
+
+    public List<CoverageLedgerEntry> findGaps(long instrumentToken, TimeFrame timeframe, LocalDate from, LocalDate to) {
+        return ledgerRepository.findGaps(instrumentToken, timeframe, from, to);
+    }
+
+    public List<BackfilledInstrument> instrumentsUnderCoverage() {
+        return ledgerRepository.findDistinctBackfilledInstruments();
+    }
+
+    private static int expectedCandleCount(boolean isDerivative, TimeFrame timeframe) {
+        MarketTimingConfig cfg = isDerivative ? MarketTimingConfig.defaultNseFno() : MarketTimingConfig.defaultNseEquity();
+        long sessionSeconds = Duration.between(cfg.standardTradingStart(), cfg.standardTradingEnd()).getSeconds();
+        return Math.max(1, (int) (sessionSeconds / timeframe.getSeconds()));
+    }
+}

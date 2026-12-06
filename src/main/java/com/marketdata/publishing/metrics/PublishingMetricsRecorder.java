@@ -1,8 +1,18 @@
 package com.marketdata.publishing.metrics;
 
 public interface PublishingMetricsRecorder {
-    void recordPublishSuccess();
-    void recordPublishFailed();
+    /**
+     * @param eventType the category of event that was successfully published (finding #3);
+     *                  required so tick, candle, and candle-correction publish-success counts
+     *                  can be tracked and compared separately rather than as one shared total.
+     */
+    void recordPublishSuccess(PublishedEventType eventType);
+
+    /**
+     * @param eventType the category of event whose publish attempt failed (finding #3); see
+     *                  {@link #recordPublishSuccess(PublishedEventType)}.
+     */
+    void recordPublishFailed(PublishedEventType eventType);
     void recordDroppedDueToCircuitBreaker();
     void recordPublishLatency(long latencyMicros);
 

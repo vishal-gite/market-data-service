@@ -13,6 +13,7 @@ import com.marketdata.instrument.validator.InstrumentValidator;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
@@ -30,19 +31,22 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
     private final InstrumentValidator validator;
     private final InstrumentRepository repository;
     private final InstrumentResolver resolver;
+    private final ApplicationEventPublisher eventPublisher;
 
     public InstrumentMasterServiceImpl(
             InstrumentProvider provider,
             InstrumentParser parser,
             InstrumentValidator validator,
             InstrumentRepository repository,
-            InstrumentResolver resolver
+            InstrumentResolver resolver,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.provider = provider;
         this.parser = parser;
         this.validator = validator;
         this.repository = repository;
         this.resolver = resolver;
+        this.eventPublisher = eventPublisher;
     }
 
     @PostConstruct
@@ -61,6 +65,7 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
 
             resolver.reloadCache(instruments, derivatives);
             log.info("Startup Instrument Cache ready with {} active instruments.", instruments.size());
+            eventPublisher.publishEvent(new InstrumentMasterSyncedEvent(active.versionId(), instruments, derivatives));
         } else {
             log.warn("No active Instrument Master version found in database! Triggering cold master sync...");
             syncMasterDaily();
@@ -109,6 +114,11 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
             // 6. Hot-reload In-Memory Resolver Cache (Zero downtime)
             resolver.reloadCache(parsedResult.instruments(), parsedResult.derivatives());
 
+            // 7. R7 remediation: notify canonical-identity sync listeners (e.g.
+            // KiteInstrumentMappingSyncService) that a new instrument set is live.
+            eventPublisher.publishEvent(new InstrumentMasterSyncedEvent(
+                    newVersionId, parsedResult.instruments(), parsedResult.derivatives()));
+
             long totalDuration = System.currentTimeMillis() - startDownloadTime;
             log.info("INSTRUMENT MASTER SYNC COMPLETED SUCCESSFULLY in {}ms! Total Instruments: {}, Version: {}",
                     totalDuration, parsedResult.totalProcessedCount(), newVersionId);
@@ -139,6 +149,7 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
 
         repository.activateMasterVersion(versionId);
         resolver.reloadCache(instruments, derivatives);
+        eventPublisher.publishEvent(new InstrumentMasterSyncedEvent(versionId, instruments, derivatives));
         log.info("Rollback complete. Active version is now: {}", versionId);
     }
 }

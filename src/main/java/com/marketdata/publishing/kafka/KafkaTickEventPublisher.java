@@ -5,6 +5,7 @@ import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.publishing.circuitbreaker.CircuitBreakerOpenException;
 import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
 import com.marketdata.publishing.dlq.PublishingDlqHandler;
+import com.marketdata.publishing.metrics.PublishedEventType;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.publishing.model.PublishReceipt;
@@ -69,7 +70,7 @@ public class KafkaTickEventPublisher implements KafkaEventPublisher<NormalizedTi
 
             if (ex != null) {
                 circuitBreaker.recordFailure();
-                metrics.recordPublishFailed();
+                metrics.recordPublishFailed(PublishedEventType.TICK);
                 log.error("CRITICAL: Failed to publish tick to Kafka for token: {}. Spooling to disk to avoid silent loss.",
                         token, ex);
                 dlqHandler.routeToFallback(envelope, ex);
@@ -77,7 +78,7 @@ public class KafkaTickEventPublisher implements KafkaEventPublisher<NormalizedTi
             }
 
             circuitBreaker.recordSuccess();
-            metrics.recordPublishSuccess();
+            metrics.recordPublishSuccess(PublishedEventType.TICK);
 
             var metadata = result.getRecordMetadata();
             return new PublishReceipt(

@@ -130,10 +130,8 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
         // holding it (as it previously was, inline inside reject()/validateLocked()).
         // Record-buffering/serialization work (and any blocking on a full producer
         // buffer) can no longer serialize unrelated instruments sharing the same lock
-        // stripe. `publishToQuarantine` preserves the exact prior publish decision per
-        // branch (e.g. duplicate-payload drops are quarantined but were never, and
-        // still are not, sent to the DLQ topic) - only `isQuarantined()` changed scope,
-        // not which branches publish.
+        // stripe. (R12 fix: duplicate-payload drops now also publish to the DLQ like
+        // every other quarantine branch - see validateLocked().)
         if (outcome.publishToQuarantine()) {
             quarantineHandler.handleQuarantine(tick, outcome.result().violations(), pipelineSource);
         }
@@ -158,9 +156,13 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
                                           UUID masterVersion, AcceptedState previous) {
         if (deduplicator.isDuplicate(tick)) {
             metrics.recordDuplicateDropped();
+            // R12 fix: duplicate-tick rejections were previously the only quarantine
+            // outcome never published to the DLQ, leaving no audit trail for the
+            // dedup rate. Publish like every other quarantine branch; INFO severity
+            // (set above) still distinguishes it from CRITICAL rejections downstream.
             return LockedOutcome.of(QualityCheckResult.quarantine(List.of(new QualityViolationRecord(
                     QualityViolationType.DUPLICATE_TICK_PAYLOAD, ValidationSeverity.INFO, "DEDUPLICATOR",
-                    "Identical payload retransmitted by broker", "DUPLICATE", "UNIQUE"))), false);
+                    "Identical payload retransmitted by broker", "DUPLICATE", "UNIQUE"))), true);
         }
 
         TickSanityState prevState = previous != null ? previous.tick() : null;

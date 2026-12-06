@@ -1,6 +1,7 @@
 package com.marketdata.subscription.service;
 
 import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.normalization.model.EnrichedNormalizedEvent;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.manager.WebSocketConnectionManager;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
@@ -492,8 +493,23 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         log.info("Processed manual unsubscription for {} tokens", instrumentTokens.size());
     }
 
+    /**
+     * Finding #2 fix (live Kite acceptance testing, Section 10): this previously listened for a
+     * bare {@code NormalizedTick} Spring application event that was never published anywhere in
+     * the pipeline (dead listener -- {@code active_subscriptions.last_data_observed_at} and
+     * {@code last_exchange_timestamp} never updated in production). The correct, already-wired
+     * publication point is {@code MarketDataNormalizationServiceImpl}'s
+     * {@code eventPublisher.publishEvent(enrichedEvent)} call, which only fires AFTER the tick
+     * has passed {@code MarketDataQualityValidator} (quarantined/invalid ticks return early and
+     * are never published) -- exactly matching the requirement that this observation timestamp
+     * must only be updated from valid, correctly associated normalized ticks. Listening for
+     * {@link EnrichedNormalizedEvent} (the same event {@link
+     * com.marketdata.persistence.writer.PersistenceEventListener} already consumes) reuses the
+     * existing event instead of introducing a new publish call site.
+     */
     @EventListener
-    public void onNormalizedTickReceived(NormalizedTick tick) {
+    public void onNormalizedMarketEvent(EnrichedNormalizedEvent event) {
+        NormalizedTick tick = event != null ? event.tick() : null;
         if (tick != null) {
             Instant observedAt = tick.systemIngressTimestamp();
             Instant previous = lastObservationPersisted.get(tick.instrumentToken());

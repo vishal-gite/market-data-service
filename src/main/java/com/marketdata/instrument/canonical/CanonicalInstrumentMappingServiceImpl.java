@@ -144,11 +144,41 @@ public class CanonicalInstrumentMappingServiceImpl implements CanonicalInstrumen
         }
     }
 
+    /**
+     * R5 fix: point-in-time resolution must consult the full mapping history, not only the
+     * currently-active row. {@code findActiveMapping} alone is correct for "resolve as of now",
+     * but for an {@code asOf} in the past it can incorrectly return empty (or, in principle,
+     * mis-point) when the provider token's mapping has since been superseded by a newer version:
+     * the currently-active row's {@code effectiveFrom} window would not cover a past {@code asOf}
+     * at all. This walks every mapping version ever recorded for (provider, providerInstrumentId)
+     * and returns the one whose validity window actually contains {@code asOf} — which may be a
+     * SUPERSEDED or EXPIRED row, not necessarily the current ACTIVE one. A REVOKED row is never
+     * resolvable regardless of its time window (administrative revocation, not a genuine
+     * provider-side identity change). Never fabricates an identity: if no historical version's
+     * window covers {@code asOf}, this returns empty rather than falling back to the active row.
+     */
     @Override
     public Optional<UUID> resolveCanonicalId(ProviderName provider, String providerInstrumentId, Instant asOf) {
-        return mappingRepository.findActiveMapping(provider, providerInstrumentId)
-                .filter(mapping -> mapping.isResolvableAt(asOf))
-                .map(ProviderInstrumentMapping::canonicalInstrumentId);
+        List<ProviderInstrumentMapping> history = mappingRepository.findMappingHistory(provider, providerInstrumentId);
+        for (ProviderInstrumentMapping mapping : history) {
+            if (isResolvableAsOfHistorically(mapping, asOf)) {
+                return Optional.of(mapping.canonicalInstrumentId());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isResolvableAsOfHistorically(ProviderInstrumentMapping mapping, Instant asOf) {
+        if (mapping.validationStatus() != ValidationStatus.VALID || mapping.canonicalInstrumentId() == null) {
+            return false;
+        }
+        if (mapping.mappingStatus() == MappingStatus.REVOKED) {
+            return false;
+        }
+        if (asOf.isBefore(mapping.effectiveFrom())) {
+            return false;
+        }
+        return mapping.effectiveTo() == null || asOf.isBefore(mapping.effectiveTo());
     }
 
     /**

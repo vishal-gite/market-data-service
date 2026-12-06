@@ -5,6 +5,8 @@ import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.historical.chunk.HistoricalDateChunker;
 import com.marketdata.historical.client.HistoricalDataProvider;
+import com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService;
+import com.marketdata.historical.manifest.DatasetManifestService;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalChunkWindow;
@@ -34,18 +36,28 @@ public class BackfillTaskCoordinator {
     private final HistoricalBackfillRepository repository;
     private final TradingDayCalculator tradingDayCalculator;
     private final HistoricalArchiveEventPublisher archivePublisher;
+    private final HistoricalCoverageGapDetectionService coverageService;
+    private final DatasetManifestService datasetManifestService;
     private final ExecutorService executor;
     private final Set<UUID> activeJobs = ConcurrentHashMap.newKeySet();
     private final Set<UUID> cancellationRequested = ConcurrentHashMap.newKeySet();
     private final Semaphore outstandingJobSlots;
     private final int retryAttempts;
 
+    /**
+     * Phase 4.3 reliability fix: no longer takes {@code KafkaDatasetManifestEventPublisher}
+     * directly — {@link DatasetManifestService} now owns Kafka publication internally via
+     * {@code publishReliably}, so this coordinator only needs to pass it through to {@link
+     * BackfillWorker}.
+     */
     public BackfillTaskCoordinator(
             HistoricalDateChunker chunker,
             HistoricalDataProvider historicalClient,
             HistoricalBackfillRepository repository,
             TradingDayCalculator tradingDayCalculator,
             HistoricalArchiveEventPublisher archivePublisher,
+            HistoricalCoverageGapDetectionService coverageService,
+            DatasetManifestService datasetManifestService,
             ApplicationProperties properties
     ) {
         this.chunker = chunker;
@@ -53,6 +65,8 @@ public class BackfillTaskCoordinator {
         this.repository = repository;
         this.tradingDayCalculator = tradingDayCalculator;
         this.archivePublisher = archivePublisher;
+        this.coverageService = coverageService;
+        this.datasetManifestService = datasetManifestService;
         int maxConcurrentRequests = properties.historical().backfill().maxConcurrentRequests();
         this.retryAttempts = properties.historical().backfill().retryAttempts();
         this.executor = Executors.newFixedThreadPool(maxConcurrentRequests);
@@ -168,7 +182,8 @@ public class BackfillTaskCoordinator {
             executor.submit(() -> {
                 try {
                     new BackfillWorker(job, chunks, historicalClient, repository, isDerivative, retryAttempts,
-                            () -> cancellationRequested.contains(job.jobId()), tradingDayCalculator, archivePublisher).run();
+                            () -> cancellationRequested.contains(job.jobId()), tradingDayCalculator, archivePublisher,
+                            coverageService, datasetManifestService, null).run();
                 } catch (RuntimeException e) {
                     log.error("Backfill job {} terminated unexpectedly", job.jobId(), e);
                     repository.updateJobProgress(job.jobId(), 0, 0, BackfillJobState.FAILED, e.getMessage());

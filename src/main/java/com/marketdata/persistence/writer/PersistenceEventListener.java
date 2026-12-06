@@ -2,7 +2,7 @@ package com.marketdata.persistence.writer;
 
 import com.marketdata.common.models.QuoteSnapshot;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
-import com.marketdata.instrument.canonical.ProviderName;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.normalization.model.EnrichedNormalizedEvent;
 import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import com.marketdata.persistence.entity.TickEntity;
@@ -17,6 +17,7 @@ public class PersistenceEventListener {
     private final RedisQuoteCacheWriter quoteCacheWriter;
     private final MarketDataPersistenceWriter persistenceWriter;
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
+    private final LiveMarketDataProvider liveProvider;
     private final MarketDataMetricsFacade metricsFacade;
 
     public PersistenceEventListener(
@@ -24,12 +25,14 @@ public class PersistenceEventListener {
             RedisQuoteCacheWriter quoteCacheWriter,
             MarketDataPersistenceWriter persistenceWriter,
             CanonicalInstrumentIdResolver canonicalIdResolver,
+            LiveMarketDataProvider liveProvider,
             MarketDataMetricsFacade metricsFacade
     ) {
         this.mapper = mapper;
         this.quoteCacheWriter = quoteCacheWriter;
         this.persistenceWriter = persistenceWriter;
         this.canonicalIdResolver = canonicalIdResolver;
+        this.liveProvider = liveProvider;
         this.metricsFacade = metricsFacade;
     }
 
@@ -41,8 +44,9 @@ public class PersistenceEventListener {
 
         // Phase 4: resolve canonical instrument id once (read-optimized, no per-tick DB/REST
         // call -- same in-memory resolver used for Phase 3 Kafka partitioning) and stamp it
-        // onto both persistence targets. Only Kite is live in production today (Phase 2 scope).
-        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, event.tick().instrumentToken())
+        // onto both persistence targets. The live provider is resolved via LiveMarketDataProvider
+        // (single authoritative seam -- see its javadoc), not hardcoded here.
+        String canonicalId = canonicalIdResolver.resolve(liveProvider.current(), event.tick().instrumentToken())
                 .orElse(null);
 
         // 1. Update L1 + L2 Redis Quote Snapshot Cache

@@ -21,12 +21,53 @@ import static org.mockito.Mockito.verify;
 class WebSocketFrameListenerTest {
 
     @Test
+    void closeFromTheCurrentActiveSocketInvokesTheClosedCallback() {
+        WebSocketConnection connection = new WebSocketConnection(ConnectionIdentifier.primary());
+        WebSocket currentSocket = mock(WebSocket.class);
+        connection.setSocket(currentSocket);
+        MarketDataIngestionService ingestion = mock(MarketDataIngestionService.class);
+        HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
+        WebSocketLivenessHealthIndicator liveness = mock(WebSocketLivenessHealthIndicator.class);
+        java.util.concurrent.atomic.AtomicInteger closedCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        WebSocketFrameListener listener = new WebSocketFrameListener(
+                connection, ingestion, heartbeatMonitor, liveness, closedCount::incrementAndGet);
+
+        listener.onClose(currentSocket, 1000, "normal");
+
+        org.junit.jupiter.api.Assertions.assertEquals(1, closedCount.get());
+    }
+
+    @Test
+    void closeFromAStaleSupersededSocketIsIgnoredAndDoesNotCorruptTheNewerConnectionState() {
+        WebSocketConnection connection = new WebSocketConnection(ConnectionIdentifier.primary());
+        WebSocket staleSocket = mock(WebSocket.class);
+        WebSocket newSocket = mock(WebSocket.class);
+        MarketDataIngestionService ingestion = mock(MarketDataIngestionService.class);
+        HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
+        WebSocketLivenessHealthIndicator liveness = mock(WebSocketLivenessHealthIndicator.class);
+        java.util.concurrent.atomic.AtomicInteger closedCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        // Listener instance is bound to the OLD (stale) socket's connect() attempt, but a reconnect
+        // has already installed a newer socket on the same WebSocketConnection by the time this
+        // delayed callback fires.
+        WebSocketFrameListener listener = new WebSocketFrameListener(
+                connection, ingestion, heartbeatMonitor, liveness, closedCount::incrementAndGet);
+        connection.setSocket(newSocket);
+
+        listener.onClose(staleSocket, 1000, "delayed close from superseded socket");
+        listener.onError(staleSocket, new RuntimeException("delayed error from superseded socket"));
+
+        org.junit.jupiter.api.Assertions.assertEquals(0, closedCount.get(),
+                "stale socket callbacks must not invoke the closed callback for a connection that has moved on");
+    }
+
+    @Test
     void forwardsOneByteBinaryHeartbeatToIngestionWithoutTreatingTextAsMarketData() {
         WebSocketConnection connection = new WebSocketConnection(ConnectionIdentifier.primary());
         MarketDataIngestionService ingestion = mock(MarketDataIngestionService.class);
         HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
         WebSocketLivenessHealthIndicator liveness = mock(WebSocketLivenessHealthIndicator.class);
         WebSocket webSocket = mock(WebSocket.class);
+        connection.setSocket(webSocket);
         WebSocketFrameListener listener =
                 new WebSocketFrameListener(connection, ingestion, heartbeatMonitor, liveness, () -> {});
 
@@ -49,6 +90,7 @@ class WebSocketFrameListenerTest {
         WebSocketLivenessHealthIndicator liveness = mock(WebSocketLivenessHealthIndicator.class);
         MarketDataMetricsFacade metrics = mock(MarketDataMetricsFacade.class);
         WebSocket webSocket = mock(WebSocket.class);
+        connection.setSocket(webSocket);
         WebSocketFrameListener listener = new WebSocketFrameListener(
                 connection, ingestion, heartbeatMonitor, liveness, () -> {}, null, metrics);
 
@@ -68,5 +110,28 @@ class WebSocketFrameListenerTest {
         listener.onBinary(webSocket, ByteBuffer.wrap(new byte[]{9}), true);
 
         verify(ingestion).handleIncomingBinaryFrame(eq(new byte[]{9}), eq("WS_CONN_0"));
+    }
+
+    @Test
+    void binaryFrameFromAStaleSupersededSocketIsIgnoredAndNeverReachesIngestion() {
+        WebSocketConnection connection = new WebSocketConnection(ConnectionIdentifier.primary());
+        WebSocket staleSocket = mock(WebSocket.class);
+        WebSocket newSocket = mock(WebSocket.class);
+        MarketDataIngestionService ingestion = mock(MarketDataIngestionService.class);
+        HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
+        WebSocketLivenessHealthIndicator liveness = mock(WebSocketLivenessHealthIndicator.class);
+        WebSocketFrameListener listener = new WebSocketFrameListener(
+                connection, ingestion, heartbeatMonitor, liveness, () -> {});
+        // Reconnect has already installed a newer socket on this connection by the time a
+        // delayed/in-flight binary frame from the old socket arrives.
+        connection.setSocket(newSocket);
+
+        listener.onBinary(staleSocket, ByteBuffer.wrap(new byte[]{1, 2, 3}), true);
+
+        verify(ingestion, never()).handleIncomingBinaryFrame(any(), any());
+        verify(heartbeatMonitor, never()).recordActivity(any());
+        verify(liveness, never()).recordPacketReceived();
+        org.junit.jupiter.api.Assertions.assertEquals(0, connection.getTotalFramesReceived(),
+                "a stale socket's binary frame must not be recorded as activity on the current connection");
     }
 }

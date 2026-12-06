@@ -14,7 +14,7 @@ public final class ArchiveRecordRowConverter {
     }
 
     public static Row toRow(ArchiveCandleRecord record) {
-        Row row = new Row(20);
+        Row row = new Row(21);
         row.setField(0, record.getRecordId());
         row.setField(1, record.getCanonicalInstrumentId());
         row.setField(2, record.getProvider());
@@ -35,6 +35,7 @@ public final class ArchiveRecordRowConverter {
         row.setField(17, record.getSourceChunkId());
         row.setField(18, record.getIngestedAt());
         row.setField(19, record.getSchemaVersion());
+        row.setField(20, record.getArchiveSequence());
         return row;
     }
 }

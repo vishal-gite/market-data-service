@@ -16,7 +16,9 @@ public record KafkaTopicProperties(
         @NotBlank String qualityDlq,
         @NotBlank String systemEvents,
         String historicalArchive,
-        String historicalArchiveDlq
+        String historicalArchiveDlq,
+        String datasetManifest,
+        String researchDatasetRevision
 ) {
     @ConstructorBinding
     public KafkaTopicProperties {
@@ -38,6 +40,17 @@ public record KafkaTopicProperties(
         if (historicalArchiveDlq == null || historicalArchiveDlq.isBlank()) {
             historicalArchiveDlq = "marketdata.historical.archive.dlq";
         }
+        // Capability I (Phase 3, Task 4.4): dataset-ready/job-completed/job-failed manifest
+        // events, per docs/HISTORICAL_S2_S3_DATASET_CONTRACT.md. Defaulted so this property
+        // is not a hard requirement for environments not yet consuming the S2/S3 contract.
+        if (datasetManifest == null || datasetManifest.isBlank()) {
+            datasetManifest = "marketdata.historical.dataset-manifest";
+        }
+        // Batch 5.4: research-dataset-revision publication/discovery events, per
+        // docs/service-1-phase5/DATABASE_AND_KAFKA_CONTRACTS.md section 7.1.
+        if (researchDatasetRevision == null || researchDatasetRevision.isBlank()) {
+            researchDatasetRevision = "marketdata.historical.research-dataset-revision";
+        }
     }
 
     public KafkaTopicProperties(
@@ -55,7 +68,9 @@ public record KafkaTopicProperties(
                 qualityDlq,
                 systemEvents,
                 "marketdata.historical.archive",
-                "marketdata.historical.archive.dlq"
+                "marketdata.historical.archive.dlq",
+                "marketdata.historical.dataset-manifest",
+                "marketdata.historical.research-dataset-revision"
         );
     }
 }

@@ -4,6 +4,7 @@ import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.publishing.dlq.FallbackDiskSpooler;
 import com.marketdata.publishing.dlq.SpoolWriteException;
@@ -42,6 +43,7 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final String dlqTopic;
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
+    private final LiveMarketDataProvider liveProvider;
     private final PublishingMetricsRecorder metrics;
     private final FallbackDiskSpooler diskSpooler;
     private final AtomicLongArray lastReasonLogMillis = new AtomicLongArray(QualityViolationType.values().length);
@@ -50,19 +52,22 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
             KafkaTopicProperties topicProperties,
             CanonicalInstrumentIdResolver canonicalIdResolver,
+            LiveMarketDataProvider liveProvider,
             PublishingMetricsRecorder metrics,
             FallbackDiskSpooler diskSpooler
     ) {
         this.kafkaTemplate = kafkaTemplate;
         this.dlqTopic = topicProperties.qualityDlq();
         this.canonicalIdResolver = canonicalIdResolver;
+        this.liveProvider = liveProvider;
         this.metrics = metrics;
         this.diskSpooler = diskSpooler;
     }
 
     @Override
     public void handleQuarantine(NormalizedTick tick, List<QualityViolationRecord> violations, String pipelineSource) {
-        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, tick.instrumentToken()).orElse(null);
+        ProviderName provider = liveProvider.current();
+        String canonicalId = canonicalIdResolver.resolve(provider, tick.instrumentToken()).orElse(null);
         QuarantineEnvelope envelope = QuarantineEnvelope.create(
                 UUID.randomUUID(),
                 tick.instrumentToken(),
@@ -70,7 +75,7 @@ public class KafkaDlqQuarantineHandler implements QuarantineHandler {
                 tick,
                 violations,
                 pipelineSource,
-                ProviderName.KITE.name(),
+                provider.name(),
                 canonicalId
         );
 

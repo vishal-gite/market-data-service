@@ -114,6 +114,15 @@
 			<artifactId>kafka</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- Phase 5.1 H3: Docker-independent PostgreSQL integration test path.
+		     Runs a real, embedded PostgreSQL binary (no Docker daemon required) so the
+		     actual Flyway migrations can be executed against a genuine Postgres engine. -->
+		<dependency>
+			<groupId>io.zonky.test</groupId>
+			<artifactId>embedded-postgres</artifactId>
+			<version>2.0.7</version>
+			<scope>test</scope>
+		</dependency>
 
 		<!-- Apache Commons Pool 2 - Redis Connection Pooling -->
 		<dependency>

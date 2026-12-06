@@ -115,4 +115,19 @@ public class KafkaTopicConfig {
                 .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
                 .build();
     }
+
+    @Bean
+    public NewTopic researchDatasetRevisionTopic() {
+        // Batch 5.4 (docs/service-1-phase5/DATABASE_AND_KAFKA_CONTRACTS.md section 7.1/7.3):
+        // explicit partition count/retention from day one rather than relying on broker
+        // auto-create defaults. Keyed by research_dataset_id so revision ordering for the same
+        // dataset is preserved within a partition; partition count matches the other
+        // low-to-moderate-volume historical topics (dataset-manifest-equivalent profile).
+        return TopicBuilder.name(properties.researchDatasetRevision())
+                .partitions(4)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
 }

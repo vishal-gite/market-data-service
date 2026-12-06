@@ -86,6 +86,25 @@ class MarketDataQualityStateConcurrencyTest {
     }
 
     @Test
+    void duplicateTickIsPublishedToQuarantineDlq() {
+        AnomalyDetector anomaly = mock(AnomalyDetector.class);
+        when(anomaly.detectSpike(any(), any())).thenReturn(Optional.empty());
+        QuarantineHandler quarantineHandler = mock(QuarantineHandler.class);
+        MarketDataQualityValidatorImpl validator = new MarketDataQualityValidatorImpl(
+                List.of(new MonotonicVolumeRule()), anomaly, new MemoryBoundedTickDeduplicator(),
+                quarantineHandler, mock(QualityMetricsRecorder.class));
+
+        assertTrue(validate(validator, tick(100, 0), "test").isValid());
+        verifyNoInteractions(quarantineHandler);
+
+        QualityCheckResult duplicateResult = validate(validator, tick(100, 0), "test");
+        assertFalse(duplicateResult.isValid());
+        assertEquals(QualityViolationType.DUPLICATE_TICK_PAYLOAD,
+                duplicateResult.violations().get(0).violationType());
+        verify(quarantineHandler).handleQuarantine(any(), eq(duplicateResult.violations()), eq("test"));
+    }
+
+    @Test
     void rejectedTickDoesNotBecomeAnAcceptedDuplicate() {
         MarketDataQualityValidatorImpl validator = validator(List.of(new MonotonicVolumeRule()));
         assertTrue(validate(validator, tick(100, 0), "test").isValid());

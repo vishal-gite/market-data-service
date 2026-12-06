@@ -94,6 +94,14 @@ public class WebSocketFrameListener implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
+        if (connection.getSocket() != webSocket) {
+            // Guards against a delayed/in-flight binary frame from an old, superseded socket
+            // (e.g. one whose close/abort is still propagating) being processed after a reconnect
+            // has already installed a newer socket on this connection: it must not be forwarded to
+            // ingestion, must not update heartbeat/activity, and must not affect connection state.
+            log.debug("Ignoring binary frame from a stale, superseded socket on [{}]", connection.getConnectionId());
+            return null;
+        }
         int length = data.remaining();
         if (length > 0) {
             if (discardingOversizedMessage) {
@@ -206,7 +214,7 @@ public class WebSocketFrameListener implements WebSocket.Listener {
                 connection.getConnectionId(), statusCode, reason);
         fragmentBuffer.reset();
         discardingOversizedMessage = false;
-        onClosedCallback.run();
+        notifyClosedIfCurrentSocket(webSocket);
         return null;
     }
 
@@ -215,6 +223,23 @@ public class WebSocketFrameListener implements WebSocket.Listener {
         log.error("WebSocket transport error occurred on channel [{}]", connection.getConnectionId(), error);
         fragmentBuffer.reset();
         discardingOversizedMessage = false;
-        onClosedCallback.run();
+        notifyClosedIfCurrentSocket(webSocket);
+    }
+
+    /**
+     * Guards against a stale/superseded socket's close or error callback corrupting a newer
+     * connection's state: a listener instance is bound to one specific {@link WebSocket}, but
+     * delayed async callbacks (e.g. a slow graceful close completing after a subsequent reconnect
+     * already installed a new socket on the same {@link WebSocketConnection}) could otherwise fire
+     * after {@code connection}'s socket reference has already moved on, incorrectly transitioning
+     * the new, healthy connection back to DISCONNECTED.
+     */
+    private void notifyClosedIfCurrentSocket(WebSocket webSocket) {
+        if (connection.getSocket() == webSocket) {
+            onClosedCallback.run();
+        } else {
+            log.debug("Ignoring close/error callback from a stale, superseded socket on [{}]",
+                    connection.getConnectionId());
+        }
     }
 }

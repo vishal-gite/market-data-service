@@ -5,6 +5,7 @@ import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
 import com.marketdata.publishing.dlq.PublishingDlqHandler;
+import com.marketdata.publishing.metrics.PublishedEventType;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.EventType;
 import com.marketdata.publishing.model.MarketEventEnvelope;
@@ -72,7 +73,7 @@ public class KafkaDurableEventPublisher implements KafkaEventPublisher<CandleBar
 
             if (ex != null) {
                 circuitBreaker.recordFailure();
-                metrics.recordPublishFailed();
+                metrics.recordPublishFailed(PublishedEventType.CANDLE);
                 log.error("CRITICAL: Failed to publish durable candle event to Kafka topic [{}]! Spooling to disk.",
                         targetTopic, ex);
                 dlqHandler.routeToFallback(envelope, ex);
@@ -80,7 +81,7 @@ public class KafkaDurableEventPublisher implements KafkaEventPublisher<CandleBar
             }
 
             circuitBreaker.recordSuccess();
-            metrics.recordPublishSuccess();
+            metrics.recordPublishSuccess(PublishedEventType.CANDLE);
 
             var metadata = result.getRecordMetadata();
             return new PublishReceipt(

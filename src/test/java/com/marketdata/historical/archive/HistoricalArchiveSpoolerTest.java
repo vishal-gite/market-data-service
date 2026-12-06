@@ -85,7 +85,8 @@ class HistoricalArchiveSpoolerTest {
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 now,
-                HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL
+                HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL,
+                0
         );
     }
 }

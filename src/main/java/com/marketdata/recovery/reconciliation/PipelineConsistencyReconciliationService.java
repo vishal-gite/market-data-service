@@ -27,7 +27,11 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>{@code qualityQuarantined} and {@code qualityDuplicates} -- ticks correctly rejected
  *       before ever reaching the publish/persist stages.</li>
  *   <li>{@code publishDropped} (circuit-breaker open) and {@code publishFailed} (later spooled
- *       and replayed by {@code SpoolReplayEngine}, so not actually lost, just delayed).</li>
+ *       and replayed by {@code SpoolReplayEngine}, so not actually lost, just delayed).
+ *       {@code publishSuccess}/{@code publishFailed} are read from the tick-tagged slice only
+ *       (finding #3), since candle and candle-correction publishes share the same underlying
+ *       Micrometer counter names but are not part of the tick-only {@code qualityPassed}
+ *       accounting.</li>
  *   <li>{@code redisStaleRejected} -- an out-of-order update correctly rejected to preserve
  *       monotonicity, not a lost update.</li>
  *   <li>In-flight async batching lag between {@code persistenceListenerEvents} and
@@ -81,8 +85,13 @@ public class PipelineConsistencyReconciliationService {
         double qualityPassed = counterValue("marketdata.quality.ticks.passed");
         double qualityQuarantined = counterValue("marketdata.quality.ticks.quarantined");
         double qualityDuplicates = counterValue("marketdata.quality.ticks.duplicates");
-        double publishSuccess = counterValue("marketdata.publishing.events.success");
-        double publishFailed = counterValue("marketdata.publishing.events.failed");
+        // Finding #3: marketdata.publishing.events.success/failed are shared by the tick,
+        // candle, and candle-correction publishers. qualityPassed is a tick-only counter, so it
+        // must be compared only against the tick-tagged slice of publish success/failure --
+        // otherwise every candle/correction publish (which happens every minute as candles
+        // close) manufactures a spurious, ever-growing "unexplained" gap.
+        double publishSuccess = taggedCounterValue("marketdata.publishing.events.success", "tick");
+        double publishFailed = taggedCounterValue("marketdata.publishing.events.failed", "tick");
         double publishDropped = counterValue("marketdata.publishing.events.dropped");
         double persistenceListenerEvents = counterValue(MetricConstants.PERSISTENCE_LISTENER_EVENTS_TOTAL);
         double dbInserted = counterValue(MetricConstants.PERSISTENCE_DB_INSERTED_TOTAL);
@@ -112,6 +121,13 @@ public class PipelineConsistencyReconciliationService {
 
     private double counterValue(String meterName) {
         var counter = registry.find(meterName).counter();
+        return counter != null ? counter.count() : 0.0;
+    }
+
+    private double taggedCounterValue(String meterName, String eventTypeTagValue) {
+        var counter = registry.find(meterName)
+                .tag(MetricConstants.PUBLISHED_EVENT_TYPE_TAG, eventTypeTagValue)
+                .counter();
         return counter != null ? counter.count() : 0.0;
     }
 }

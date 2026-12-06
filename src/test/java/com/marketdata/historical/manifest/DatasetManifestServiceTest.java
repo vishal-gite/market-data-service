@@ -1,0 +1,308 @@
+package com.marketdata.historical.manifest;
+
+import com.marketdata.config.application.ApplicationProperties;
+import com.marketdata.historical.controller.exception.HistoricalJobNotFoundException;
+import com.marketdata.historical.coverage.CoverageLedgerEntry;
+import com.marketdata.historical.coverage.CoverageSource;
+import com.marketdata.historical.coverage.CoverageStatus;
+import com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService;
+import com.marketdata.candle.model.TimeFrame;
+import com.marketdata.historical.model.BackfillAuditRecord;
+import com.marketdata.historical.model.BackfillChunkFailure;
+import com.marketdata.historical.model.BackfillJobProgress;
+import com.marketdata.historical.model.BackfillJobState;
+import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.historical.repository.HistoricalBackfillRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.ProviderName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class DatasetManifestServiceTest {
+
+    private final HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
+    private final CanonicalInstrumentMappingService canonicalMappingService = mock(CanonicalInstrumentMappingService.class);
+    private final ApplicationProperties properties = mock(ApplicationProperties.class);
+    private final ApplicationProperties.Provider provider = mock(ApplicationProperties.Provider.class);
+    private final DatasetManifestService service =
+            new DatasetManifestService(repository, canonicalMappingService, properties);
+
+    @Test
+    void buildsCompleteManifestWithResolvedCanonicalId() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        UUID canonicalId = UUID.randomUUID();
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+
+        DatasetManifest manifest = service.buildManifest(jobId);
+
+        assertEquals(jobId, manifest.jobId());
+        assertEquals(256265L, manifest.instrumentToken());
+        assertEquals("NIFTY", manifest.tradingSymbol());
+        assertEquals("KITE", manifest.provider());
+        assertEquals(canonicalId, manifest.canonicalInstrumentId());
+        assertEquals(DatasetCompletenessStatus.COMPLETE, manifest.completenessStatus());
+        assertEquals(1000L, manifest.recordCount());
+        assertEquals(DatasetManifest.CURRENT_SCHEMA_VERSION, manifest.schemaVersion());
+        assertTrue(manifest.missingDataSummary().isEmpty());
+        assertEquals(MissingDataEvaluationStatus.UNAVAILABLE, manifest.missingDataEvaluationStatus());
+    }
+
+    @Test
+    void buildsManifestWithNullCanonicalIdWhenUnresolvedRatherThanFabricatingOne() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("dhan");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 11536L, "BANKNIFTY", true, HistoricalInterval.FIVE_MINUTE, from, to,
+                10, 0, 0L, BackfillJobState.FAILED, "rate limited", from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.DHAN), eq("11536"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+
+        DatasetManifest manifest = service.buildManifest(jobId);
+
+        assertEquals(null, manifest.canonicalInstrumentId());
+        assertEquals(DatasetCompletenessStatus.FAILED, manifest.completenessStatus());
+        assertTrue(manifest.isDerivative());
+        assertFalse(manifest.provider() == null);
+        assertEquals(MissingDataEvaluationStatus.UNAVAILABLE, manifest.missingDataEvaluationStatus());
+    }
+
+    @Test
+    void throwsNotFoundWhenJobDoesNotExist() {
+        UUID jobId = UUID.randomUUID();
+        when(repository.findJobById(jobId)).thenReturn(Optional.empty());
+
+        assertThrows(HistoricalJobNotFoundException.class, () -> service.buildManifest(jobId));
+    }
+
+    @Test
+    void populatesMissingDataSummaryFromCoverageLedgerGapsWhenCoverageServiceWired() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        HistoricalCoverageGapDetectionService coverageService = mock(HistoricalCoverageGapDetectionService.class);
+        DatasetManifestService wiredService =
+                new DatasetManifestService(repository, canonicalMappingService, properties, coverageService);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 8, 800L, BackfillJobState.PARTIALLY_FAILED, "2 chunk(s) failed", from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        CoverageLedgerEntry gap = new CoverageLedgerEntry(
+                256265L, "NIFTY", TimeFrame.ONE_MINUTE, LocalDate.of(2025, 1, 2), false,
+                100, 375, CoverageStatus.PARTIAL, null, null, Instant.now(), CoverageSource.JOB_COMPLETION, jobId
+        );
+        when(coverageService.findGaps(eq(256265L), eq(TimeFrame.ONE_MINUTE), any(), any())).thenReturn(List.of(gap));
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(MissingDataEvaluationStatus.EVALUATED, manifest.missingDataEvaluationStatus());
+        assertEquals(1, manifest.missingDataSummary().size());
+        DatasetManifestGap manifestGap = manifest.missingDataSummary().get(0);
+        assertEquals(LocalDate.of(2025, 1, 2), manifestGap.tradingDate());
+        assertEquals(CoverageStatus.PARTIAL, manifestGap.status());
+        assertEquals(100, manifestGap.candleCount());
+        assertEquals(375, manifestGap.expectedCandleCount());
+    }
+
+    @Test
+    void missingDataEvaluationStatusIsEvaluatedWithEmptySummaryWhenCoverageLookupFindsNoGaps() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        HistoricalCoverageGapDetectionService coverageService = mock(HistoricalCoverageGapDetectionService.class);
+        DatasetManifestService wiredService =
+                new DatasetManifestService(repository, canonicalMappingService, properties, coverageService);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(coverageService.findGaps(eq(256265L), eq(TimeFrame.ONE_MINUTE), any(), any())).thenReturn(List.of());
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(MissingDataEvaluationStatus.EVALUATED, manifest.missingDataEvaluationStatus());
+        assertTrue(manifest.missingDataSummary().isEmpty());
+    }
+
+    @Test
+    void missingDataEvaluationStatusIsUnavailableRatherThanFabricatedCleanWhenCoverageLookupThrows() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        HistoricalCoverageGapDetectionService coverageService = mock(HistoricalCoverageGapDetectionService.class);
+        DatasetManifestService wiredService =
+                new DatasetManifestService(repository, canonicalMappingService, properties, coverageService);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(coverageService.findGaps(org.mockito.ArgumentMatchers.anyLong(), any(), any(), any()))
+                .thenThrow(new RuntimeException("ledger db down"));
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertTrue(manifest.missingDataSummary().isEmpty());
+        assertEquals(MissingDataEvaluationStatus.UNAVAILABLE, manifest.missingDataEvaluationStatus());
+    }
+
+    @Test
+    void publishReliablyIsNoOpWhenReliabilityCollaboratorsNotWired() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+
+        DatasetManifestPublicationOutcome outcome = service.publishReliably(jobId);
+
+        assertEquals(DatasetManifestPublicationOutcome.NOT_CONFIGURED, outcome);
+    }
+
+    @Test
+    void publishReliablyRecordsAttemptThenMarksPublishedOnSuccess() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        KafkaDatasetManifestEventPublisher publisher = mock(KafkaDatasetManifestEventPublisher.class);
+        DatasetManifestPublicationRepository publicationRepository = mock(DatasetManifestPublicationRepository.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, publisher, publicationRepository);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
+                .thenReturn(Optional.empty());
+        when(publisher.publish(any(DatasetManifest.class)))
+                .thenReturn(List.of(java.util.concurrent.CompletableFuture.completedFuture(null)));
+
+        DatasetManifestPublicationOutcome outcome = wiredService.publishReliably(jobId);
+
+        assertEquals(DatasetManifestPublicationOutcome.PUBLISH_ATTEMPTED, outcome);
+        org.mockito.Mockito.verify(publicationRepository)
+                .recordAttempt(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE), any());
+        org.mockito.Mockito.verify(publicationRepository, org.mockito.Mockito.timeout(2000))
+                .markPublished(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE));
+    }
+
+    @Test
+    void publishReliablyMarksFailedWhenKafkaSendFails() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        KafkaDatasetManifestEventPublisher publisher = mock(KafkaDatasetManifestEventPublisher.class);
+        DatasetManifestPublicationRepository publicationRepository = mock(DatasetManifestPublicationRepository.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, publisher, publicationRepository);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
+                .thenReturn(Optional.empty());
+        java.util.concurrent.CompletableFuture<Void> failed = new java.util.concurrent.CompletableFuture<>();
+        failed.completeExceptionally(new RuntimeException("broker unavailable"));
+        when(publisher.publish(any(DatasetManifest.class))).thenReturn(List.of(failed));
+
+        DatasetManifestPublicationOutcome outcome = wiredService.publishReliably(jobId);
+
+        assertEquals(DatasetManifestPublicationOutcome.PUBLISH_ATTEMPTED, outcome);
+        org.mockito.Mockito.verify(publicationRepository, org.mockito.Mockito.timeout(2000))
+                .markFailed(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE), any());
+        org.mockito.Mockito.verify(publicationRepository, org.mockito.Mockito.never())
+                .markPublished(any(), anyInt(), any());
+    }
+
+    @Test
+    void publishReliablySkipsAlreadyPublishedLogicalIdentityWithoutResendingToKafka() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        KafkaDatasetManifestEventPublisher publisher = mock(KafkaDatasetManifestEventPublisher.class);
+        DatasetManifestPublicationRepository publicationRepository = mock(DatasetManifestPublicationRepository.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, publisher, publicationRepository);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
+                .thenReturn(Optional.of(new DatasetManifestPublicationRecord(
+                        jobId, 1, DatasetCompletenessStatus.COMPLETE, "dataset-id",
+                        DatasetManifestPublicationStatus.PUBLISHED, 1, null, Instant.now(), Instant.now()
+                )));
+
+        DatasetManifestPublicationOutcome outcome = wiredService.publishReliably(jobId);
+
+        assertEquals(DatasetManifestPublicationOutcome.ALREADY_PUBLISHED, outcome);
+        org.mockito.Mockito.verify(publisher, org.mockito.Mockito.never()).publish(any());
+        org.mockito.Mockito.verify(publicationRepository, org.mockito.Mockito.never())
+                .recordAttempt(any(), anyInt(), any(), any());
+    }
+}

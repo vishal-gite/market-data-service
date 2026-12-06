@@ -1,0 +1,109 @@
+package com.marketdata.historical.derivation;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Invokes {@code com.marketdata.datalake.job.SnapshotInspector} (flink-datalake module) as a
+ * short-lived subprocess to read the current Iceberg table snapshot id, without adding
+ * Iceberg/Hadoop/AWS-SDK dependencies to this Spring module's own classpath (see {@code
+ * flink-datalake/pom.xml} module javadoc for why that boundary is deliberate).
+ *
+ * <p>No-op (returns {@link Optional#empty()}) if the jar is not present, matching the existing
+ * codebase convention of graceful no-op when optional infra isn't configured for the current
+ * environment (e.g. {@code DatasetManifestPublicationRecoveryScheduler} when its repository bean
+ * is absent).</p>
+ */
+@Component
+public class IcebergSnapshotInspectorClient {
+
+    private static final Logger log = LoggerFactory.getLogger(IcebergSnapshotInspectorClient.class);
+    private static final String INSPECTOR_MAIN_CLASS = "com.marketdata.datalake.job.SnapshotInspector";
+
+    private final String jarPath;
+    private final long timeoutSeconds;
+
+    public IcebergSnapshotInspectorClient(
+            @Value("${marketdata.historical.derivation.flink.jar-path:flink-datalake/target/flink-datalake-job.jar}") String jarPath,
+            @Value("${marketdata.historical.derivation.snapshot-inspector.timeout-seconds:60}") long timeoutSeconds
+    ) {
+        this.jarPath = jarPath;
+        this.timeoutSeconds = timeoutSeconds;
+    }
+
+    /** @return the current committed Iceberg snapshot id, or empty if the jar is missing, the
+     *          table has no snapshot yet (newly created/empty), or the inspector failed. */
+    public Optional<Long> currentSnapshotId() {
+        if (!Files.exists(Path.of(jarPath))) {
+            log.debug("Iceberg snapshot inspector jar not found at {}; skipping snapshot reconciliation.", jarPath);
+            return Optional.empty();
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder("java", "-cp", jarPath, INSPECTOR_MAIN_CLASS);
+            pb.redirectErrorStream(false);
+            Process process = pb.start();
+            String stdout = readFully(process.getInputStream());
+            String stderr = readFully(process.getErrorStream());
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log.warn("Iceberg snapshot inspector timed out after {}s", timeoutSeconds);
+                return Optional.empty();
+            }
+            if (process.exitValue() != 0) {
+                log.warn("Iceberg snapshot inspector exited with code {}: stderr={}", process.exitValue(), stderr);
+                return Optional.empty();
+            }
+            return parseSnapshotId(stdout);
+        } catch (IOException e) {
+            log.warn("Failed to invoke Iceberg snapshot inspector: {}", e.getMessage());
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for Iceberg snapshot inspector");
+            return Optional.empty();
+        }
+    }
+
+    static Optional<Long> parseSnapshotId(String stdout) {
+        for (String line : stdout.lines().toList()) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("SNAPSHOT_ID=")) {
+                String value = trimmed.substring("SNAPSHOT_ID=".length());
+                if ("NONE".equals(value)) {
+                    return Optional.empty();
+                }
+                try {
+                    return Optional.of(Long.parseLong(value));
+                } catch (NumberFormatException e) {
+                    log.warn("Iceberg snapshot inspector printed unparsable snapshot id: {}", value);
+                    return Optional.empty();
+                }
+            }
+        }
+        log.warn("Iceberg snapshot inspector output did not contain a SNAPSHOT_ID line: {}", stdout);
+        return Optional.empty();
+    }
+
+    private static String readFully(java.io.InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+}

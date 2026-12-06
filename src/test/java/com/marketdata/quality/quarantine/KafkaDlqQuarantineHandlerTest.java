@@ -43,7 +43,7 @@ class KafkaDlqQuarantineHandlerTest {
         when(canonicalIdResolver.resolve(any(), anyLong())).thenReturn(Optional.empty());
         KafkaDlqQuarantineHandler handler = new KafkaDlqQuarantineHandler(
                 kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"),
-                canonicalIdResolver, mock(PublishingMetricsRecorder.class), mock(FallbackDiskSpooler.class));
+                canonicalIdResolver, new com.marketdata.instrument.canonical.LiveMarketDataProvider(), mock(PublishingMetricsRecorder.class), mock(FallbackDiskSpooler.class));
         Instant time = Instant.parse("2026-11-12T04:00:00Z");
         NormalizedTick tick = NormalizedTick.withoutDepth(501, time, BigDecimal.TEN, null, 90L,
                 null, null, null, null, time, TimestampSource.EXCHANGE_WIRE);
@@ -100,7 +100,7 @@ class KafkaDlqQuarantineHandlerTest {
         FallbackDiskSpooler diskSpooler = mock(FallbackDiskSpooler.class);
         KafkaDlqQuarantineHandler handler = new KafkaDlqQuarantineHandler(
                 kafka, new KafkaTopicProperties("ticks", "candles", "quality-dlq", "events"),
-                canonicalIdResolver, mock(PublishingMetricsRecorder.class), diskSpooler);
+                canonicalIdResolver, new com.marketdata.instrument.canonical.LiveMarketDataProvider(), mock(PublishingMetricsRecorder.class), diskSpooler);
         Instant time = Instant.parse("2026-11-12T04:00:00Z");
         NormalizedTick tick = NormalizedTick.withoutDepth(501, time, BigDecimal.TEN, null, 90L,
                 null, null, null, null, time, TimestampSource.EXCHANGE_WIRE);

@@ -5,26 +5,34 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Component;
 
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class MicrometerPublishingMetrics implements PublishingMetricsRecorder {
 
-    private final Counter successCounter;
-    private final Counter failureCounter;
+    private static final String EVENT_TYPE_TAG = "event_type";
+
+    private final Map<PublishedEventType, Counter> successCounters = new EnumMap<>(PublishedEventType.class);
+    private final Map<PublishedEventType, Counter> failureCounters = new EnumMap<>(PublishedEventType.class);
     private final Counter droppedCounter;
     private final Counter canonicalIdFallbackCounter;
     private final Counter spoolWriteFailureCounter;
     private final Timer publishLatencyTimer;
 
     public MicrometerPublishingMetrics(MeterRegistry registry) {
-        this.successCounter = Counter.builder("marketdata.publishing.events.success")
-                .description("Total market events successfully acknowledged by Kafka broker")
-                .register(registry);
+        for (PublishedEventType eventType : PublishedEventType.values()) {
+            successCounters.put(eventType, Counter.builder("marketdata.publishing.events.success")
+                    .description("Total market events successfully acknowledged by Kafka broker")
+                    .tag(EVENT_TYPE_TAG, eventType.tagValue())
+                    .register(registry));
 
-        this.failureCounter = Counter.builder("marketdata.publishing.events.failed")
-                .description("Total market events that encountered broker transport errors")
-                .register(registry);
+            failureCounters.put(eventType, Counter.builder("marketdata.publishing.events.failed")
+                    .description("Total market events that encountered broker transport errors")
+                    .tag(EVENT_TYPE_TAG, eventType.tagValue())
+                    .register(registry));
+        }
 
         this.droppedCounter = Counter.builder("marketdata.publishing.events.dropped")
                 .description("Total real-time ticks dropped due to open circuit breaker")
@@ -45,13 +53,13 @@ public class MicrometerPublishingMetrics implements PublishingMetricsRecorder {
     }
 
     @Override
-    public void recordPublishSuccess() {
-        successCounter.increment();
+    public void recordPublishSuccess(PublishedEventType eventType) {
+        successCounters.get(eventType).increment();
     }
 
     @Override
-    public void recordPublishFailed() {
-        failureCounter.increment();
+    public void recordPublishFailed(PublishedEventType eventType) {
+        failureCounters.get(eventType).increment();
     }
 
     @Override

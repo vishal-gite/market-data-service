@@ -24,6 +24,18 @@ public class OpenInterestSanityRule implements QualityRule {
 
     @Override
     public Optional<QualityViolationRecord> evaluate(NormalizedTick tick, TickSanityState previousState) {
+        // R13 fix: Open Interest must never be negative; reject regardless of prior state.
+        if (tick.openInterest() != null && tick.openInterest() < 0) {
+            return Optional.of(new QualityViolationRecord(
+                    QualityViolationType.NEGATIVE_OPEN_INTEREST,
+                    ValidationSeverity.CRITICAL,
+                    getName(),
+                    "Open Interest must not be negative",
+                    String.valueOf(tick.openInterest()),
+                    ">= 0"
+            ));
+        }
+
         if (previousState == null || previousState.openInterest() == 0 || tick.openInterest() == null) {
             return Optional.empty();
         }

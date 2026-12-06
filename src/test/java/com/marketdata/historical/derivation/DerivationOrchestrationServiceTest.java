@@ -1,0 +1,136 @@
+package com.marketdata.historical.derivation;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.model.MarketSessionState;
+import com.marketdata.calendar.model.TradingSessionWindow;
+import com.marketdata.calendar.service.TradingCalendarService;
+import com.marketdata.historical.dataset.DatasetProcessingJob;
+import com.marketdata.historical.dataset.DatasetProcessingJobService;
+import com.marketdata.historical.dataset.ProcessingJobStatus;
+import com.marketdata.historical.dataset.ProcessingJobType;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class DerivationOrchestrationServiceTest {
+
+    private final TradingCalendarService tradingCalendarService = mock(TradingCalendarService.class);
+    private final DerivationSessionBoundaryResolver sessionBoundaryResolver =
+            new DerivationSessionBoundaryResolver(tradingCalendarService);
+    private final FlinkRestClient flinkRestClient = mock(FlinkRestClient.class);
+    private final DatasetProcessingJobService processingJobService = mock(DatasetProcessingJobService.class);
+    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private final DerivationOrchestrationService orchestrationService = new DerivationOrchestrationService(
+            sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper);
+
+    @BeforeEach
+    void stubTradingDay() {
+        LocalDate date = LocalDate.of(2024, 6, 10);
+        when(tradingCalendarService.getSessionWindow(eq(date), any())).thenReturn(new TradingSessionWindow(
+                date, MarketSegment.NSE_EQUITY, MarketSessionState.CLOSED,
+                LocalTime.of(9, 0), LocalTime.of(9, 15), LocalTime.of(9, 15), LocalTime.of(15, 30),
+                LocalTime.of(16, 0), true));
+    }
+
+    @Test
+    void submitsANewBatchAndRecordsTheReturnedFlinkJobId() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null);
+        when(processingJobService.startOrResume(eq(ProcessingJobType.TIMEFRAME_DERIVATION), eq(null), anyString()))
+                .thenReturn(startedJob);
+        when(flinkRestClient.submitJob(anyString())).thenReturn("flink-job-1");
+
+        DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        assertThat(result).isEqualTo(startedJob);
+        verify(processingJobService).recordFlinkJobId(jobId, "flink-job-1");
+    }
+
+    @Test
+    void skipsResubmissionWhenTheBatchAlreadyHasAFlinkJobId() {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob alreadySubmitted = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "existing-flink-job", null);
+        when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(alreadySubmitted);
+
+        DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        assertThat(result).isEqualTo(alreadySubmitted);
+        verify(processingJobService, never()).recordFlinkJobId(any(), anyString());
+    }
+
+    @Test
+    void marksJobFailedAndRethrowsWhenFlinkSubmissionFails() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null);
+        when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(startedJob);
+        when(flinkRestClient.submitJob(anyString()))
+                .thenThrow(new FlinkRestClient.FlinkSubmissionException("boom"));
+
+        assertThatThrownBy(() -> orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M")))
+                .isInstanceOf(DerivationOrchestrationService.DerivationSubmissionException.class);
+
+        verify(processingJobService).fail(eq(jobId), anyString());
+    }
+
+    @Test
+    void throwsWhenScopeResolvesToZeroTradingDayTasks() {
+        LocalDate nonTradingDate = LocalDate.of(2024, 6, 9);
+        when(tradingCalendarService.getSessionWindow(eq(nonTradingDate), any()))
+                .thenReturn(TradingSessionWindow.closed(nonTradingDate, MarketSegment.NSE_EQUITY));
+
+        assertThatThrownBy(() -> orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE", nonTradingDate, nonTradingDate,
+                MarketSegment.NSE_EQUITY, List.of("PT5M")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void sameScopeProducesTheSameIdempotencyKeyAcrossSeparateInvocations() throws Exception {
+        when(processingJobService.startOrResume(any(), any(), anyString()))
+                .thenAnswer(invocation -> new DatasetProcessingJob(UUID.randomUUID(),
+                        ProcessingJobType.TIMEFRAME_DERIVATION, null, ProcessingJobStatus.RUNNING,
+                        invocation.getArgument(2), Instant.now(), null, null, null, null));
+        when(flinkRestClient.submitJob(anyString())).thenReturn("job-x");
+
+        orchestrationService.submitDerivationBatch(List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10), MarketSegment.NSE_EQUITY, List.of("PT5M"));
+        orchestrationService.submitDerivationBatch(List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10), MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        org.mockito.ArgumentCaptor<String> keyCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(processingJobService, org.mockito.Mockito.times(2))
+                .startOrResume(any(), any(), keyCaptor.capture());
+        List<String> keys = keyCaptor.getAllValues();
+        assertThat(keys.get(0)).isEqualTo(keys.get(1));
+    }
+}

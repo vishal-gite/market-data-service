@@ -43,6 +43,7 @@ public class ArchiveCandleRecord implements Serializable {
     private String sourceChunkId;
     private Instant ingestedAt;
     private String sourceSystem;
+    private Integer archiveSequence;
 
     public ArchiveCandleRecord() {
         // Required no-arg constructor for Flink's POJO serializer and Jackson.
@@ -214,6 +215,22 @@ public class ArchiveCandleRecord implements Serializable {
 
     public void setSourceSystem(String sourceSystem) {
         this.sourceSystem = sourceSystem;
+    }
+
+    /**
+     * Schema version 2 field (Phase 5.2): the deterministic tie-break ordinal used by the
+     * bounded derivation job to select the authoritative version of a candle when more than
+     * one archived row exists for the same (canonicalInstrumentId, interval, bucketStartTime)
+     * -- e.g. a backfill row (sequence 0) superseded by one or more live corrections (sequence
+     * 1, 2, ...). {@code null} for schema version 1 records (legacy, genuinely ambiguous;
+     * never fabricated).
+     */
+    public Integer getArchiveSequence() {
+        return archiveSequence;
+    }
+
+    public void setArchiveSequence(Integer archiveSequence) {
+        this.archiveSequence = archiveSequence;
     }
 
     @Override

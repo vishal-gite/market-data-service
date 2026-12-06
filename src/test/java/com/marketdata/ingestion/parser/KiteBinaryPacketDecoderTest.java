@@ -94,6 +94,23 @@ class KiteBinaryPacketDecoderTest {
         assertEquals(List.of(), decode(truncated));
     }
 
+    @Test
+    void unrecognizedPacketLengthInMiddleOfFrameDoesNotCorruptAdjacentValidPackets() {
+        // A 12-byte sub-packet (token + 2 unexpected ints) does not match any known
+        // Kite packet length (8/28/32/44/184/188), so it must be skipped without
+        // throwing and without discarding the valid LTP packets before/after it.
+        byte[] unknownLengthPacket = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
+                .putInt(999).putInt(1).putInt(2).array();
+
+        List<RawQuotePacket> decoded = decode(frame(ltpPacket(100, 1), unknownLengthPacket, ltpPacket(200, 2)));
+
+        assertEquals(2, decoded.size());
+        assertEquals(1L, decoded.get(0).instrumentToken());
+        assertEquals(100L, decoded.get(0).lastPricePaise());
+        assertEquals(2L, decoded.get(1).instrumentToken());
+        assertEquals(200L, decoded.get(1).lastPricePaise());
+    }
+
     private List<RawQuotePacket> decode(byte[] payload) {
         return decoder.decode(RawPacketEnvelope.wrap(payload, "test-connection"));
     }

@@ -101,6 +101,31 @@ class CanonicalInstrumentMappingServiceImplTest {
         assertThat(eventPublisher.events).hasSize(1);
     }
 
+    // R21 regression: lot-size (and other mutable operational fields) must not be frozen at
+    // first-registration values when a later re-sync reports an updated value for the same
+    // logical (identity-unchanged) contract.
+    @Test
+    void reRegistrationRefreshesMutableFieldsLikeLotSizeInsteadOfFreezingThem() {
+        CanonicalInstrumentAttributes original = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(22000), OptionType.CE);
+        MappingRegistrationResult first = service.registerMapping(request(ProviderName.KITE, "111", original));
+        UUID canonicalId = first.canonicalInstrument().canonicalInstrumentId();
+        assertThat(first.canonicalInstrument().lotSize()).isEqualTo(50);
+        assertTrue(first.isNewCanonicalInstrument());
+
+        CanonicalInstrumentAttributes revisedLotSize = new CanonicalInstrumentAttributes(
+                original.instrumentClass(), original.underlying(), original.expiryDate(), original.strikePrice(),
+                original.optionType(), original.exchange(), original.segment(), 75, original.tickSize(),
+                original.tradingSymbol(), original.contractValidFrom(), original.contractValidTo());
+        MappingRegistrationResult second = service.registerMapping(request(ProviderName.KITE, "111", revisedLotSize));
+
+        assertThat(second.canonicalInstrument().canonicalInstrumentId()).isEqualTo(canonicalId);
+        assertFalse(second.isNewCanonicalInstrument());
+        assertThat(second.canonicalInstrument().lotSize()).isEqualTo(75);
+        // The repository itself, not just the in-request result, must reflect the refreshed value.
+        assertThat(canonicalRepo.findById(canonicalId).orElseThrow().lotSize()).isEqualTo(75);
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "111", Instant.now())).contains(canonicalId);
+    }
+
     // 4. Invalid mapping.
     @Test
     void invalidMappingIsPersistedForAuditButNeverResolvable() {
@@ -167,6 +192,45 @@ class CanonicalInstrumentMappingServiceImplTest {
         mappingRepo.closeMapping(result.mapping().id(), past, MappingStatus.EXPIRED);
         assertThat(service.resolveCanonicalId(ProviderName.KITE, "256265", future)).isEmpty();
         assertThat(service.resolveCanonicalId(ProviderName.KITE, "256265", past.minusSeconds(1))).isEmpty();
+    }
+
+    // R5 regression: resolving a timestamp that predates a remap must return the OLD
+    // (now-superseded) canonical id, not empty and not the NEW one -- the exact point-in-time
+    // correctness gap found by the Pre-Phase-3 audit (resolveCanonicalId previously only ever
+    // consulted the currently-active mapping row).
+    @Test
+    void resolvingAsOfBeforeARemapReturnsTheSupersededCanonicalIdNotEmptyOrTheNewOne() {
+        CanonicalInstrumentAttributes optionA = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(22000), OptionType.CE);
+        CanonicalInstrumentAttributes optionB = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(23000), OptionType.CE);
+
+        MappingRegistrationResult first = service.registerMapping(request(ProviderName.KITE, "12345", optionA));
+        Instant beforeRemap = Instant.now();
+        // Ensure strictly-increasing timestamps so the historical window boundary is unambiguous.
+        try {
+            Thread.sleep(5);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        MappingRegistrationResult updated = service.registerMapping(request(ProviderName.KITE, "12345", optionB));
+
+        UUID oldCanonicalId = first.canonicalInstrument().canonicalInstrumentId();
+        UUID newCanonicalId = updated.canonicalInstrument().canonicalInstrumentId();
+        assertThat(oldCanonicalId).isNotEqualTo(newCanonicalId);
+
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "12345", beforeRemap)).contains(oldCanonicalId);
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "12345", Instant.now())).contains(newCanonicalId);
+    }
+
+    // R5 regression: a REVOKED historical mapping row must never resolve, even if its recorded
+    // validity window would otherwise cover the requested asOf timestamp.
+    @Test
+    void revokedHistoricalMappingNeverResolvesEvenIfItsValidityWindowCoversAsOf() {
+        MappingRegistrationResult result = service.registerMapping(request(ProviderName.KITE, "256265", niftyIndex()));
+        Instant asOfWithinOriginalWindow = result.mapping().effectiveFrom().plusSeconds(1);
+
+        mappingRepo.closeMapping(result.mapping().id(), Instant.now().plusSeconds(3600), MappingStatus.REVOKED);
+
+        assertThat(service.resolveCanonicalId(ProviderName.KITE, "256265", asOfWithinOriginalWindow)).isEmpty();
     }
 
     // 8. Concurrent mapping reads and updates.

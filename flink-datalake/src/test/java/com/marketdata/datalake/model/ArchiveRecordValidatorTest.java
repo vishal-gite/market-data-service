@@ -47,10 +47,28 @@ class ArchiveRecordValidatorTest {
     @Test
     void rejectsUnsupportedSchemaVersion() {
         ArchiveCandleRecord record = validRecord();
-        record.setSchemaVersion(2);
+        record.setSchemaVersion(3);
         Optional<String> reason = ArchiveRecordValidator.validate(record);
         assertThat(reason).isPresent();
         assertThat(reason.get()).contains("schemaVersion");
+    }
+
+    @Test
+    void acceptsSchemaVersion2WithArchiveSequence() {
+        ArchiveCandleRecord record = validRecord();
+        record.setSchemaVersion(2);
+        record.setArchiveSequence(3);
+        assertThat(ArchiveRecordValidator.validate(record)).isEmpty();
+    }
+
+    @Test
+    void rejectsNegativeArchiveSequence() {
+        ArchiveCandleRecord record = validRecord();
+        record.setSchemaVersion(2);
+        record.setArchiveSequence(-1);
+        Optional<String> reason = ArchiveRecordValidator.validate(record);
+        assertThat(reason).isPresent();
+        assertThat(reason.get()).contains("archiveSequence");
     }
 
     @Test

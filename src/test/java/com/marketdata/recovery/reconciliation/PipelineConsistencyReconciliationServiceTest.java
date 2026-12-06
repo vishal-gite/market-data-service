@@ -21,8 +21,8 @@ class PipelineConsistencyReconciliationServiceTest {
     void reportsNoSignificantGapWhenEveryQualityPassedTickIsFullyAccountedFor() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         Counter.builder("marketdata.quality.ticks.passed").register(registry).increment(1000);
-        Counter.builder("marketdata.publishing.events.success").register(registry).increment(950);
-        Counter.builder("marketdata.publishing.events.failed").register(registry).increment(30);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "tick").register(registry).increment(950);
+        Counter.builder("marketdata.publishing.events.failed").tag("event_type", "tick").register(registry).increment(30);
         Counter.builder("marketdata.publishing.events.dropped").register(registry).increment(20);
         Counter.builder("marketdata.persistence.listener.events.total").register(registry).increment(1000);
         Counter.builder("marketdata.persistence.db.inserted.total").register(registry).increment(1000);
@@ -43,7 +43,7 @@ class PipelineConsistencyReconciliationServiceTest {
         // this must NOT be flagged as a bug at a 1% tolerance for a 10,000-tick volume.
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         Counter.builder("marketdata.quality.ticks.passed").register(registry).increment(10_000);
-        Counter.builder("marketdata.publishing.events.success").register(registry).increment(10_000);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "tick").register(registry).increment(10_000);
         Counter.builder("marketdata.persistence.listener.events.total").register(registry).increment(10_000);
         Counter.builder("marketdata.persistence.db.inserted.total").register(registry).increment(9_950);
 
@@ -62,7 +62,7 @@ class PipelineConsistencyReconciliationServiceTest {
         // dropped -- a real, alertable gap, not routine buffering noise.
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         Counter.builder("marketdata.quality.ticks.passed").register(registry).increment(10_000);
-        Counter.builder("marketdata.publishing.events.success").register(registry).increment(9_500);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "tick").register(registry).increment(9_500);
         Counter.builder("marketdata.persistence.listener.events.total").register(registry).increment(9_500);
         Counter.builder("marketdata.persistence.db.inserted.total").register(registry).increment(9_500);
 
@@ -73,6 +73,34 @@ class PipelineConsistencyReconciliationServiceTest {
 
         assertEquals(500.0, snapshot.unexplainedPublishGap(), 0.0001);
         assertTrue(snapshot.hasSignificantUnexplainedGap(0.01));
+    }
+
+    @Test
+    void candleAndCorrectionPublishingNeverCreateAFalseTickPublishingGap() {
+        // Finding #3 regression test: every quality-passed tick is correctly published, but the
+        // shared marketdata.publishing.events.success counter also receives a much larger number
+        // of candle and candle-correction increments (as happens every minute in production,
+        // once per closed candle per instrument/timeframe plus any late corrections). Before the
+        // fix this manufactured an ever-growing negative "unexplainedPublishGap" even though no
+        // tick was ever lost.
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        Counter.builder("marketdata.quality.ticks.passed").register(registry).increment(1_000);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "tick").register(registry).increment(1_000);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "candle").register(registry).increment(5_000);
+        Counter.builder("marketdata.publishing.events.success").tag("event_type", "candle_correction").register(registry).increment(750);
+        Counter.builder("marketdata.publishing.events.failed").tag("event_type", "candle").register(registry).increment(40);
+        Counter.builder("marketdata.persistence.listener.events.total").register(registry).increment(1_000);
+        Counter.builder("marketdata.persistence.db.inserted.total").register(registry).increment(1_000);
+
+        PipelineConsistencyReconciliationService service =
+                new PipelineConsistencyReconciliationService(registry, 0.01);
+
+        PipelineConsistencySnapshot snapshot = service.computeSnapshot();
+
+        assertEquals(1_000.0, snapshot.publishSuccess(), 0.0001);
+        assertEquals(0.0, snapshot.publishFailed(), 0.0001);
+        assertEquals(0.0, snapshot.unexplainedPublishGap(), 0.0001);
+        assertFalse(snapshot.hasSignificantUnexplainedGap(0.01));
     }
 
     @Test

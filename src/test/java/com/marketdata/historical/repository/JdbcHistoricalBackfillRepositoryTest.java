@@ -19,7 +19,9 @@ class JdbcHistoricalBackfillRepositoryTest {
     @Test
     void historicalUpsertIsIdempotentAndDoesNotReplaceValidLiveCandles() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
         HistoricalCandleRecord candle = new HistoricalCandleRecord(
                 123L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
@@ -37,12 +39,65 @@ class JdbcHistoricalBackfillRepositoryTest {
         assertTrue(sql.getValue().contains("low_price = EXCLUDED.low_price"));
         assertTrue(sql.getValue().contains("data_source <> 'LIVE'"));
         assertTrue(sql.getValue().contains("is_synthetic = TRUE"));
+        assertTrue(sql.getValue().contains("canonical_instrument_id"));
+        assertTrue(sql.getValue().contains("COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)"));
+        verify(mappingService).resolveCanonicalId(com.marketdata.instrument.canonical.ProviderName.KITE, "123", bucket);
+    }
+
+    @Test
+    void historicalUpsertResolvesCanonicalIdAsOfTheCandleBucketAndNeverFabricatesAnUnresolvedMapping() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        java.util.UUID canonicalId = java.util.UUID.randomUUID();
+        Instant bucket = Instant.parse("2024-06-01T09:15:00Z");
+        when(mappingService.resolveCanonicalId(com.marketdata.instrument.canonical.ProviderName.DHAN, "999", bucket))
+                .thenReturn(java.util.Optional.of(canonicalId));
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        HistoricalCandleRecord mapped = new HistoricalCandleRecord(
+                999L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
+        );
+        HistoricalCandleRecord unresolvable = new HistoricalCandleRecord(
+                111L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
+        );
+
+        repository.batchUpsertHistoricalCandles(List.of(mapped, unresolvable));
+
+        var batchCaptor = org.mockito.ArgumentCaptor.forClass(MapSqlParameterSource[].class);
+        verify(jdbc).batchUpdate(anyString(), batchCaptor.capture());
+        MapSqlParameterSource[] batch = batchCaptor.getValue();
+        assertTrue(canonicalId.equals(batch[0].getValue("canonicalId")));
+        assertTrue(batch[1].getValue("canonicalId") == null);
+    }
+
+    @Test
+    void historicalUpsertLeavesCanonicalIdUnresolvedForAnUnrecognizedSourceProvider() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        Instant bucket = Instant.parse("2024-06-01T09:15:00Z");
+        HistoricalCandleRecord candle = new HistoricalCandleRecord(
+                777L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "UNKNOWN_PROVIDER"
+        );
+
+        repository.batchUpsertHistoricalCandles(List.of(candle));
+
+        var batchCaptor = org.mockito.ArgumentCaptor.forClass(MapSqlParameterSource[].class);
+        verify(jdbc).batchUpdate(anyString(), batchCaptor.capture());
+        assertTrue(batchCaptor.getValue()[0].getValue("canonicalId") == null);
+        verify(mappingService, org.mockito.Mockito.never()).resolveCanonicalId(any(), anyString(), any());
     }
 
     @Test
     void cancelJobOnlyTransitionsNonTerminalJobsAndReturnsWhetherItDidSo() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
         java.util.UUID jobId = java.util.UUID.randomUUID();
 
         when(jdbc.update(anyString(), any(MapSqlParameterSource.class))).thenReturn(1);

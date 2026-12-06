@@ -139,6 +139,7 @@ marketdata:
     stale-tick-threshold: 15s
     reconnect-backoff-min: 500ms
     reconnect-backoff-max: 10s
+    reconnect-max-attempts: 0
   historical:
     enabled: true
     default-interval: minute
@@ -246,6 +247,7 @@ marketdata:
     candles-corrected: marketdata.candles.corrected
     quality-dlq: marketdata.quality.dlq
     system-events: marketdata.system.events
+    dataset-manifest: marketdata.historical.dataset-manifest
 
 management:
   endpoints:

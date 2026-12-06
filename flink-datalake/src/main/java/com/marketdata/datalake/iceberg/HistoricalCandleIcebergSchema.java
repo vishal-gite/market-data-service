@@ -41,7 +41,8 @@ public final class HistoricalCandleIcebergSchema {
             Types.NestedField.required(17, "source_job_id", Types.StringType.get()),
             Types.NestedField.required(18, "source_chunk_id", Types.StringType.get()),
             Types.NestedField.required(19, "ingested_at", Types.TimestampType.withZone()),
-            Types.NestedField.required(20, "schema_version", Types.IntegerType.get())
+            Types.NestedField.required(20, "schema_version", Types.IntegerType.get()),
+            Types.NestedField.optional(21, "archive_sequence", Types.IntegerType.get())
     );
 
     private HistoricalCandleIcebergSchema() {

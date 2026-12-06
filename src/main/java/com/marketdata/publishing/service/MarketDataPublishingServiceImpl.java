@@ -4,8 +4,10 @@ import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
-import com.marketdata.instrument.canonical.ProviderName;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
+import com.marketdata.observability.tracing.KafkaTraceHeaders;
 import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
 import com.marketdata.publishing.kafka.KafkaTickEventPublisher;
 import com.marketdata.publishing.model.EventMetadata;
@@ -15,11 +17,14 @@ import com.marketdata.publishing.model.PublishReceipt;
 import com.marketdata.publishing.schema.MarketEventSchemaRegistry;
 import com.marketdata.observability.logging.MdcLoggingContext;
 import com.marketdata.observability.tracing.NumericTraceIdAllocator;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -35,8 +40,11 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
     private final MarketEventSchemaRegistry schemaRegistry;
     private final CandleRepository candleRepository;
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
+    private final LiveMarketDataProvider liveProvider;
     private final String instanceId;
     private final NumericTraceIdAllocator traceIdAllocator;
+    private final KafkaTemplate<String, Object> systemEventKafkaTemplate;
+    private final String systemEventsTopic;
 
     public MarketDataPublishingServiceImpl(
             KafkaTickEventPublisher tickPublisher,
@@ -44,22 +52,28 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             MarketEventSchemaRegistry schemaRegistry,
             CandleRepository candleRepository,
             CanonicalInstrumentIdResolver canonicalIdResolver,
+            LiveMarketDataProvider liveProvider,
             @Value("${spring.application.name:market-data-service}") String appName,
-            NumericTraceIdAllocator traceIdAllocator
+            NumericTraceIdAllocator traceIdAllocator,
+            @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> systemEventKafkaTemplate,
+            KafkaTopicProperties topicProperties
     ) {
         this.tickPublisher = tickPublisher;
         this.durablePublisher = durablePublisher;
         this.schemaRegistry = schemaRegistry;
         this.candleRepository = candleRepository;
         this.canonicalIdResolver = canonicalIdResolver;
+        this.liveProvider = liveProvider;
         this.instanceId = appName + "-" + System.getenv().getOrDefault("HOSTNAME", "node-1");
         this.traceIdAllocator = traceIdAllocator;
+        this.systemEventKafkaTemplate = systemEventKafkaTemplate;
+        this.systemEventsTopic = topicProperties.systemEvents();
     }
 
     @Override
     public CompletableFuture<PublishReceipt> publishNormalizedTick(NormalizedTick tick, String traceId) {
         String resolvedTraceId = resolveTraceId(traceId);
-        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, tick.instrumentToken()).orElse(null);
+        String canonicalId = canonicalIdResolver.resolve(liveProvider.current(), tick.instrumentToken()).orElse(null);
         EventMetadata metadata = EventMetadata.create(
                 EventType.TICK_NORMALIZED,
                 tick.instrumentToken(),
@@ -82,7 +96,7 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
 
         EventType eventType = resolveCandleEventType(candle.timeFrame());
         String resolvedTraceId = resolveTraceId(traceId);
-        String canonicalId = canonicalIdResolver.resolve(ProviderName.KITE, candle.instrumentToken()).orElse(null);
+        String canonicalId = canonicalIdResolver.resolve(liveProvider.current(), candle.instrumentToken()).orElse(null);
 
         EventMetadata metadata = EventMetadata.create(
                 eventType,
@@ -126,6 +140,14 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
     @Override
     public void publishSystemEvent(String eventName, Object payload) {
         log.info("Emitting system market event: {}", eventName);
+        ProducerRecord<String, Object> record = new ProducerRecord<>(systemEventsTopic, eventName, payload);
+        KafkaTraceHeaders.add(record.headers(), null);
+        systemEventKafkaTemplate.send(record)
+                .whenComplete((result, ex) -> {
+                    if (ex != null) {
+                        log.error("Failed to publish system event [{}] to Kafka topic: {}", eventName, systemEventsTopic, ex);
+                    }
+                });
     }
 
     private EventType resolveCandleEventType(TimeFrame timeFrame) {

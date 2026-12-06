@@ -6,6 +6,10 @@ import com.marketdata.connectivity.manager.WebSocketConnectionManager;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
 import com.marketdata.connectivity.websocket.KiteWebSocketClient;
+import com.marketdata.ingestion.model.RawTickType;
+import com.marketdata.normalization.model.EnrichedNormalizedEvent;
+import com.marketdata.normalization.model.NormalizationContext;
+import com.marketdata.normalization.model.PriceScaleSpec;
 import com.marketdata.normalization.model.TimestampSource;
 import com.marketdata.subscription.manager.SubscriptionCapacityManager;
 import com.marketdata.subscription.manager.SubscriptionModeResolver;
@@ -68,10 +72,17 @@ class SubscriptionServiceLifecycleTest {
                 eq(Set.of(101L)), eq(SubscriptionStatus.ACTIVE), anyString()
         );
 
-        service.onNormalizedTickReceived(new NormalizedTick(
-                101L, Instant.parse("2026-11-08T10:00:00Z"), new BigDecimal("12.34"),
-                1, 10L, new BigDecimal("12.34"), null, null, null, null,
-                TimestampSource.MISSING, null
+        service.onNormalizedMarketEvent(new EnrichedNormalizedEvent(
+                new NormalizedTick(
+                        101L, Instant.parse("2026-11-08T10:00:00Z"), new BigDecimal("12.34"),
+                        1, 10L, new BigDecimal("12.34"), null, null, null, null,
+                        TimestampSource.MISSING, null
+                ),
+                RawTickType.LTP, null, null, null, null, null, null, null,
+                new NormalizationContext(
+                        101L, null, PriceScaleSpec.STANDARD_PAISE, Instant.parse("2026-11-08T10:00:00Z"),
+                        null, TimestampSource.MISSING, 0
+                )
         ));
         verify(repository).recordObservation(
                 101L, Instant.parse("2026-11-08T10:00:00Z"), null

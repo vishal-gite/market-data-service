@@ -1,0 +1,53 @@
+package com.marketdata.historical.dataset;
+
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Persistence for {@code dataset_processing_jobs}. See
+ * {@code docs/service-1-phase5/DATABASE_AND_KAFKA_CONTRACTS.md} section 4.
+ */
+public interface DatasetProcessingJobRepository {
+
+    DatasetProcessingJob insertRunning(ProcessingJobType jobType, UUID researchDatasetId, String idempotencyKey);
+
+    Optional<DatasetProcessingJob> findByIdempotencyKey(String idempotencyKey);
+
+    Optional<DatasetProcessingJob> findById(UUID id);
+
+    /** Resets a previously {@code FAILED} job back to {@code RUNNING} for a retry attempt. */
+    DatasetProcessingJob resetToRunning(UUID id);
+
+    /**
+     * @return {@code true} if a row with this id was currently {@code RUNNING} and was
+     *         transitioned to {@code COMPLETED}; {@code false} if no such row exists or it was
+     *         not {@code RUNNING} (an invalid/foreign/already-terminal job id). Callers must
+     *         not treat a {@code false} result as a silent success.
+     */
+    boolean markCompleted(UUID id);
+
+    /**
+     * @return {@code true} if a row with this id was currently {@code RUNNING} and was
+     *         transitioned to {@code FAILED}; {@code false} otherwise (see {@link #markCompleted}).
+     */
+    boolean markFailed(UUID id, String failureReason);
+
+    /**
+     * Records the Flink cluster's job id for a submitted {@code RUNNING} job (p52-flink-orchestration
+     * duplicate-submission prevention / application-restart recovery: the poller resumes
+     * tracking this id rather than losing track of an in-flight Flink job).
+     *
+     * @return {@code true} if a currently {@code RUNNING} row with this id exists and was updated.
+     */
+    boolean recordFlinkJobId(UUID id, String flinkJobId);
+
+    /**
+     * Records the Iceberg snapshot id the job's derivation output was committed under, once
+     * Flink reports terminal success (reconciliation step before marking the row {@code COMPLETED}).
+     */
+    boolean recordProducedSnapshot(UUID id, long snapshotId);
+
+    /** All currently {@code RUNNING} jobs of the given type that have an in-flight Flink job id
+     * (i.e. have actually been submitted, not merely started/reserved) — the poller's work queue. */
+    java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType);
+}

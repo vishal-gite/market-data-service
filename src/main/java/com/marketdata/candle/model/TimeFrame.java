@@ -33,4 +33,14 @@ public enum TimeFrame {
     public int getSeconds() {
         return seconds;
     }
+
+    /** Resolves the enum constant whose {@link #getCode()} matches, e.g. {@code "5m"} -&gt; {@link #FIVE_MINUTE}. */
+    public static TimeFrame fromCode(String code) {
+        for (TimeFrame candidate : values()) {
+            if (candidate.code.equals(code)) {
+                return candidate;
+            }
+        }
+        throw new IllegalArgumentException("Unknown timeframe code: " + code);
+    }
 }

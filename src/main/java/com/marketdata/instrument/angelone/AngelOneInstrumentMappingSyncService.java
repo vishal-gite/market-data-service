@@ -9,6 +9,8 @@ import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.instrument.canonical.ValidationStatus;
 import com.marketdata.instrument.provider.AngelOneInstrumentProvider;
 import com.marketdata.instrument.provider.InstrumentProvider;
+import com.marketdata.instrument.snapshot.InstrumentMasterSnapshotRecorder;
+import com.marketdata.instrument.snapshot.NoOpInstrumentMasterSnapshotRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,22 +50,39 @@ public class AngelOneInstrumentMappingSyncService {
     private final CanonicalInstrumentMappingService mappingService;
     private final ApplicationProperties properties;
     private final InstrumentProvider instrumentProvider;
+    private final InstrumentMasterSnapshotRecorder snapshotRecorder;
     private final AtomicBoolean syncInProgress = new AtomicBoolean(false);
 
     @Autowired
     public AngelOneInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
                                                 ApplicationProperties properties,
-                                                @Qualifier("wsHttpClient") HttpClient httpClient) {
+                                                @Qualifier("wsHttpClient") HttpClient httpClient,
+                                                InstrumentMasterSnapshotRecorder snapshotRecorder) {
         this(mappingService, properties,
-                new AngelOneInstrumentProvider(properties.provider().angelOne().instrumentsUrl(), httpClient));
+                new AngelOneInstrumentProvider(properties.provider().angelOne().instrumentsUrl(), httpClient),
+                snapshotRecorder);
     }
 
     AngelOneInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
                                          ApplicationProperties properties,
                                          InstrumentProvider instrumentProvider) {
+        this(mappingService, properties, instrumentProvider, NoOpInstrumentMasterSnapshotRecorder.INSTANCE);
+    }
+
+    /**
+     * Phase 4 Batch 4.1: overload adding provider instrument-master snapshot archival,
+     * independent of canonical-mapping registration outcomes. The package-private 3-arg
+     * constructor above is preserved unchanged (delegating to a no-op recorder) so existing
+     * tests that call it directly are unaffected.
+     */
+    AngelOneInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
+                                         ApplicationProperties properties,
+                                         InstrumentProvider instrumentProvider,
+                                         InstrumentMasterSnapshotRecorder snapshotRecorder) {
         this.mappingService = mappingService;
         this.properties = properties;
         this.instrumentProvider = instrumentProvider;
+        this.snapshotRecorder = snapshotRecorder;
     }
 
     /** Syncs asynchronously after startup, only when the Angel One live feed is enabled. */
@@ -101,11 +120,18 @@ public class AngelOneInstrumentMappingSyncService {
         AtomicInteger registered = new AtomicInteger();
         AtomicInteger invalid = new AtomicInteger();
         AtomicInteger failed = new AtomicInteger();
+        AtomicInteger snapshotted = new AtomicInteger();
+        // Snapshot archival is strictly best-effort and secondary to canonical-mapping
+        // registration: nothing here is allowed to influence the registration outcome or
+        // abort parsing, even if the recorder implementation misbehaves.
+        InstrumentMasterSnapshotRecorder.SnapshotRecordingSession snapshotSession =
+                beginSnapshotSafely(ProviderName.ANGEL_ONE);
         AngelOneScripMasterParser.Stats stats = AngelOneScripMasterParser.parse(instrumentMaster, entry -> {
+            String providerInstrumentId = String.valueOf(entry.key().compositeToken());
             try {
                 MappingRegistrationResult result = mappingService.registerMapping(new MappingRegistrationRequest(
                         ProviderName.ANGEL_ONE,
-                        String.valueOf(entry.key().compositeToken()),
+                        providerInstrumentId,
                         entry.attributes(),
                         MappingSource.INSTRUMENT_MASTER_SYNC));
                 if (result.mapping().validationStatus() == ValidationStatus.VALID) {
@@ -118,11 +144,40 @@ public class AngelOneInstrumentMappingSyncService {
                     log.warn("Failed registering Angel One mapping for {}: {}", entry.key(), e.getMessage());
                 }
             }
+            recordSnapshotEntrySafely(snapshotSession, providerInstrumentId, entry.attributes());
+            snapshotted.incrementAndGet();
         });
+        completeSnapshotSafely(snapshotSession, snapshotted.get());
         SyncSummary summary = new SyncSummary(stats.rows(), registered.get(), invalid.get(), failed.get(),
                 stats.skippedUnsupported(), stats.skippedMalformed());
         log.info("Angel One instrument master mapping sync from {} complete: {}",
                 instrumentProvider.getSourceUrl(), summary);
         return summary;
+    }
+
+    private InstrumentMasterSnapshotRecorder.SnapshotRecordingSession beginSnapshotSafely(ProviderName provider) {
+        try {
+            return snapshotRecorder.beginSnapshot(provider);
+        } catch (RuntimeException e) {
+            log.warn("Instrument master snapshot recorder failed to start a run for {}; continuing without snapshot archival", provider, e);
+            return NoOpInstrumentMasterSnapshotRecorder.INSTANCE.beginSnapshot(provider);
+        }
+    }
+
+    private void recordSnapshotEntrySafely(InstrumentMasterSnapshotRecorder.SnapshotRecordingSession session,
+                                            String providerInstrumentId, com.marketdata.instrument.canonical.CanonicalInstrumentAttributes attributes) {
+        try {
+            session.record(providerInstrumentId, attributes);
+        } catch (RuntimeException e) {
+            log.warn("Instrument master snapshot recorder failed to record entry {}", providerInstrumentId, e);
+        }
+    }
+
+    private void completeSnapshotSafely(InstrumentMasterSnapshotRecorder.SnapshotRecordingSession session, int totalParsed) {
+        try {
+            session.complete(totalParsed);
+        } catch (RuntimeException e) {
+            log.warn("Instrument master snapshot recorder failed to finalize run", e);
+        }
     }
 }

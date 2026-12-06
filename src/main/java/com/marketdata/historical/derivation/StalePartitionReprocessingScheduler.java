@@ -1,0 +1,125 @@
+package com.marketdata.historical.derivation;
+
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.historical.dataset.DatasetProcessingJob;
+import com.marketdata.historical.dataset.StaleCandlePartition;
+import com.marketdata.historical.dataset.StaleCandlePartitionService;
+import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Batch 5.3: the automatic affected-partition reprocessing half of correction reconciliation.
+ * Claims each {@code PENDING_REPROCESS} {@link StaleCandlePartition} (rem-4.5 generation-aware
+ * claim semantics -- see {@link StaleCandlePartitionService#beginReprocessing}), resolves its
+ * canonical instrument identity, and submits a single-instrument/single-date derivation batch
+ * covering every target timeframe via the existing {@link DerivationOrchestrationService}
+ * (reused rather than duplicated, per the mandate's "reuse existing outbox/spool infrastructure"
+ * principle applied to the Flink submission infrastructure here). {@link DerivationJobStatusPoller}
+ * reconciles each submitted job's outcome back onto the claimed partition (see its class javadoc).
+ *
+ * <p>Unresolved/ambiguous canonical-identity lookups (rem-4.2) are left {@code PENDING_REPROCESS}
+ * (not claimed, not failed) and logged, so the next sweep retries once the mapping is resolvable
+ * -- consistent with {@code CanonicalInstrumentIdResolver}'s documented "miss is not an error"
+ * contract.</p>
+ */
+@Component
+public class StalePartitionReprocessingScheduler {
+
+    private static final Logger log = LoggerFactory.getLogger(StalePartitionReprocessingScheduler.class);
+
+    /** Every currently-supported derived timeframe (Batch 5.2/5.5), reprocessed together as one
+     * unit per corrected 1m partition. */
+    private static final List<String> ALL_TARGET_TIMEFRAME_CODES =
+            List.of("3m", "5m", "10m", "15m", "30m", "1h", "1d");
+
+    private final StaleCandlePartitionService staleCandlePartitionService;
+    private final CanonicalInstrumentIdResolver canonicalInstrumentIdResolver;
+    private final LiveMarketDataProvider liveMarketDataProvider;
+    private final DerivationOrchestrationService orchestrationService;
+    private final StalePartitionReprocessingLinkRepository linkRepository;
+    private final MarketSegment defaultSegment;
+
+    public StalePartitionReprocessingScheduler(
+            StaleCandlePartitionService staleCandlePartitionService,
+            CanonicalInstrumentIdResolver canonicalInstrumentIdResolver,
+            LiveMarketDataProvider liveMarketDataProvider,
+            DerivationOrchestrationService orchestrationService,
+            StalePartitionReprocessingLinkRepository linkRepository,
+            @Value("${marketdata.historical.derivation.reprocessing.default-segment:NSE_EQUITY}") String defaultSegment
+    ) {
+        this.staleCandlePartitionService = staleCandlePartitionService;
+        this.canonicalInstrumentIdResolver = canonicalInstrumentIdResolver;
+        this.liveMarketDataProvider = liveMarketDataProvider;
+        this.orchestrationService = orchestrationService;
+        this.linkRepository = linkRepository;
+        // NOTE: stale_candle_partitions is keyed only by (instrumentToken, tradingDate,
+        // timeframe) -- it does not carry a market segment. Every currently-live instrument is
+        // resolved against one configured default segment; if a second segment with its own
+        // trading calendar is ever onboarded to live correction processing, this scheduler must
+        // be revisited (flagged here deliberately, not silently assumed correct forever).
+        this.defaultSegment = MarketSegment.valueOf(defaultSegment);
+    }
+
+    @Scheduled(fixedDelayString = "${marketdata.historical.derivation.reprocessing.sweep-interval-ms:30000}")
+    public void reprocessPendingPartitions() {
+        List<StaleCandlePartition> pending = staleCandlePartitionService.findPendingReprocess();
+        if (pending.isEmpty()) {
+            return;
+        }
+        log.info("Stale-partition reprocessing sweep found {} pending partition(s).", pending.size());
+        for (StaleCandlePartition partition : pending) {
+            try {
+                reprocessOne(partition);
+            } catch (RuntimeException e) {
+                log.error("Unexpected error reprocessing stale partition instrumentToken={} tradingDate={}: {}",
+                        partition.instrumentToken(), partition.tradingDate(), e.getMessage(), e);
+            }
+        }
+    }
+
+    private void reprocessOne(StaleCandlePartition partition) {
+        Optional<String> canonicalInstrumentId = canonicalInstrumentIdResolver.resolve(
+                liveMarketDataProvider.current(), partition.instrumentToken());
+        if (canonicalInstrumentId.isEmpty()) {
+            log.warn("Cannot resolve canonical instrument id for stale partition instrumentToken={}; "
+                    + "leaving PENDING_REPROCESS for a later sweep (explicit unresolved-mapping classification, "
+                    + "per rem-4.2).", partition.instrumentToken());
+            return;
+        }
+
+        Optional<Long> claimedGeneration = staleCandlePartitionService.beginReprocessing(
+                partition.instrumentToken(), partition.tradingDate(), partition.timeframe());
+        if (claimedGeneration.isEmpty()) {
+            // Already claimed by a concurrent sweep/instance, or no longer PENDING_REPROCESS.
+            return;
+        }
+
+        try {
+            DatasetProcessingJob job = orchestrationService.submitDerivationBatch(
+                    List.of(canonicalInstrumentId.get()), liveMarketDataProvider.current().name(),
+                    partition.tradingDate(), partition.tradingDate(), defaultSegment, ALL_TARGET_TIMEFRAME_CODES);
+            linkRepository.insert(job.id(), partition.instrumentToken(), partition.tradingDate(),
+                    partition.timeframe(), claimedGeneration.get());
+            log.info("Submitted reprocessing batch for stale partition instrumentToken={} tradingDate={} "
+                            + "as dataset_processing_jobs id={} (claimedGeneration={})",
+                    partition.instrumentToken(), partition.tradingDate(), job.id(), claimedGeneration.get());
+        } catch (RuntimeException e) {
+            // Submission itself failed (not a Flink-side failure, which is handled by the
+            // poller) -- release the claim immediately so the next sweep retries, instead of
+            // leaving the partition stuck REPROCESSING with no job ever actually submitted.
+            log.error("Failed to submit reprocessing batch for stale partition instrumentToken={} tradingDate={}; "
+                    + "releasing claim for retry: {}", partition.instrumentToken(), partition.tradingDate(),
+                    e.getMessage(), e);
+            staleCandlePartitionService.abandonReprocessing(partition.instrumentToken(), partition.tradingDate(),
+                    partition.timeframe());
+        }
+    }
+}

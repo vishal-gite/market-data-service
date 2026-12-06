@@ -1,0 +1,279 @@
+package com.marketdata.historical.manifest;
+
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.candle.model.TimeFrame;
+import com.marketdata.config.application.ApplicationProperties;
+import com.marketdata.historical.controller.exception.HistoricalJobNotFoundException;
+import com.marketdata.historical.coverage.CoverageLedgerEntry;
+import com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService;
+import com.marketdata.historical.model.BackfillAuditRecord;
+import com.marketdata.historical.model.BackfillAuditRecordFactory;
+import com.marketdata.historical.model.BackfillChunkFailure;
+import com.marketdata.historical.model.BackfillJobProgress;
+import com.marketdata.historical.repository.HistoricalBackfillRepository;
+import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.ProviderName;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * Builds an MVP {@link DatasetManifest} (Capability I / Phase 3 Task 4.3) for a completed or
+ * in-progress historical backfill job, by projecting the already-persisted job/chunk state —
+ * never by re-deriving or fabricating data the job itself didn't produce.
+ *
+ * <p>Depends directly on {@link HistoricalBackfillRepository} rather than {@code
+ * HistoricalDataService} so this bean can be safely injected into {@code
+ * BackfillTaskCoordinator}/{@code BackfillWorker} (Batch 4.3 auto-publish hook) without creating
+ * a circular Spring bean dependency ({@code HistoricalDataServiceImpl} itself depends on {@code
+ * BackfillTaskCoordinator}).
+ *
+ * <p><b>Phase 4.3 reliability fix:</b> this is now the single owner of dataset-manifest
+ * publication ({@link #publishReliably(UUID)}), used by both the automatic {@code
+ * BackfillWorker} completion hook and the manual {@code POST /jobs/{jobId}/manifest/publish}
+ * endpoint, so the two paths can never diverge in assembly or deduplication rules. Publication
+ * intent is persisted via {@link DatasetManifestPublicationRepository} before the Kafka send is
+ * attempted, and the resulting success/failure is recorded asynchronously once the broker
+ * acknowledges (or fails to), so a crash or Kafka outage leaves a durable, recoverable record
+ * rather than a silently lost event — see {@link DatasetManifestPublicationRecoveryScheduler}
+ * for restart recovery.
+ */
+@Service
+public class DatasetManifestService {
+
+    private static final Logger log = LoggerFactory.getLogger(DatasetManifestService.class);
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+
+    private final HistoricalBackfillRepository repository;
+    private final CanonicalInstrumentMappingService canonicalMappingService;
+    private final ApplicationProperties properties;
+    private final HistoricalCoverageGapDetectionService coverageService;
+    private final KafkaDatasetManifestEventPublisher manifestEventPublisher;
+    private final DatasetManifestPublicationRepository publicationRepository;
+
+    public DatasetManifestService(
+            HistoricalBackfillRepository repository,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            ApplicationProperties properties
+    ) {
+        this(repository, canonicalMappingService, properties, null);
+    }
+
+    /**
+     * Overload accepting the Batch 4.3 coverage-ledger lookup used to populate {@link
+     * DatasetManifest#missingDataSummary()}. {@code null} is accepted and simply yields an
+     * {@link MissingDataEvaluationStatus#UNAVAILABLE} evaluation with an empty list, preserving
+     * the pre-4.3 manifest shape's data content.
+     */
+    public DatasetManifestService(
+            HistoricalBackfillRepository repository,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            ApplicationProperties properties,
+            HistoricalCoverageGapDetectionService coverageService
+    ) {
+        this(repository, canonicalMappingService, properties, coverageService, null, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Phase 4.3 reliability collaborators used by
+     * {@link #publishReliably(UUID)}. Both are accepted as {@code null} (used by every
+     * pre-reliability-fix constructor above) and simply make {@link #publishReliably(UUID)} a
+     * no-op, so {@link #buildManifest(UUID)} (used by {@code GET /jobs/{jobId}/manifest} and
+     * every pre-existing test) is entirely unaffected.
+     */
+    public DatasetManifestService(
+            HistoricalBackfillRepository repository,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            ApplicationProperties properties,
+            HistoricalCoverageGapDetectionService coverageService,
+            KafkaDatasetManifestEventPublisher manifestEventPublisher,
+            DatasetManifestPublicationRepository publicationRepository
+    ) {
+        this.repository = repository;
+        this.canonicalMappingService = canonicalMappingService;
+        this.properties = properties;
+        this.coverageService = coverageService;
+        this.manifestEventPublisher = manifestEventPublisher;
+        this.publicationRepository = publicationRepository;
+    }
+
+    public DatasetManifest buildManifest(UUID jobId) {
+        BackfillJobProgress job = repository.findJobById(jobId)
+                .orElseThrow(() -> new HistoricalJobNotFoundException("Historical backfill job not found: " + jobId));
+        List<BackfillChunkFailure> rejected = repository.findFailedChunks(jobId);
+        BackfillAuditRecord audit = BackfillAuditRecordFactory.from(job, rejected);
+
+        MarketSegment segment = job.derivative() ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
+        String providerCode = properties.provider().historicalSelection();
+        ProviderName providerName = "dhan".equalsIgnoreCase(providerCode) ? ProviderName.DHAN : ProviderName.KITE;
+        UUID canonicalInstrumentId = canonicalMappingService
+                .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), Instant.now())
+                .orElse(null);
+
+        DatasetCompletenessStatus status = DatasetCompletenessStatus.fromChunkCounts(
+                audit.chunksSucceeded(), audit.chunksFailed(), audit.chunksPending()
+        );
+        MissingDataEvaluation missingData = missingDataSummary(job);
+
+        return new DatasetManifest(
+                DatasetManifest.datasetIdFor(job.instrumentToken(), job.interval(), job.startTime(), job.endTime()),
+                1,
+                DatasetManifest.CURRENT_SCHEMA_VERSION,
+                job.jobId(),
+                job.instrumentToken(),
+                job.tradingSymbol(),
+                job.derivative(),
+                segment,
+                providerCode == null ? null : providerCode.toUpperCase(Locale.ROOT),
+                canonicalInstrumentId,
+                job.interval(),
+                job.startTime(),
+                job.endTime(),
+                audit.chunksSucceeded(),
+                audit.chunksFailed(),
+                audit.chunksPending(),
+                audit.candlesPersisted(),
+                status,
+                missingData.status(),
+                missingData.gaps(),
+                job.createdAt(),
+                Instant.now()
+        );
+    }
+
+    /**
+     * Reliably publishes the current manifest for {@code jobId} to Kafka, sharing identical
+     * assembly and deduplication rules between the automatic ({@code BackfillWorker}) and manual
+     * ({@code POST /jobs/{jobId}/manifest/publish}) call paths.
+     *
+     * <p><b>Logical publication identity</b> is {@code (jobId, datasetVersion, completenessStatus)}
+     * — deliberately not {@code jobId} alone, because a resumed job can legitimately pass through
+     * more than one terminal {@code completenessStatus} over its lifetime (e.g. {@code PARTIAL}
+     * then later {@code COMPLETE} after a resume), and each distinct outcome is a genuinely new
+     * logical publication worth recording. Re-publishing the *same* outcome (e.g. a retry after a
+     * Kafka failure, or the manual endpoint called after auto-publish already ran) reuses the same
+     * row and is recognized as a duplicate once that row reaches {@code PUBLISHED} — it is skipped,
+     * not re-sent.
+     *
+     * <p><b>Never throws.</b> Any failure (manifest build failure, publication-repository failure)
+     * is logged and reflected only in the returned {@link DatasetManifestPublicationOutcome}, so a
+     * manifest-publication problem can never affect the backfill job's own persisted outcome.
+     *
+     * <p><b>Limitation (documented, not hidden):</b> because the Kafka send is asynchronous and this
+     * method does not block on the broker ack, a crash between {@link
+     * DatasetManifestPublicationRepository#recordAttempt} and the Kafka ack leaves the row in
+     * {@code PENDING}; {@link DatasetManifestPublicationRecoveryScheduler} is responsible for
+     * retrying it after restart. If the Kafka send itself fully succeeds but the JVM crashes before
+     * the {@code markPublished} write lands, the row is retried on the next recovery pass and the
+     * same (deterministic, see {@link DatasetManifestEventFactory}) events are re-sent — this is an
+     * at-least-once guarantee, not exactly-once; consumers must already tolerate Kafka redelivery.
+     */
+    public DatasetManifestPublicationOutcome publishReliably(UUID jobId) {
+        if (manifestEventPublisher == null || publicationRepository == null) {
+            log.debug("Dataset manifest publication skipped for job {}: reliability collaborators not configured; "
+                    + "no durable publication tracking is available in this deployment.", jobId);
+            return DatasetManifestPublicationOutcome.NOT_CONFIGURED;
+        }
+        try {
+            DatasetManifest manifest = buildManifest(jobId);
+            return publishReliably(manifest);
+        } catch (RuntimeException e) {
+            log.warn("Dataset manifest publication attempt failed unexpectedly for job {}: {}", jobId, e.getMessage(), e);
+            return DatasetManifestPublicationOutcome.ERROR;
+        }
+    }
+
+    private DatasetManifestPublicationOutcome publishReliably(DatasetManifest manifest) {
+        UUID jobId = manifest.jobId();
+        int datasetVersion = manifest.datasetVersion();
+        DatasetCompletenessStatus completenessStatus = manifest.completenessStatus();
+
+        Optional<DatasetManifestPublicationRecord> existing =
+                publicationRepository.find(jobId, datasetVersion, completenessStatus);
+        if (existing.isPresent() && existing.get().status() == DatasetManifestPublicationStatus.PUBLISHED) {
+            log.info("Skipping duplicate dataset manifest publication for job {} (datasetVersion={}, "
+                            + "completenessStatus={}): already published (attempt {}).",
+                    jobId, datasetVersion, completenessStatus, existing.get().attemptCount());
+            return DatasetManifestPublicationOutcome.ALREADY_PUBLISHED;
+        }
+
+        publicationRepository.recordAttempt(jobId, datasetVersion, completenessStatus, manifest.datasetId());
+        List<CompletableFuture<Void>> futures = manifestEventPublisher.publish(manifest);
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).whenComplete((ignored, ex) -> {
+            try {
+                if (ex == null) {
+                    publicationRepository.markPublished(jobId, datasetVersion, completenessStatus);
+                    log.info("Dataset manifest publication confirmed for job {} (datasetVersion={}, completenessStatus={})",
+                            jobId, datasetVersion, completenessStatus);
+                } else {
+                    publicationRepository.markFailed(jobId, datasetVersion, completenessStatus, ex.getMessage());
+                    log.error("Dataset manifest publication failed for job {} (datasetVersion={}, completenessStatus={}); "
+                                    + "left PENDING retry for the recovery scheduler.",
+                            jobId, datasetVersion, completenessStatus, ex);
+                }
+            } catch (RuntimeException recordingFailure) {
+                // The publication-state write itself failed (e.g. DB unavailable at exactly the
+                // wrong moment). Never allowed to propagate: the Kafka send's own outcome above
+                // is unaffected, and the row remains eligible for the next recovery sweep either
+                // way (it is still PENDING from recordAttempt, or stale from a prior attempt).
+                log.error("Failed to record dataset manifest publication outcome for job {} (datasetVersion={}, "
+                                + "completenessStatus={}); the recovery scheduler will re-evaluate this row.",
+                        jobId, datasetVersion, completenessStatus, recordingFailure);
+            }
+        });
+        return DatasetManifestPublicationOutcome.PUBLISH_ATTEMPTED;
+    }
+
+    /**
+     * Rebuilds and re-attempts publication for a job whose prior publication attempt is still
+     * {@code PENDING} or {@code FAILED}. Used only by {@link DatasetManifestPublicationRecoveryScheduler}.
+     * The manifest is rebuilt fresh from current job/coverage state rather than replaying a stored
+     * snapshot, consistent with this service's "never fabricate, always project current truth"
+     * contract — the job's own persisted outcome does not change after it reaches a terminal
+     * state, so the rebuilt manifest's {@code completenessStatus} will match the original row's key.
+     */
+    DatasetManifestPublicationOutcome retryPublication(UUID jobId) {
+        return publishReliably(jobId);
+    }
+
+    /**
+     * Looks up actual reconciled coverage gaps (Batch 4.2 ledger) for this job's instrument,
+     * timeframe and date range, and reports whether that lookup was actually possible. Never
+     * fabricates data and never throws: an unavailable coverage service or lookup failure yields
+     * {@link MissingDataEvaluationStatus#UNAVAILABLE} with an empty list — which callers must not
+     * interpret as "no gaps found" (see {@link MissingDataEvaluationStatus}).
+     */
+    private MissingDataEvaluation missingDataSummary(BackfillJobProgress job) {
+        if (coverageService == null) {
+            return new MissingDataEvaluation(MissingDataEvaluationStatus.UNAVAILABLE, List.of());
+        }
+        try {
+            TimeFrame timeframe = TimeFrame.fromCode(job.interval().getTimeFrameCode());
+            LocalDate from = job.startTime().atZone(MARKET_ZONE).toLocalDate();
+            LocalDate to = job.endTime().atZone(MARKET_ZONE).toLocalDate();
+            List<CoverageLedgerEntry> gaps = coverageService.findGaps(job.instrumentToken(), timeframe, from, to);
+            List<DatasetManifestGap> manifestGaps = gaps.stream()
+                    .map(gap -> new DatasetManifestGap(
+                            gap.tradingDate(), gap.status(), gap.candleCount(), gap.expectedCandleCount()
+                    ))
+                    .toList();
+            return new MissingDataEvaluation(MissingDataEvaluationStatus.EVALUATED, manifestGaps);
+        } catch (RuntimeException e) {
+            log.warn("Coverage gap lookup failed while building manifest for job {}: missing-data status marked "
+                            + "UNAVAILABLE rather than assumed clean: {}", job.jobId(), e.getMessage(), e);
+            return new MissingDataEvaluation(MissingDataEvaluationStatus.UNAVAILABLE, List.of());
+        }
+    }
+
+    private record MissingDataEvaluation(MissingDataEvaluationStatus status, List<DatasetManifestGap> gaps) {
+    }
+}

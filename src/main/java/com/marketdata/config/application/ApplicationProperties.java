@@ -267,7 +267,10 @@ public record ApplicationProperties(
     public record Health(
             @NotNull Duration staleTickThreshold,
             @NotNull Duration reconnectBackoffMin,
-            @NotNull Duration reconnectBackoffMax
+            @NotNull Duration reconnectBackoffMax,
+            // 0 (or absent/unset) means unlimited consecutive reconnect attempts, preserving the
+            // pre-Phase-1 behaviour exactly unless an operator explicitly opts into a cap.
+            int reconnectMaxAttempts
     ) {}
 
     public record Historical(

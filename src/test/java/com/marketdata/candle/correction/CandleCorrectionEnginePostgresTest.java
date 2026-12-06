@@ -79,6 +79,8 @@ class CandleCorrectionEnginePostgresTest {
                     data_source TEXT,
                     source_provider TEXT,
                     source_updated_at TIMESTAMPTZ,
+                    canonical_instrument_id UUID,
+                    correction_sequence INT NOT NULL DEFAULT 0,
                     PRIMARY KEY (bucket, instrument_token, timeframe)
                 )
                 """);
@@ -102,12 +104,17 @@ class CandleCorrectionEnginePostgresTest {
                 """, Timestamp.from(Instant.parse("2026-11-11T06:59:00Z")),
                 501L, TimeFrame.ONE_MINUTE.getCode());
 
+        com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver canonicalIdResolver =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver.class);
         repository = org.mockito.Mockito.spy(new JdbcCandleRepository(
-                new NamedParameterJdbcTemplate(dataSource)
+                new NamedParameterJdbcTemplate(dataSource), canonicalIdResolver,
+                new com.marketdata.instrument.canonical.LiveMarketDataProvider()
         ));
         CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
-        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher);
+        com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository outboxRepository =
+                mock(com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository.class);
+        CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
         ProxyFactory proxyFactory = new ProxyFactory(engine);
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new TransactionInterceptor(
@@ -127,7 +134,7 @@ class CandleCorrectionEnginePostgresTest {
                 bucket.plusSeconds(30), TimestampSource.EXCHANGE_WIRE
         );
         doThrow(new IllegalStateException("injected candle update failure"))
-                .when(repository).upsert(org.mockito.ArgumentMatchers.any());
+                .when(repository).applyCorrection(org.mockito.ArgumentMatchers.any());
 
         assertThrows(IllegalStateException.class, () -> transactionalEngine.handleLateArrivingTick(tick, key));
 

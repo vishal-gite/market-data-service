@@ -5,6 +5,7 @@ import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.backfill.BackfillTaskCoordinator;
 import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.model.BackfillAuditRecord;
+import com.marketdata.historical.model.BackfillAuditRecordFactory;
 import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.HistoricalCandleRecord;
@@ -104,18 +105,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         BackfillJobProgress job = repository.findJobById(jobId)
                 .orElseThrow(() -> new HistoricalJobNotFoundException("Historical backfill job not found: " + jobId));
         List<BackfillChunkFailure> rejected = repository.findFailedChunks(jobId);
-        int pendingChunks = Math.max(job.totalChunks() - job.completedChunks() - rejected.size(), 0);
-        return new BackfillAuditRecord(
-                job.jobId(),
-                job.instrumentToken(),
-                job.totalChunks(),
-                job.completedChunks(),
-                rejected.size(),
-                pendingChunks,
-                job.totalCandlesPersisted(),
-                job.state(),
-                rejected
-        );
+        return BackfillAuditRecordFactory.from(job, rejected);
     }
 
     @Override

@@ -19,7 +19,7 @@ public final class HistoricalTestProperties {
                 new ApplicationProperties.Ingestion(1, 1024, Duration.ofSeconds(5), Duration.ofSeconds(2), 256, Duration.ofMillis(50)),
                 new ApplicationProperties.Buffer(500, Duration.ofSeconds(1)),
                 new ApplicationProperties.Health(
-                        Duration.ofSeconds(15), Duration.ofMillis(500), Duration.ofSeconds(10)
+                        Duration.ofSeconds(15), Duration.ofMillis(500), Duration.ofSeconds(10), 0
                 ),
                 new ApplicationProperties.Historical(
                         true,

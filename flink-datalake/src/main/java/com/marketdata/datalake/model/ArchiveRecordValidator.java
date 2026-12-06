@@ -25,8 +25,8 @@ public final class ArchiveRecordValidator {
         if (record.getSchemaVersion() <= 0) {
             return Optional.of("missing or non-positive schemaVersion");
         }
-        if (record.getSchemaVersion() > 1) {
-            return Optional.of("unsupported schemaVersion " + record.getSchemaVersion() + " (this job only understands version 1)");
+        if (record.getSchemaVersion() > 2) {
+            return Optional.of("unsupported schemaVersion " + record.getSchemaVersion() + " (this job only understands versions 1-2)");
         }
         if (isBlank(record.getCanonicalInstrumentId())) {
             return Optional.of("missing canonicalInstrumentId (never archiving unmapped instruments)");
@@ -69,6 +69,9 @@ public final class ArchiveRecordValidator {
         }
         if (isBlank(record.getSourceJobId()) || isBlank(record.getSourceChunkId())) {
             return Optional.of("missing sourceJobId/sourceChunkId (every archived record must be traceable to its backfill job and chunk)");
+        }
+        if (record.getArchiveSequence() != null && record.getArchiveSequence() < 0) {
+            return Optional.of("negative archiveSequence");
         }
         if (isBlank(record.getRecordId())) {
             return Optional.of("missing recordId");

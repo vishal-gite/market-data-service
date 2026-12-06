@@ -5,6 +5,7 @@ import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.normalization.model.TimestampSource;
 import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
 import com.marketdata.publishing.dlq.PublishingDlqHandler;
+import com.marketdata.publishing.metrics.PublishedEventType;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.EventMetadata;
 import com.marketdata.publishing.model.EventType;
@@ -86,7 +87,7 @@ class KafkaTickEventPublisherTest {
                 "00-000000000000000000000000499602d2-[0-9a-f]{16}-01"));
         assertSame(envelope, sentRecord.value());
         assertEquals(17L, receipt.offset());
-        verify(metrics).recordPublishSuccess();
+        verify(metrics).recordPublishSuccess(PublishedEventType.TICK);
     }
 
     @Test
@@ -187,6 +188,6 @@ class KafkaTickEventPublisherTest {
                 () -> publisher.publish(envelope).join());
 
         verify(dlqHandler).routeToFallback(org.mockito.ArgumentMatchers.eq(envelope), any(Throwable.class));
-        verify(metrics).recordPublishFailed();
+        verify(metrics).recordPublishFailed(PublishedEventType.TICK);
     }
 }

@@ -8,6 +8,10 @@ import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.model.HistoricalCoverage;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.ProviderName;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -24,10 +28,17 @@ import java.util.*;
 @Repository
 public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepository {
 
-    private final NamedParameterJdbcTemplate jdbcTemplate;
+    private static final Logger log = LoggerFactory.getLogger(JdbcHistoricalBackfillRepository.class);
 
-    public JdbcHistoricalBackfillRepository(NamedParameterJdbcTemplate jdbcTemplate) {
+    private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final CanonicalInstrumentMappingService canonicalMappingService;
+
+    public JdbcHistoricalBackfillRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            CanonicalInstrumentMappingService canonicalMappingService
+    ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.canonicalMappingService = canonicalMappingService;
     }
 
     private static final RowMapper<BackfillJobProgress> JOB_ROW_MAPPER = new RowMapper<>() {
@@ -282,10 +293,10 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
             INSERT INTO market_candles_1m (
                 bucket, instrument_token, timeframe, open_price, high_price, low_price,
                 close_price, volume, open_interest, tick_count, is_closed, is_synthetic,
-                data_source, source_provider, source_updated_at
+                data_source, source_provider, source_updated_at, canonical_instrument_id
             ) VALUES (
                 :bucket, :token, :tf, :open, :high, :low,
-                :close, :volume, :oi, 1, TRUE, FALSE, 'HISTORICAL', :provider, NOW()
+                :close, :volume, :oi, 1, TRUE, FALSE, 'HISTORICAL', :provider, NOW(), :canonicalId
             )
             ON CONFLICT (bucket, instrument_token, timeframe) DO UPDATE SET
                 open_price = EXCLUDED.open_price,
@@ -298,13 +309,22 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                 is_synthetic = FALSE,
                 data_source = 'HISTORICAL',
                 source_provider = EXCLUDED.source_provider,
-                source_updated_at = NOW()
+                source_updated_at = NOW(),
+                canonical_instrument_id = COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)
             WHERE market_candles_1m.data_source <> 'LIVE'
                OR market_candles_1m.is_synthetic = TRUE
         """;
 
         List<MapSqlParameterSource> batch = new ArrayList<>(candles.size());
         for (HistoricalCandleRecord c : candles) {
+            // Phase 3 (R6): resolve canonical identity point-in-time (asOf the candle's own
+            // bucket, not "now") using the same R5-fixed resolveCanonicalId(asOf) path used by
+            // HistoricalArchiveEventPublisher -- this is the historically-correct resolution,
+            // honoring mapping validity windows for expired/remapped contracts rather than the
+            // current-only in-memory cache used on the live-publish path. A cache/mapping miss,
+            // or an unrecognized sourceProvider value, leaves the column NULL rather than
+            // fabricating identity.
+            UUID canonicalId = resolveHistoricalCanonicalId(c);
             MapSqlParameterSource params = new MapSqlParameterSource()
                     .addValue("bucket", Timestamp.from(c.bucketStartTime()))
                     .addValue("token", c.instrumentToken())
@@ -315,11 +335,34 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                     .addValue("close", c.close())
                     .addValue("volume", c.volume())
                     .addValue("oi", c.openInterest(), Types.BIGINT)
-                    .addValue("provider", c.sourceProvider());
+                    .addValue("provider", c.sourceProvider())
+                    .addValue("canonicalId", canonicalId, Types.OTHER);
             batch.add(params);
         }
 
         jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
+    }
+
+    /**
+     * Resolves canonical instrument identity for a historical candle as-of its own bucket
+     * time, never fabricating an identity for an unmapped or ambiguous (provider, token).
+     * {@code sourceProvider} values come from {@link HistoricalCandleRecord#sourceProvider()}
+     * (e.g. "KITE", "DHAN"); any value that is not a recognized {@link ProviderName} is treated
+     * as unresolved rather than throwing, so a malformed/unexpected provider tag never aborts
+     * an entire backfill batch.
+     */
+    private UUID resolveHistoricalCanonicalId(HistoricalCandleRecord c) {
+        ProviderName provider;
+        try {
+            provider = ProviderName.valueOf(c.sourceProvider());
+        } catch (IllegalArgumentException | NullPointerException e) {
+            log.warn("Unrecognized sourceProvider '{}' for historical candle token {} -- "
+                    + "leaving canonical_instrument_id unresolved", c.sourceProvider(), c.instrumentToken());
+            return null;
+        }
+        return canonicalMappingService
+                .resolveCanonicalId(provider, String.valueOf(c.instrumentToken()), c.bucketStartTime())
+                .orElse(null);
     }
 
     @Override

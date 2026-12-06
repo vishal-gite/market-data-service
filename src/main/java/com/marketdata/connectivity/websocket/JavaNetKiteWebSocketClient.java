@@ -89,8 +89,13 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
                 .subprotocols("binary")
                 .buildAsync(uri, listener)
                 .thenAccept(ws -> {
-                    connection.setSocket(ws);
-                    stateManager.transitionState(connection, ConnectionState.CONNECTED, "Handshake successful");
+                    // Synchronized to pair with ConnectionHealthMonitorImpl's matching synchronized
+                    // re-validation block: prevents the health monitor from aborting this brand-new
+                    // socket based on a stale liveness observation of the connection's previous one.
+                    synchronized (connection) {
+                        connection.setSocket(ws);
+                        stateManager.transitionState(connection, ConnectionState.CONNECTED, "Handshake successful");
+                    }
                 })
                 .exceptionally(ex -> {
                     log.error("Failed to establish WebSocket handshake with Kite at {}", wsBaseUrl, ex);

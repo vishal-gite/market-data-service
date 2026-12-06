@@ -29,13 +29,13 @@ public final class ArchiveRowTableSchema {
                 Types.STRING, Types.STRING, Types.STRING, Types.LONG, Types.STRING, Types.STRING,
                 Types.STRING, Types.STRING, Types.INSTANT, Types.INSTANT, Types.BIG_DEC,
                 Types.BIG_DEC, Types.BIG_DEC, Types.BIG_DEC, Types.LONG, Types.LONG, Types.STRING,
-                Types.STRING, Types.INSTANT, Types.INT
+                Types.STRING, Types.INSTANT, Types.INT, Types.INT
             },
             new String[] {
                 "record_id", "canonical_instrument_id", "provider", "provider_instrument_token",
                 "exchange", "segment", "trading_symbol", "candle_interval", "bucket_start_time",
                 "bucket_end_time", "open", "high", "low", "close", "volume", "open_interest",
-                "source_job_id", "source_chunk_id", "ingested_at", "schema_version"
+                "source_job_id", "source_chunk_id", "ingested_at", "schema_version", "archive_sequence"
             });
 
     public static final TableSchema SCHEMA = TableSchema.builder()
@@ -59,6 +59,7 @@ public final class ArchiveRowTableSchema {
             .field("source_chunk_id", DataTypes.STRING().notNull())
             .field("ingested_at", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6).notNull())
             .field("schema_version", DataTypes.INT().notNull())
+            .field("archive_sequence", DataTypes.INT())
             .build();
 
     private ArchiveRowTableSchema() {

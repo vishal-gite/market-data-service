@@ -34,4 +34,11 @@ public final class MetricConstants {
     // prior doc identified, but it must not be mislabeled as a Kafka-consumer-group metric.
     public static final String PERSISTENCE_LISTENER_EVENTS_TOTAL = "marketdata.persistence.listener.events.total";
     public static final String PERSISTENCE_DB_INSERTED_TOTAL = "marketdata.persistence.db.inserted.total";
+
+    // Finding #3 remediation: marketdata.publishing.events.success/failed are each incremented
+    // by three different publishers (tick, candle, candle-correction). Tagging by event_type
+    // lets the reconciliation service compare the tick-only qualityPassed counter against the
+    // tick-only slice of publish success/failure, instead of an aggregate that structurally
+    // produces a false "gap" every time a candle or correction is also published.
+    public static final String PUBLISHED_EVENT_TYPE_TAG = "event_type";
 }

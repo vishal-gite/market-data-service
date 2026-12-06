@@ -1,9 +1,12 @@
 package com.marketdata.historical.archive;
 
+import com.marketdata.candle.model.CandleBar;
+import com.marketdata.candle.model.CandleCorrectionRecord;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.instrument.canonical.CanonicalInstrument;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
 import com.marketdata.instrument.canonical.CanonicalInstrumentRepository;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.instrument.canonical.ProviderName;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,19 +47,22 @@ public class HistoricalArchiveEventPublisher {
     private final CanonicalInstrumentMappingService mappingService;
     private final CanonicalInstrumentRepository canonicalInstrumentRepository;
     private final HistoricalArchiveSpooler spooler;
+    private final LiveMarketDataProvider liveProvider;
 
     public HistoricalArchiveEventPublisher(
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
             com.marketdata.config.kafka.KafkaTopicProperties topicProperties,
             CanonicalInstrumentMappingService mappingService,
             CanonicalInstrumentRepository canonicalInstrumentRepository,
-            HistoricalArchiveSpooler spooler
+            HistoricalArchiveSpooler spooler,
+            LiveMarketDataProvider liveProvider
     ) {
         this.kafkaTemplate = kafkaTemplate;
         this.archiveTopic = topicProperties.historicalArchive();
         this.mappingService = mappingService;
         this.canonicalInstrumentRepository = canonicalInstrumentRepository;
         this.spooler = spooler;
+        this.liveProvider = liveProvider;
     }
 
     /**
@@ -67,7 +73,7 @@ public class HistoricalArchiveEventPublisher {
         try {
             ProviderName provider = ProviderName.valueOf(candle.sourceProvider());
             Optional<UUID> canonicalId = mappingService.resolveCanonicalId(
-                    provider, String.valueOf(candle.instrumentToken()), Instant.now());
+                    provider, String.valueOf(candle.instrumentToken()), candle.bucketStartTime());
 
             if (canonicalId.isEmpty()) {
                 log.warn("Skipping data-lake archive publish for provider={} token={}: no canonical mapping resolved. "
@@ -107,10 +113,93 @@ public class HistoricalArchiveEventPublisher {
                     sourceJobId,
                     sourceChunkId,
                     Instant.now(),
-                    HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL
+                    HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL,
+                    0
             );
 
-            kafkaTemplate.send(archiveTopic, instrument.canonicalInstrumentId().toString(), event)
+            send(event, instrument.canonicalInstrumentId().toString(), sourceJobId, sourceChunkId);
+        } catch (Exception e) {
+            // Defensive catch-all: a data-lake publishing problem must never propagate into
+            // the backfill chunk loop and fail an otherwise-successful historical fetch.
+            log.error("Unexpected error publishing historical archive event for token={} job={} chunk={}",
+                    candle.instrumentToken(), sourceJobId, sourceChunkId, e);
+        }
+    }
+
+    /**
+     * Publishes a live-path corrected candle for data-lake archival (Phase 5.2, closing the
+     * gap identified in {@code PHASE_5_2_DATA_CONSISTENCY_CORRECTIONS.md} section 0: prior to
+     * this method, {@link #publishCandle} was only ever invoked from the historical backfill
+     * path, so live-ingested corrections never reached Iceberg at all).
+     *
+     * <p>Reuses the exact same canonical-identity-as-of-{@code bucketStartTime} resolution and
+     * fire-and-forget spool/replay guarantees as {@link #publishCandle}. There is no real
+     * backfill job/chunk behind a live correction, so {@link HistoricalArchiveRecord#sourceJobId}
+     * uses the fixed {@link HistoricalArchiveRecord#LIVE_CORRECTION_PSEUDO_JOB_ID} sentinel and
+     * {@code sourceChunkId} carries the correction's own stable {@code correctionId} for
+     * traceability back to {@code candle_corrections}.</p>
+     *
+     * <p>Must be called only after the correction's database transaction has committed -- see
+     * {@code CandleCorrectionPublishingListener}, an {@code AFTER_COMMIT} listener.</p>
+     */
+    public void publishCorrectedCandle(CandleBar correctedCandle, CandleCorrectionRecord correctionRecord) {
+        UUID sourceJobId = HistoricalArchiveRecord.LIVE_CORRECTION_PSEUDO_JOB_ID;
+        UUID sourceChunkId = correctionRecord.correctionId();
+        try {
+            ProviderName provider = liveProvider.current();
+            Optional<UUID> canonicalId = mappingService.resolveCanonicalId(
+                    provider, String.valueOf(correctedCandle.instrumentToken()), correctedCandle.bucketStartTime());
+
+            if (canonicalId.isEmpty()) {
+                log.warn("Skipping data-lake archive publish for corrected candle token={}: no canonical mapping "
+                                + "resolved. Never fabricating identity; correction remains durable in TimescaleDB.",
+                        correctedCandle.instrumentToken());
+                return;
+            }
+
+            Optional<CanonicalInstrument> canonicalInstrument = canonicalInstrumentRepository.findById(canonicalId.get());
+            if (canonicalInstrument.isEmpty()) {
+                log.warn("Skipping corrected-candle archive publish: mapping resolved to canonical id {} but no "
+                                + "canonical instrument row exists for it (token={}).",
+                        canonicalId.get(), correctedCandle.instrumentToken());
+                return;
+            }
+
+            CanonicalInstrument instrument = canonicalInstrument.get();
+            HistoricalArchiveRecord event = new HistoricalArchiveRecord(
+                    HistoricalArchiveRecord.CURRENT_SCHEMA_VERSION,
+                    UUID.randomUUID(),
+                    instrument.canonicalInstrumentId().toString(),
+                    provider.name(),
+                    correctedCandle.instrumentToken(),
+                    instrument.exchange(),
+                    instrument.segment(),
+                    instrument.tradingSymbol(),
+                    correctedCandle.timeFrame().name(),
+                    correctedCandle.bucketStartTime(),
+                    correctedCandle.bucketEndTime(),
+                    correctedCandle.open(),
+                    correctedCandle.high(),
+                    correctedCandle.low(),
+                    correctedCandle.close(),
+                    correctedCandle.volume(),
+                    correctedCandle.openInterest(),
+                    sourceJobId,
+                    sourceChunkId,
+                    Instant.now(),
+                    HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_CORRECTION,
+                    correctionRecord.correctionSequence()
+            );
+
+            send(event, instrument.canonicalInstrumentId().toString(), sourceJobId, sourceChunkId);
+        } catch (Exception e) {
+            log.error("Unexpected error publishing corrected-candle archive event for token={} correctionId={}",
+                    correctedCandle.instrumentToken(), sourceChunkId, e);
+        }
+    }
+
+    private void send(HistoricalArchiveRecord event, String canonicalInstrumentId, UUID sourceJobId, UUID sourceChunkId) {
+        kafkaTemplate.send(archiveTopic, canonicalInstrumentId, event)
                     .whenComplete((result, ex) -> {
                         if (ex != null) {
                             boolean spooled = spooler.spool(event);
@@ -118,21 +207,15 @@ public class HistoricalArchiveEventPublisher {
                                 log.error("Failed to publish historical archive event for canonical instrument {} "
                                                 + "(job={}, chunk={}); durably spooled to disk for retry by "
                                                 + "HistoricalArchiveSpoolReplayEngine.",
-                                        instrument.canonicalInstrumentId(), sourceJobId, sourceChunkId, ex);
+                                        canonicalInstrumentId, sourceJobId, sourceChunkId, ex);
                             } else {
                                 log.error("CRITICAL: failed to publish historical archive event for canonical "
                                                 + "instrument {} (job={}, chunk={}) AND the fallback disk spool also "
                                                 + "failed. Data-lake archival for this candle will be permanently "
                                                 + "missing; TimescaleDB remains the durable source of record.",
-                                        instrument.canonicalInstrumentId(), sourceJobId, sourceChunkId, ex);
+                                        canonicalInstrumentId, sourceJobId, sourceChunkId, ex);
                             }
                         }
                     });
-        } catch (Exception e) {
-            // Defensive catch-all: a data-lake publishing problem must never propagate into
-            // the backfill chunk loop and fail an otherwise-successful historical fetch.
-            log.error("Unexpected error publishing historical archive event for token={} job={} chunk={}",
-                    candle.instrumentToken(), sourceJobId, sourceChunkId, e);
-        }
     }
 }

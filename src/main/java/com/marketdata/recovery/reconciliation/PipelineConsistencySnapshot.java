@@ -17,6 +17,7 @@ public record PipelineConsistencySnapshot(
         double qualityPassed,
         double qualityQuarantined,
         double qualityDuplicates,
+        /* tick-tagged slice only (finding #3) -- see PipelineConsistencyReconciliationService */
         double publishSuccess,
         double publishFailed,
         double publishDropped,

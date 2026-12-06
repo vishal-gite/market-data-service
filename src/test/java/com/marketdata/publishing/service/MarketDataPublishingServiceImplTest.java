@@ -3,20 +3,30 @@ package com.marketdata.publishing.service;
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
+import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
 import com.marketdata.publishing.kafka.KafkaTickEventPublisher;
 import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.publishing.schema.MarketEventSchemaRegistry;
 import com.marketdata.observability.tracing.NumericTraceIdAllocator;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.slf4j.MDC;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.concurrent.ExecutionException;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,6 +38,9 @@ import java.util.concurrent.CompletableFuture;
 
 class MarketDataPublishingServiceImplTest {
 
+    private static final KafkaTopicProperties TOPIC_PROPERTIES =
+            new KafkaTopicProperties("ticks", "candles1m", "quality-dlq", "system-events");
+
     @Test
     void continuesActiveTraceForFinalizedCandleWhenNoExplicitTraceIsProvided() {
         KafkaDurableEventPublisher durablePublisher = mock(KafkaDurableEventPublisher.class);
@@ -37,8 +50,11 @@ class MarketDataPublishingServiceImplTest {
                 mock(MarketEventSchemaRegistry.class),
                 mock(CandleRepository.class),
                 mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
                 "test",
-                mock(NumericTraceIdAllocator.class)
+                mock(NumericTraceIdAllocator.class),
+                mock(KafkaTemplate.class),
+                TOPIC_PROPERTIES
         );
         when(durablePublisher.publish(any())).thenReturn(CompletableFuture.completedFuture(null));
         Instant start = Instant.parse("2026-11-12T04:00:00Z");
@@ -70,8 +86,11 @@ class MarketDataPublishingServiceImplTest {
                 schemaRegistry,
                 candleRepository,
                 mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
                 "test",
-                mock(NumericTraceIdAllocator.class)
+                mock(NumericTraceIdAllocator.class),
+                mock(KafkaTemplate.class),
+                TOPIC_PROPERTIES
         );
         Instant start = Instant.parse("2026-11-12T04:00:00Z");
         CandleBar synthetic = CandleBar.createSyntheticGap(
@@ -86,5 +105,59 @@ class MarketDataPublishingServiceImplTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service.publishFinalizedCandle(synthetic, "synthetic-test"));
         verify(durablePublisher, never()).publish(any());
+    }
+
+    @Test
+    void publishSystemEventActuallySendsToTheConfiguredSystemEventsKafkaTopic() {
+        KafkaTemplate<String, Object> systemEventKafkaTemplate = mock(KafkaTemplate.class);
+        RecordMetadata recordMetadata =
+                new RecordMetadata(new TopicPartition("system-events", 0), 0L, 0, 0L, 0, 0);
+        when(systemEventKafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, recordMetadata)));
+        MarketDataPublishingServiceImpl service = new MarketDataPublishingServiceImpl(
+                mock(KafkaTickEventPublisher.class),
+                mock(KafkaDurableEventPublisher.class),
+                mock(MarketEventSchemaRegistry.class),
+                mock(CandleRepository.class),
+                mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
+                "test",
+                mock(NumericTraceIdAllocator.class),
+                systemEventKafkaTemplate,
+                TOPIC_PROPERTIES
+        );
+
+        service.publishSystemEvent("MARKET_PAUSED", "payload");
+
+        ArgumentCaptor<ProducerRecord<String, Object>> captor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(systemEventKafkaTemplate).send(captor.capture());
+        ProducerRecord<String, Object> sentRecord = captor.getValue();
+        assertEquals("system-events", sentRecord.topic());
+        assertEquals("MARKET_PAUSED", sentRecord.key());
+        assertEquals("payload", sentRecord.value());
+    }
+
+    @Test
+    void publishSystemEventLogsButDoesNotThrowWhenKafkaSendFails() throws ExecutionException, InterruptedException {
+        KafkaTemplate<String, Object> systemEventKafkaTemplate = mock(KafkaTemplate.class);
+        CompletableFuture<SendResult<String, Object>> failedFuture = new CompletableFuture<>();
+        failedFuture.completeExceptionally(new RuntimeException("broker unavailable"));
+        when(systemEventKafkaTemplate.send(any(ProducerRecord.class))).thenReturn(failedFuture);
+        MarketDataPublishingServiceImpl service = new MarketDataPublishingServiceImpl(
+                mock(KafkaTickEventPublisher.class),
+                mock(KafkaDurableEventPublisher.class),
+                mock(MarketEventSchemaRegistry.class),
+                mock(CandleRepository.class),
+                mock(CanonicalInstrumentIdResolver.class),
+                new LiveMarketDataProvider(),
+                "test",
+                mock(NumericTraceIdAllocator.class),
+                systemEventKafkaTemplate,
+                TOPIC_PROPERTIES
+        );
+
+        service.publishSystemEvent("MARKET_PAUSED", "payload");
+
+        verify(systemEventKafkaTemplate).send(any(ProducerRecord.class));
     }
 }

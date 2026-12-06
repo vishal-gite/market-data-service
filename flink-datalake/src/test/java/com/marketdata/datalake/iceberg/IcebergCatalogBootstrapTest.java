@@ -67,7 +67,7 @@ class IcebergCatalogBootstrapTest {
     @Test
     void bootstrapCreatesNamespaceAndTableIdempotently() {
         Table table = IcebergCatalogBootstrap.bootstrapTable(catalog);
-        assertThat(table.schema().columns()).hasSize(20);
+        assertThat(table.schema().columns()).hasSize(21);
         assertThat(table.spec().fields()).hasSize(1);
 
         // Calling bootstrap again must not fail and must load the same table (idempotent).

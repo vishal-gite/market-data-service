@@ -4,6 +4,7 @@ import com.marketdata.candle.model.CandleCorrectionRecord;
 import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.publishing.circuitbreaker.PublisherCircuitBreaker;
 import com.marketdata.publishing.dlq.PublishingDlqHandler;
+import com.marketdata.publishing.metrics.PublishedEventType;
 import com.marketdata.publishing.metrics.PublishingMetricsRecorder;
 import com.marketdata.publishing.model.MarketEventEnvelope;
 import com.marketdata.publishing.model.PublishReceipt;
@@ -80,7 +81,7 @@ public class KafkaCandleCorrectionEventPublisher implements KafkaEventPublisher<
 
             if (ex != null) {
                 circuitBreaker.recordFailure();
-                metrics.recordPublishFailed();
+                metrics.recordPublishFailed(PublishedEventType.CANDLE_CORRECTION);
                 log.error("CRITICAL: Failed to publish candle correction event to Kafka topic [{}]! Spooling to disk.",
                         targetTopic, ex);
                 dlqHandler.routeToFallback(envelope, ex);
@@ -88,7 +89,7 @@ public class KafkaCandleCorrectionEventPublisher implements KafkaEventPublisher<
             }
 
             circuitBreaker.recordSuccess();
-            metrics.recordPublishSuccess();
+            metrics.recordPublishSuccess(PublishedEventType.CANDLE_CORRECTION);
 
             var metadata = result.getRecordMetadata();
             return new PublishReceipt(

@@ -14,6 +14,8 @@ import com.marketdata.historical.model.HistoricalCoverage;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.historical.service.HistoricalDataService;
 import com.marketdata.historical.backfill.MultiInstrumentBackfillEngine;
+import com.marketdata.historical.manifest.DatasetManifest;
+import com.marketdata.historical.manifest.DatasetManifestService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -30,17 +32,20 @@ public class HistoricalController {
     private final CandleRepository candleRepository;
     private final MultiInstrumentBackfillEngine backfillEngine;
     private final HistoricalBackfillRepository historicalRepository;
+    private final DatasetManifestService datasetManifestService;
 
     public HistoricalController(
             HistoricalDataService historicalDataService,
             CandleRepository candleRepository,
             MultiInstrumentBackfillEngine backfillEngine,
-            HistoricalBackfillRepository historicalRepository
+            HistoricalBackfillRepository historicalRepository,
+            DatasetManifestService datasetManifestService
     ) {
         this.historicalDataService = historicalDataService;
         this.candleRepository = candleRepository;
         this.backfillEngine = backfillEngine;
         this.historicalRepository = historicalRepository;
+        this.datasetManifestService = datasetManifestService;
     }
 
     @PostMapping("/backfill/discover")
@@ -111,6 +116,18 @@ public class HistoricalController {
         historicalDataService.getJobStatus(jobId)
                 .orElseThrow(() -> new HistoricalJobNotFoundException("Historical backfill job not found: " + jobId));
         return ResponseEntity.ok(historicalRepository.findFailedChunks(jobId));
+    }
+
+    @GetMapping("/jobs/{jobId}/manifest")
+    public ResponseEntity<DatasetManifest> getManifest(@PathVariable UUID jobId) {
+        return ResponseEntity.ok(datasetManifestService.buildManifest(jobId));
+    }
+
+    @PostMapping("/jobs/{jobId}/manifest/publish")
+    public ResponseEntity<DatasetManifest> publishManifest(@PathVariable UUID jobId) {
+        DatasetManifest manifest = datasetManifestService.buildManifest(jobId);
+        datasetManifestService.publishReliably(jobId);
+        return ResponseEntity.accepted().body(manifest);
     }
 
     @GetMapping("/coverage/{instrumentToken}")

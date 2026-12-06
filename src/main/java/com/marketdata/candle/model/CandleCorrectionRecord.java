@@ -11,5 +11,6 @@ public record CandleCorrectionRecord(
         CandleBar originalCandle,
         CandleBar correctedCandle,
         String reason,
-        Instant appliedAt
+        Instant appliedAt,
+        int correctionSequence
 ) {}
