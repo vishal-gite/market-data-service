@@ -29,6 +29,19 @@ import org.apache.iceberg.jdbc.JdbcCatalog;
  * snapshot, or {@code SNAPSHOT_ID=NONE} if the table has never been written to (an empty Iceberg
  * table has a null current snapshot) -- deliberately not JSON, to keep the caller's parsing
  * trivial and avoid a Jackson version dependency on the caller side entirely.</p>
+ *
+ * <p><b>Task 1.5 / resolve-latest mode</b>: invoked as {@code SnapshotInspector resolve-latest
+ * <id1> <id2> ...}, resolves which of the given candidate snapshot ids is logically newest using
+ * each snapshot's real Iceberg {@code sequenceNumber()} -- Iceberg guarantees this is strictly
+ * increasing with every table commit (format-version 2), unlike the numeric {@code snapshot-id}
+ * value itself, which Iceberg assigns essentially at random
+ * ({@code SnapshotIdGeneratorUtil}/{@code ThreadLocalRandom}) and carries no ordering guarantee
+ * whatsoever. Comparing raw snapshot ids to determine "latest" (as {@code
+ * RevisionSnapshotResolver} previously did via {@code max(snapshotId)}) is therefore a
+ * correctness bug, not merely an unlikely edge case. Prints {@code SNAPSHOT_ID=<id>} for the
+ * winning candidate, or exits non-zero with a stderr message if any candidate id no longer
+ * resolves to a snapshot in the table (e.g. expired by maintenance) -- never silently falls back
+ * to numeric comparison.</p>
  */
 public final class SnapshotInspector {
 
@@ -40,6 +53,17 @@ public final class SnapshotInspector {
         JdbcCatalog catalog = IcebergCatalogBootstrap.createCatalog(icebergConfig);
         Table table = catalog.loadTable(TableIdentifier.of(
                 HistoricalCandleIcebergSchema.NAMESPACE, HistoricalCandleIcebergSchema.TABLE_NAME));
+
+        if (args.length > 0 && "resolve-latest".equals(args[0])) {
+            long[] candidateIds = new long[args.length - 1];
+            for (int i = 1; i < args.length; i++) {
+                candidateIds[i - 1] = Long.parseLong(args[i]);
+            }
+            long resolved = resolveLatestBySequenceNumber(table, candidateIds);
+            System.out.println("SNAPSHOT_ID=" + resolved);
+            return;
+        }
+
         Long snapshotId = currentSnapshotId(table);
         System.out.println("SNAPSHOT_ID=" + (snapshotId == null ? "NONE" : snapshotId));
     }
@@ -47,5 +71,34 @@ public final class SnapshotInspector {
     /** Extracted for direct unit testing without a subprocess. */
     static Long currentSnapshotId(Table table) {
         return table.currentSnapshot() == null ? null : table.currentSnapshot().snapshotId();
+    }
+
+    /**
+     * Resolves which of {@code candidateIds} is logically newest using each snapshot's real
+     * Iceberg {@code sequenceNumber()} (strictly increasing with every commit), not the raw
+     * snapshot id value (see class javadoc). Fails fast (never silently substitutes/guesses) if
+     * a candidate id no longer resolves to a snapshot in the table, or if the candidate list is
+     * empty.
+     */
+    static long resolveLatestBySequenceNumber(Table table, long[] candidateIds) {
+        if (candidateIds.length == 0) {
+            throw new IllegalArgumentException("resolve-latest requires at least one candidate snapshot id");
+        }
+        long bestId = candidateIds[0];
+        Long bestSequenceNumber = null;
+        for (long candidateId : candidateIds) {
+            org.apache.iceberg.Snapshot snapshot = table.snapshot(candidateId);
+            if (snapshot == null) {
+                throw new IllegalStateException(
+                        "Candidate snapshot id " + candidateId + " no longer exists in table "
+                                + table.name() + " (expired by maintenance?); cannot resolve a trustworthy pin.");
+            }
+            long sequenceNumber = snapshot.sequenceNumber();
+            if (bestSequenceNumber == null || sequenceNumber > bestSequenceNumber) {
+                bestSequenceNumber = sequenceNumber;
+                bestId = candidateId;
+            }
+        }
+        return bestId;
     }
 }

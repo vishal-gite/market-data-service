@@ -76,6 +76,61 @@ public class IcebergSnapshotInspectorClient {
         }
     }
 
+    /**
+     * Resolves which of {@code candidateSnapshotIds} is logically newest in the table's real
+     * commit ancestry (via Iceberg's strictly-increasing {@code sequenceNumber()}), rather than
+     * by raw numeric snapshot-id comparison, which carries no ordering guarantee whatsoever (see
+     * {@code SnapshotInspector} class javadoc / Task 1.5 / KI-09).
+     *
+     * @return the resolved snapshot id, or empty if the jar is missing, a candidate id no longer
+     *          resolves to a snapshot in the table, the subprocess timed out/failed, or the
+     *          candidate list is empty. Callers must treat empty as a hard failure (never
+     *          silently fall back to numeric comparison).
+     */
+    public Optional<Long> resolveLatest(java.util.List<Long> candidateSnapshotIds) {
+        if (candidateSnapshotIds.isEmpty()) {
+            log.warn("resolveLatest called with an empty candidate list");
+            return Optional.empty();
+        }
+        if (candidateSnapshotIds.size() == 1) {
+            return Optional.of(candidateSnapshotIds.get(0));
+        }
+        if (!Files.exists(Path.of(jarPath))) {
+            log.warn("Iceberg snapshot inspector jar not found at {}; cannot resolve latest among {} candidates.",
+                    jarPath, candidateSnapshotIds.size());
+            return Optional.empty();
+        }
+        try {
+            java.util.List<String> command = new java.util.ArrayList<>(
+                    java.util.List.of("java", "-cp", jarPath, INSPECTOR_MAIN_CLASS, "resolve-latest"));
+            candidateSnapshotIds.forEach(id -> command.add(String.valueOf(id)));
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(false);
+            Process process = pb.start();
+            String stdout = readFully(process.getInputStream());
+            String stderr = readFully(process.getErrorStream());
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log.warn("Iceberg snapshot inspector (resolve-latest) timed out after {}s", timeoutSeconds);
+                return Optional.empty();
+            }
+            if (process.exitValue() != 0) {
+                log.warn("Iceberg snapshot inspector (resolve-latest) exited with code {}: stderr={}",
+                        process.exitValue(), stderr);
+                return Optional.empty();
+            }
+            return parseSnapshotId(stdout);
+        } catch (IOException e) {
+            log.warn("Failed to invoke Iceberg snapshot inspector (resolve-latest): {}", e.getMessage());
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for Iceberg snapshot inspector (resolve-latest)");
+            return Optional.empty();
+        }
+    }
+
     static Optional<Long> parseSnapshotId(String stdout) {
         for (String line : stdout.lines().toList()) {
             String trimmed = line.trim();

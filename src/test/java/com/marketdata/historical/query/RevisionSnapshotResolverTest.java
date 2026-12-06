@@ -13,6 +13,7 @@ import com.marketdata.historical.dataset.ResearchDatasetConstituentRepository;
 import com.marketdata.historical.dataset.ResearchDatasetRevision;
 import com.marketdata.historical.dataset.ResearchDatasetRevisionRepository;
 import com.marketdata.historical.dataset.RevisionStatus;
+import com.marketdata.historical.derivation.IcebergSnapshotInspectorClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -37,19 +38,23 @@ class RevisionSnapshotResolverTest {
     private ResearchDatasetRevisionRepository revisionRepository;
     private ResearchDatasetConstituentRepository constituentRepository;
     private DatasetProcessingJobRepository processingJobRepository;
+    private IcebergSnapshotInspectorClient snapshotInspectorClient;
     private RevisionSnapshotResolver resolver;
 
     private final UUID datasetId = UUID.randomUUID();
     private final UUID revisionId = UUID.randomUUID();
     private final UUID instrumentId = UUID.randomUUID();
     private final UUID sourceJobId = UUID.randomUUID();
+    private final UUID secondSourceJobId = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
         revisionRepository = mock(ResearchDatasetRevisionRepository.class);
         constituentRepository = mock(ResearchDatasetConstituentRepository.class);
         processingJobRepository = mock(DatasetProcessingJobRepository.class);
-        resolver = new RevisionSnapshotResolver(revisionRepository, constituentRepository, processingJobRepository);
+        snapshotInspectorClient = mock(IcebergSnapshotInspectorClient.class);
+        resolver = new RevisionSnapshotResolver(
+                revisionRepository, constituentRepository, processingJobRepository, snapshotInspectorClient);
     }
 
     private ResearchDatasetRevision publishedRevision() {
@@ -65,8 +70,14 @@ class RevisionSnapshotResolverTest {
                 ConstituentAvailabilityStatus.AVAILABLE, sourceJobId, null, 375);
     }
 
+    private ResearchDatasetConstituent constituent(LocalDate tradingDate, UUID sourceJobIdForRow) {
+        return new ResearchDatasetConstituent(
+                2L, revisionId, 123L, instrumentId, "1m", tradingDate,
+                ConstituentAvailabilityStatus.AVAILABLE, sourceJobIdForRow, null, 375);
+    }
+
     @Test
-    void resolvesMaxSnapshotIdAcrossMatchingConstituents() {
+    void resolvesTheSoleSnapshotIdWithoutInvokingTheInspectorWhenOnlyOneSourceJobContributes() {
         when(revisionRepository.findById(revisionId)).thenReturn(Optional.of(publishedRevision()));
         when(constituentRepository.findByRevision(revisionId)).thenReturn(
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
@@ -81,6 +92,51 @@ class RevisionSnapshotResolverTest {
         assertThat(resolution.isEmpty()).isFalse();
         assertThat(resolution.pinnedSnapshotId()).isEqualTo(777L);
         assertThat(resolution.matchingConstituents()).hasSize(1);
+        org.mockito.Mockito.verifyNoInteractions(snapshotInspectorClient);
+    }
+
+    @Test
+    void resolvesTheTrueLatestSnapshotViaTheInspectorWhenMultipleSourceJobsContribute() {
+        // Task 1.5 / KI-09: when two distinct source-job snapshot ids exist, the resolver must
+        // defer to the inspector's sequence-number-based resolution rather than numeric max().
+        when(revisionRepository.findById(revisionId)).thenReturn(Optional.of(publishedRevision()));
+        when(constituentRepository.findByRevision(revisionId)).thenReturn(List.of(
+                constituent(LocalDate.of(2024, 1, 2), sourceJobId),
+                constituent(LocalDate.of(2024, 1, 3), secondSourceJobId)));
+        when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
+                new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null)));
+        when(processingJobRepository.findById(secondSourceJobId)).thenReturn(Optional.of(
+                new DatasetProcessingJob(secondSourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
+                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null)));
+        // Numerically smaller id (500) is the true latest per sequence number -- proves the
+        // resolver is not simply taking max().
+        when(snapshotInspectorClient.resolveLatest(List.of(500L, 999L))).thenReturn(Optional.of(500L));
+
+        RevisionSnapshotResolver.Resolution resolution = resolver.resolve(
+                datasetId, revisionId, instrumentId, "1m",
+                Instant.parse("2024-01-02T00:00:00Z"), Instant.parse("2024-01-04T00:00:00Z"));
+
+        assertThat(resolution.pinnedSnapshotId()).isEqualTo(500L);
+    }
+
+    @Test
+    void throwsIcebergQueryFailedWhenTheInspectorCannotResolveMultipleCandidates() {
+        when(revisionRepository.findById(revisionId)).thenReturn(Optional.of(publishedRevision()));
+        when(constituentRepository.findByRevision(revisionId)).thenReturn(List.of(
+                constituent(LocalDate.of(2024, 1, 2), sourceJobId),
+                constituent(LocalDate.of(2024, 1, 3), secondSourceJobId)));
+        when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
+                new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 999L, null)));
+        when(processingJobRepository.findById(secondSourceJobId)).thenReturn(Optional.of(
+                new DatasetProcessingJob(secondSourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
+                        ProcessingJobStatus.COMPLETED, "key2", Instant.now(), Instant.now(), null, "flink-2", 500L, null)));
+        when(snapshotInspectorClient.resolveLatest(List.of(500L, 999L))).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> resolver.resolve(datasetId, revisionId, instrumentId, "1m",
+                Instant.parse("2024-01-02T00:00:00Z"), Instant.parse("2024-01-04T00:00:00Z")))
+                .isInstanceOf(IcebergQueryFailedException.class);
     }
 
     @Test

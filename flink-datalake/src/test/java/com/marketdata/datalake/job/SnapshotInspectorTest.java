@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SnapshotInspectorTest {
 
@@ -44,10 +45,73 @@ class SnapshotInspectorTest {
     @Test
     void returnsTheCurrentSnapshotIdAfterACommit() throws Exception {
         Table table = bootstrapTable();
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row(table, "CANON-1")));
+        table.refresh();
+
+        Long snapshotId = SnapshotInspector.currentSnapshotId(table);
+        assertThat(snapshotId).isNotNull();
+        assertThat(snapshotId).isEqualTo(table.currentSnapshot().snapshotId());
+    }
+
+    @Test
+    void resolveLatestBySequenceNumberPicksTheNewerCommitRegardlessOfArgumentOrder() throws Exception {
+        // Task 1.5 / KI-09: Iceberg assigns snapshot-id essentially at random, not
+        // chronologically, so "latest" must be determined by sequenceNumber(), never by
+        // comparing the raw ids. Exercise both argument orderings to prove the result does not
+        // depend on array position or numeric id magnitude.
+        Table table = bootstrapTable();
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row(table, "CANON-1")));
+        table.refresh();
+        long firstSnapshotId = table.currentSnapshot().snapshotId();
+
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row(table, "CANON-2")));
+        table.refresh();
+        long secondSnapshotId = table.currentSnapshot().snapshotId();
+
+        assertThat(SnapshotInspector.resolveLatestBySequenceNumber(table,
+                new long[] {firstSnapshotId, secondSnapshotId})).isEqualTo(secondSnapshotId);
+        assertThat(SnapshotInspector.resolveLatestBySequenceNumber(table,
+                new long[] {secondSnapshotId, firstSnapshotId})).isEqualTo(secondSnapshotId);
+    }
+
+    @Test
+    void resolveLatestBySequenceNumberReturnsTheSoleCandidateUnchanged() throws Exception {
+        Table table = bootstrapTable();
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row(table, "CANON-1")));
+        table.refresh();
+        long snapshotId = table.currentSnapshot().snapshotId();
+
+        assertThat(SnapshotInspector.resolveLatestBySequenceNumber(table, new long[] {snapshotId}))
+                .isEqualTo(snapshotId);
+    }
+
+    @Test
+    void resolveLatestBySequenceNumberFailsFastForAnUnknownCandidateId() throws Exception {
+        Table table = bootstrapTable();
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row(table, "CANON-1")));
+        table.refresh();
+        long realSnapshotId = table.currentSnapshot().snapshotId();
+        long bogusSnapshotId = realSnapshotId + 999_999L;
+
+        assertThatThrownBy(() -> SnapshotInspector.resolveLatestBySequenceNumber(table,
+                new long[] {realSnapshotId, bogusSnapshotId}))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(String.valueOf(bogusSnapshotId));
+    }
+
+    @Test
+    void resolveLatestBySequenceNumberRejectsAnEmptyCandidateList() {
+        Table table = bootstrapTable();
+
+        assertThatThrownBy(() -> SnapshotInspector.resolveLatestBySequenceNumber(table, new long[0]))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static Record row(Table table, String canonicalInstrumentId) {
         Record row = GenericRecord.create(table.schema());
         OffsetDateTime bucketStart = OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC);
         row.setField("record_id", UUID.randomUUID().toString());
-        row.setField("canonical_instrument_id", "CANON-1");
+        row.setField("canonical_instrument_id", canonicalInstrumentId);
         row.setField("provider", "KITE");
         row.setField("provider_instrument_token", 123L);
         row.setField("exchange", "NSE");
@@ -67,12 +131,6 @@ class SnapshotInspectorTest {
         row.setField("ingested_at", bucketStart);
         row.setField("schema_version", 2);
         row.setField("archive_sequence", 0);
-
-        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table, List.of(row));
-        table.refresh();
-
-        Long snapshotId = SnapshotInspector.currentSnapshotId(table);
-        assertThat(snapshotId).isNotNull();
-        assertThat(snapshotId).isEqualTo(table.currentSnapshot().snapshotId());
+        return row;
     }
 }

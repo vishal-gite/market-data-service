@@ -9,6 +9,7 @@ import com.marketdata.historical.dataset.ResearchDatasetConstituentRepository;
 import com.marketdata.historical.dataset.ResearchDatasetRevision;
 import com.marketdata.historical.dataset.ResearchDatasetRevisionRepository;
 import com.marketdata.historical.dataset.RevisionStatus;
+import com.marketdata.historical.derivation.IcebergSnapshotInspectorClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -37,15 +38,18 @@ public class RevisionSnapshotResolver {
     private final ResearchDatasetRevisionRepository revisionRepository;
     private final ResearchDatasetConstituentRepository constituentRepository;
     private final DatasetProcessingJobRepository processingJobRepository;
+    private final IcebergSnapshotInspectorClient snapshotInspectorClient;
 
     public RevisionSnapshotResolver(
             ResearchDatasetRevisionRepository revisionRepository,
             ResearchDatasetConstituentRepository constituentRepository,
-            DatasetProcessingJobRepository processingJobRepository
+            DatasetProcessingJobRepository processingJobRepository,
+            IcebergSnapshotInspectorClient snapshotInspectorClient
     ) {
         this.revisionRepository = revisionRepository;
         this.constituentRepository = constituentRepository;
         this.processingJobRepository = processingJobRepository;
+        this.snapshotInspectorClient = snapshotInspectorClient;
     }
 
     /**
@@ -93,18 +97,27 @@ public class RevisionSnapshotResolver {
     }
 
     /**
-     * Resolves the single Iceberg snapshot id to pin a query/export to: the maximum {@code
-     * produced_iceberg_snapshot_id} across every distinct source processing job backing the
-     * matched constituents. Snapshot ids are append-only/monotonic for this table, so the
-     * latest contributing job's snapshot already contains every earlier contributing job's
-     * committed rows — a single pin is sufficient.
+     * Resolves the single Iceberg snapshot id to pin a query/export to, across every distinct
+     * {@code produced_iceberg_snapshot_id} recorded by the source processing jobs backing the
+     * matched constituents.
+     *
+     * <p><b>Task 1.5 / KI-09 fix</b>: when more than one distinct candidate snapshot id is
+     * present, the true "latest" (i.e. the one whose commit supersedes the others in the
+     * table's actual ancestry) is resolved via {@link IcebergSnapshotInspectorClient#resolveLatest}
+     * using Iceberg's real {@code sequenceNumber()} ordering — raw numeric snapshot-id
+     * comparison was previously used here but is not a valid ordering primitive: Iceberg assigns
+     * snapshot ids essentially at random, with no monotonicity guarantee whatsoever. When only a
+     * single distinct candidate exists (the common case), the subprocess call is skipped
+     * entirely as an optimization. If resolution genuinely fails (subprocess unavailable, a
+     * candidate expired by maintenance, etc.), this fails loudly via {@link
+     * IcebergQueryFailedException} rather than silently falling back to numeric comparison.</p>
      */
     private Long resolvePinnedSnapshotId(UUID revisionId, List<ResearchDatasetConstituent> constituents) {
         Set<UUID> sourceJobIds = constituents.stream()
                 .map(ResearchDatasetConstituent::sourceJobId)
                 .collect(java.util.stream.Collectors.toSet());
 
-        Long maxSnapshotId = null;
+        Set<Long> candidateSnapshotIds = new java.util.TreeSet<>();
         for (UUID jobId : sourceJobIds) {
             DatasetProcessingJob job = processingJobRepository.findById(jobId)
                     .orElseThrow(() -> new IcebergQueryFailedException(
@@ -115,11 +128,19 @@ public class RevisionSnapshotResolver {
                         "Revision " + revisionId + "'s source job " + jobId + " has no recorded Iceberg "
                                 + "snapshot id; cannot resolve a trustworthy snapshot pin for this revision.");
             }
-            if (maxSnapshotId == null || job.producedIcebergSnapshotId() > maxSnapshotId) {
-                maxSnapshotId = job.producedIcebergSnapshotId();
-            }
+            candidateSnapshotIds.add(job.producedIcebergSnapshotId());
         }
-        return maxSnapshotId;
+
+        if (candidateSnapshotIds.size() == 1) {
+            return candidateSnapshotIds.iterator().next();
+        }
+
+        return snapshotInspectorClient.resolveLatest(List.copyOf(candidateSnapshotIds))
+                .orElseThrow(() -> new IcebergQueryFailedException(
+                        "Revision " + revisionId + " is backed by " + candidateSnapshotIds.size()
+                                + " distinct source-job snapshot ids " + candidateSnapshotIds
+                                + " and the Iceberg snapshot inspector could not resolve which is "
+                                + "genuinely latest; refusing to guess via numeric comparison."));
     }
 
     /** @param matchingConstituents empty if nothing in the revision matches the requested scope */
