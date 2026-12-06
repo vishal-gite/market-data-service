@@ -73,7 +73,27 @@ same-instrument FIFO ordering under concurrent submission, deterministic lane
 assignment, and that one slow instrument does not block a fast one on a
 different lane. Verified: 3/3 passing, full suite green.
 
-**NOT DONE / DEFERRED**: Kafka partition key still uses the resolved,
+**UPDATE (Phase 5 remediation pass, p0-kafka-canonical-key closed):** the
+"NOT DONE / DEFERRED" framing below predates a subsequent fix and is now
+**stale**. `PartitionKeyResolver.resolve(EventMetadata, PublishingMetricsRecorder)`
+(`src/main/java/com/marketdata/publishing/kafka/PartitionKeyResolver.java`) is
+the single source of truth for Kafka partition-key selection across every
+Java publisher (`KafkaTickEventPublisher`, `KafkaDurableEventPublisher`,
+`KafkaCandleCorrectionEventPublisher`) and returns the resolved **canonical
+instrument id** (via `CanonicalInstrumentIdResolver`, an in-memory
+provider-token -> canonical-id cache kept current via
+`MappingChangedEvent`/`AFTER_COMMIT`) whenever one is available, falling back
+to a provider-qualified token (`"kite:" + instrumentToken`, never a bare
+numeric token) only on an unmapped-instrument cache miss — a metered,
+rate-limited-warning fallback path, not silent. The Rust sidecar's
+`KafkaEventPublisher::publish` (`rust/data-plane/src/kafka_publisher.rs`)
+independently keys every event by `canonical_instrument_id` for the same
+reason. See `docs/HISTORICAL_ARCHITECTURE_DECISIONS.md` section 1.2/2.1 for
+the full before/after reconciliation of this item against the stale claims
+immediately below (left in place, unedited, for historical record rather
+than silently rewritten).
+
+**NOT DONE / DEFERRED** *(superseded by the update above)*: Kafka partition key still uses the resolved,
 validated provider `instrumentToken` rather than a distinct
 "canonical instrument id" string field (see Section 10/12.1 below) — a
 documented, deliberate triage decision, not an oversight.
@@ -215,13 +235,20 @@ apart from the renamed/added control messages).
 
 ## Explicitly deferred / out of scope this pass
 
-- **Kafka canonical-key change** (mandate Sections 10.2/12.1): provider
-  `instrumentToken` (already resolved/validated through the instrument master,
-  required `> 0` by the `Instrument` constructor) remains the Kafka partition
-  key. It is stable and correct for ordering purposes, just not a distinct
-  "canonical instrument id" string. Deferred in favor of the Rust
-  dedup/canonical fixes, which prevent genuine silent data loss — the
-  mandate's own highest stated priority. Flagged, not silently dropped.
+- **Kafka canonical-key change** (mandate Sections 10.2/12.1): **superseded —
+  see the update note under Section 4 above.** This item was subsequently
+  closed in the Phase 5 remediation pass (`PartitionKeyResolver` now resolves
+  the canonical instrument id as the Kafka partition key, falling back to a
+  provider-qualified token only on an unmapped-instrument cache miss). Left
+  below for historical record of the original triage decision, not as current
+  status.
+  Original (now-stale) text: provider `instrumentToken` (already
+  resolved/validated through the instrument master, required `> 0` by the
+  `Instrument` constructor) remains the Kafka partition key. It is stable and
+  correct for ordering purposes, just not a distinct "canonical instrument id"
+  string. Deferred in favor of the Rust dedup/canonical fixes, which prevent
+  genuine silent data loss — the mandate's own highest stated priority.
+  Flagged, not silently dropped.
 - **Flink / Parquet / Iceberg** (mandate P2): untouched this pass, consistent
   with the mandate's own P0-before-P2 priority ordering. Tracked as `blocked`
   in the session's todo list.

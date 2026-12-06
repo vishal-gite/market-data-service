@@ -1,4 +1,47 @@
-# Market Data Service
+# Market Data Service (Service 1)
+
+Service 1 of the Zerored Market Data Platform. Ingests live and historical
+market data from Indian-equity/derivatives brokers (Kite, Dhan, Angel One),
+normalizes and validates it, aggregates OHLCV candles with correction
+support, persists to TimescaleDB, publishes to Kafka, and maintains a
+historical Iceberg/Parquet data lake (via the `flink-datalake` module) with
+dataset versioning, bounded query, and export capabilities.
+
+This service **does not** implement pricing, implied volatility, Greeks,
+forecasting, or feature engineering — those are owned by Service 2 (Market
+Analytics) and Service 3 (Feature Engineering), separate repositories. See
+[`docs/01-overview/SCOPE_AND_BOUNDARIES.md`](docs/01-overview/SCOPE_AND_BOUNDARIES.md).
+
+## Documentation
+
+Full documentation lives under [`docs/`](docs/). Start here:
+
+- **New to this repo?** [`docs/01-overview/SERVICE_PURPOSE.md`](docs/01-overview/SERVICE_PURPOSE.md),
+  then [`docs/02-architecture/SYSTEM_CONTEXT.md`](docs/02-architecture/SYSTEM_CONTEXT.md).
+- **What's actually implemented and verified?** [`docs/01-overview/IMPLEMENTATION_STATUS.md`](docs/01-overview/IMPLEMENTATION_STATUS.md).
+- **Working on a specific area?** [`docs/13-ai-enablement/CODEBASE_NAVIGATION.md`](docs/13-ai-enablement/CODEBASE_NAVIGATION.md).
+- **AI agents**: read [`AGENTS.md`](AGENTS.md) first.
+- **Known issues / technical debt / glossary**: [`docs/11-knowledge-base/`](docs/11-knowledge-base/).
+- **Architectural decisions**: [`docs/12-decisions/README.md`](docs/12-decisions/README.md).
+
+Documentation structure:
+
+| Folder | Contents |
+|---|---|
+| `docs/01-overview` | Purpose, scope, requirements, implementation status |
+| `docs/02-architecture` | System context, layers, key flows, Flink/Iceberg LLD |
+| `docs/03-data-providers` | Kite/Dhan/Angel One integration reference |
+| `docs/04-data-processing` | Normalization, quality/dedup, candles, corrections, dataset lineage |
+| `docs/05-data-platform` | Database architecture, data dictionary, migrations, Redis |
+| `docs/06-api-contracts` | REST API reference, Kafka topics, S2/S3 integration |
+| `docs/07-implementation` | Repository map, module/package/class reference, entry points |
+| `docs/08-testing` | Testing strategy, test inventory |
+| `docs/09-operations` | Deployment topology, configuration, runbooks, monitoring |
+| `docs/10-performance` | Measured vs. expected performance, scalability |
+| `docs/11-knowledge-base` | Known issues, limitations, technical debt, glossary, FAQ |
+| `docs/12-decisions` | Architecture Decision Records (ADRs) |
+| `docs/13-ai-enablement` | AI-agent task playbooks, invariants, change-impact guide |
+| `docs/archive` | Superseded phase-specific historical reports (context only) |
 
 ## Run locally with Docker Desktop
 
@@ -38,3 +81,32 @@ To run shadow mode, set `MARKETDATA_SUBSCRIPTION_SELECTION_MODE=SHADOW` (or the 
 The adaptive selector resolves actual contracts from the active instrument master, applies coverage before liquidity ranking, and uses configurable strike, expiry, tier, budget, mode, and anti-churn defaults. These defaults are initial engineering settings, not empirically calibrated market parameters. Liquidity screening uses observations available to this process; broader periodic REST quote screening is not enabled. Out-of-range monitoring contracts use LTP, so they cannot be promoted on OI/depth evidence until those metrics are available. INDIA VIX is the current expected-move/regime proxy; historical realized volatility is not yet a selection input. Forecast eligibility remains downstream and is not inferred from subscription membership.
 
 Database migrations V8 and V9 add subscription-selection metadata/audit tables and aggregate order-quantity tick columns. Database migration execution, TimescaleDB integration, live Kite behavior, and multi-socket production behavior must be verified in the deployment environment; unit tests do not establish those integrations.
+
+## Testing
+
+```powershell
+mvn test                          # main module
+mvn -pl flink-datalake test       # flink-datalake module
+```
+
+See [`docs/08-testing/TESTING_STRATEGY.md`](docs/08-testing/TESTING_STRATEGY.md)
+for test categories and infrastructure requirements (Docker is required for
+Testcontainers-backed Postgres tests).
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Security
+
+See [`SECURITY.md`](SECURITY.md) for how to report a vulnerability.
+
+## Changelog
+
+See [`CHANGELOG.md`](CHANGELOG.md).
+
+## License
+
+No license file is present in this repository as of this writing; treat the
+codebase as proprietary/all-rights-reserved unless and until a license file
+is added.

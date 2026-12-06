@@ -1,0 +1,11 @@
+# Technical Debt
+
+| ID | Item | Why it's debt | Suggested path forward |
+|---|---|---|---|
+| TD-01 | Rust sidecar decoder built but never integrated | Dead/unused code path maintained alongside the real JVM decoder; divergence risk if either is changed independently | Either complete sidecar integration with a measured latency/throughput justification, or remove the unused Rust artifacts and document the decision as an ADR |
+| TD-02 | No partitioning by instrument in the Iceberg candle table | Query performance will degrade as instrument count/history grows; today masked by relatively small data volume | Add instrument-dimension partitioning via Iceberg partition evolution (non-destructive) before historical data volume grows significantly |
+| TD-03 | `ServiceApiTokenFilter` shared-secret auth has no per-caller scoping | Blocks fine-grained S2/S3 access policies; currently acceptable only because S1/S2/S3 share a trust boundary | Introduce per-caller tokens/claims if the trust boundary ever needs to narrow |
+| TD-04 | Several Kafka topics rely on broker auto-create instead of explicit `NewTopic` beans | Partition count/replication/retention become whatever the broker's auto-create defaults are, not an intentional, reviewed config | Add explicit `NewTopic` beans for all topics |
+| TD-05 | Historical phase-specific documentation (`docs/archive/`) accumulated ~95 files across 7+ overlapping "phase" efforts before this restructuring | High fragmentation, multiple superseded/contradicting versions of the same document, large onboarding cost | Addressed by this documentation restructuring; keep the new `docs/01-13` structure as the only actively maintained set going forward — see [`DOCUMENTATION_MAINTENANCE.md`](../13-ai-enablement/DOCUMENTATION_MAINTENANCE.md) |
+| TD-06 | Dedup cache has no time-based eviction, only a size cap | Correctness risk under bursty traffic patterns not yet encountered in testing | Add TTL eviction |
+| TD-07 | No populated-data Flink runtime proof for the bounded derivation job | Confidence in multi-timeframe derivation correctness rests on unit/MiniCluster tests, not a live-cluster run with real volume | Schedule a live run against archived production-shaped data in a non-production environment |
