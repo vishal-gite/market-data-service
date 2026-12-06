@@ -114,9 +114,9 @@ public class DatasetManifestService {
 
         MarketSegment segment = job.derivative() ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
         String providerCode = properties.provider().historicalSelection();
-        ProviderName providerName = "dhan".equalsIgnoreCase(providerCode) ? ProviderName.DHAN : ProviderName.KITE;
-        UUID canonicalInstrumentId = canonicalMappingService
-                .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), Instant.now())
+        UUID canonicalInstrumentId = resolveHistoricalProvider(providerCode)
+                .flatMap(providerName -> canonicalMappingService
+                        .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), Instant.now()))
                 .orElse(null);
 
         DatasetCompletenessStatus status = DatasetCompletenessStatus.fromChunkCounts(
@@ -148,6 +148,31 @@ public class DatasetManifestService {
                 job.createdAt(),
                 Instant.now()
         );
+    }
+
+    /**
+     * Resolves {@code historicalSelection} (validated upstream to {@code kite} or {@code dhan}
+     * only -- see {@code ApplicationProperties.Provider#historicalSelection()}) to its canonical
+     * {@link ProviderName}, explicitly, rather than defaulting an unrecognized value to
+     * {@code KITE}. A silent "anything not dhan is Kite" fallback would misattribute canonical
+     * instrument identity the moment a third historical provider code is ever introduced; this
+     * method instead returns empty and logs, leaving {@code canonicalInstrumentId} unresolved
+     * (never fabricated) for any value it does not explicitly recognize.
+     */
+    private Optional<ProviderName> resolveHistoricalProvider(String providerCode) {
+        if (providerCode == null || providerCode.isBlank()) {
+            log.warn("No historical provider configured -- leaving canonical_instrument_id unresolved");
+            return Optional.empty();
+        }
+        return switch (providerCode.trim().toLowerCase(Locale.ROOT)) {
+            case "kite" -> Optional.of(ProviderName.KITE);
+            case "dhan" -> Optional.of(ProviderName.DHAN);
+            default -> {
+                log.warn("Unrecognized historical provider '{}' -- leaving canonical_instrument_id unresolved",
+                        providerCode);
+                yield Optional.empty();
+            }
+        };
     }
 
     /**

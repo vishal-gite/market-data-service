@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class DatasetManifestServiceTest {
@@ -94,6 +95,28 @@ class DatasetManifestServiceTest {
         assertTrue(manifest.isDerivative());
         assertFalse(manifest.provider() == null);
         assertEquals(MissingDataEvaluationStatus.UNAVAILABLE, manifest.missingDataEvaluationStatus());
+    }
+
+    @Test
+    void leavesCanonicalIdUnresolvedForAnUnrecognizedProviderCodeRatherThanDefaultingToKite() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        when(properties.provider()).thenReturn(provider);
+        // Regression guard: historicalSelection is validated elsewhere to "kite"/"dhan" only,
+        // but this must never silently fall back to KITE for any other/unexpected value --
+        // see the resolveHistoricalProvider javadoc.
+        when(provider.historicalSelection()).thenReturn("angel_one");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 999L, "SENSEX", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+
+        DatasetManifest manifest = service.buildManifest(jobId);
+
+        assertEquals(null, manifest.canonicalInstrumentId());
+        verifyNoMoreInteractions(canonicalMappingService);
     }
 
     @Test
