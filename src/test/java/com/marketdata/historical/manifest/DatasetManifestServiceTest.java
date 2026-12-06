@@ -71,6 +71,7 @@ class DatasetManifestServiceTest {
         assertEquals(DatasetManifest.CURRENT_SCHEMA_VERSION, manifest.schemaVersion());
         assertTrue(manifest.missingDataSummary().isEmpty());
         assertEquals(MissingDataEvaluationStatus.UNAVAILABLE, manifest.missingDataEvaluationStatus());
+        assertEquals(null, manifest.archivePublicationCounts());
     }
 
     @Test
@@ -378,5 +379,58 @@ class DatasetManifestServiceTest {
         org.mockito.Mockito.verify(publisher, org.mockito.Mockito.never()).publish(any());
         org.mockito.Mockito.verify(publicationRepository, org.mockito.Mockito.never())
                 .recordAttempt(any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void buildManifestPopulatesArchivePublicationCountsWhenTrackerIsWired() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        com.marketdata.historical.archive.HistoricalArchivePublicationTracker tracker =
+                mock(com.marketdata.historical.archive.HistoricalArchivePublicationTracker.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, null, null, tracker);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(tracker.findCounts(jobId)).thenReturn(Optional.of(
+                new com.marketdata.historical.repository.ArchivePublicationCounts(10, 8, 2)));
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(10, manifest.archivePublicationCounts().attempted());
+        assertEquals(8, manifest.archivePublicationCounts().confirmed());
+        assertEquals(2, manifest.archivePublicationCounts().unconfirmed());
+    }
+
+    @Test
+    void buildManifestLeavesArchivePublicationCountsNullWhenTrackerLookupFails() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        com.marketdata.historical.archive.HistoricalArchivePublicationTracker tracker =
+                mock(com.marketdata.historical.archive.HistoricalArchivePublicationTracker.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, null, null, tracker);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
+                .thenReturn(Optional.empty());
+        when(tracker.findCounts(jobId)).thenReturn(Optional.empty());
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(null, manifest.archivePublicationCounts());
     }
 }

@@ -202,6 +202,103 @@ class HistoricalArchiveEventPublisherTest {
         verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
     }
 
+    @Test
+    void recordsAttemptedAndConfirmedOnTrackerForHistoricalBackfillPublishWhenKafkaSendSucceeds() {
+        // Task 1.6: only the historical-backfill publishCandle() path references a real
+        // historical_backfill_jobs row, so only it may drive the publication tracker.
+        UUID canonicalId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID chunkId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
+        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
+                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
+                new LiveMarketDataProvider(), tracker);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        trackedPublisher.publishCandle(candle, jobId, chunkId);
+
+        verify(tracker, times(1)).recordAttempted(jobId);
+        verify(tracker, times(1)).recordConfirmed(jobId);
+        verify(tracker, never()).recordUnconfirmed(any());
+    }
+
+    @Test
+    void recordsUnconfirmedOnTrackerForHistoricalBackfillPublishWhenKafkaSendFails() {
+        UUID canonicalId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID chunkId = UUID.randomUUID();
+        HistoricalCandleRecord candle = candle();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
+        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
+                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
+                new LiveMarketDataProvider(), tracker);
+
+        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
+        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
+
+        trackedPublisher.publishCandle(candle, jobId, chunkId);
+
+        verify(tracker, times(1)).recordAttempted(jobId);
+        verify(tracker, times(1)).recordUnconfirmed(jobId);
+        verify(tracker, never()).recordConfirmed(any());
+    }
+
+    @Test
+    void neverInvokesTrackerForLiveCorrectionPseudoJobIdPublish() {
+        // Live-correction/live-normal paths use fixed pseudo job ids that do not reference a
+        // real historical_backfill_jobs row -- the tracker must never be called for them.
+        UUID canonicalId = UUID.randomUUID();
+        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
+        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
+        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
+                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
+                new LiveMarketDataProvider(), tracker);
+        com.marketdata.candle.model.CandleBar correctedCandle = correctedCandle();
+        com.marketdata.candle.model.CandleCorrectionRecord correctionRecord = correctionRecord();
+
+        when(mappingService.resolveCanonicalId(any(ProviderName.class), eq("738561"), any(Instant.class)))
+                .thenReturn(Optional.of(canonicalId));
+        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(sendResult()));
+
+        trackedPublisher.publishCorrectedCandle(correctedCandle, correctionRecord);
+
+        verify(tracker, never()).recordAttempted(any());
+        verify(tracker, never()).recordConfirmed(any());
+        verify(tracker, never()).recordUnconfirmed(any());
+    }
+
+    private com.marketdata.candle.model.CandleBar correctedCandle() {
+        Instant start = Instant.parse("2024-03-01T09:15:00Z");
+        return new com.marketdata.candle.model.CandleBar(
+                738561L, start, start.plusSeconds(60), com.marketdata.candle.model.TimeFrame.ONE_MINUTE,
+                new BigDecimal("2500.00"), new BigDecimal("2550.00"),
+                new BigDecimal("2490.00"), new BigDecimal("2510.00"),
+                1000L, null, 10, true, false, Instant.now());
+    }
+
+    private com.marketdata.candle.model.CandleCorrectionRecord correctionRecord() {
+        com.marketdata.candle.model.CandleBar original = correctedCandle();
+        com.marketdata.candle.model.CandleBar corrected = correctedCandle();
+        return new com.marketdata.candle.model.CandleCorrectionRecord(
+                UUID.randomUUID(), 738561L, Instant.parse("2024-03-01T09:15:00Z"),
+                com.marketdata.candle.model.TimeFrame.ONE_MINUTE, original, corrected, "late tick",
+                Instant.now(), 1);
+    }
+
     private HistoricalCandleRecord candle() {
         Instant start = Instant.parse("2024-03-01T09:15:00Z");
         return new HistoricalCandleRecord(

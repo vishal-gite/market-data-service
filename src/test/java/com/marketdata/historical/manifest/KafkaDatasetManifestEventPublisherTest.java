@@ -88,7 +88,8 @@ class KafkaDatasetManifestEventPublisherTest {
                 MissingDataEvaluationStatus.EVALUATED,
                 List.of(),
                 from,
-                Instant.now()
+                Instant.now(),
+                null
         );
     }
 }

@@ -10,6 +10,8 @@ import com.marketdata.historical.model.BackfillAuditRecord;
 import com.marketdata.historical.model.BackfillAuditRecordFactory;
 import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.BackfillJobProgress;
+import com.marketdata.historical.archive.HistoricalArchivePublicationTracker;
+import com.marketdata.historical.repository.ArchivePublicationCounts;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
 import com.marketdata.instrument.canonical.ProviderName;
@@ -59,6 +61,7 @@ public class DatasetManifestService {
     private final HistoricalCoverageGapDetectionService coverageService;
     private final KafkaDatasetManifestEventPublisher manifestEventPublisher;
     private final DatasetManifestPublicationRepository publicationRepository;
+    private final HistoricalArchivePublicationTracker archivePublicationTracker;
 
     public DatasetManifestService(
             HistoricalBackfillRepository repository,
@@ -98,12 +101,34 @@ public class DatasetManifestService {
             KafkaDatasetManifestEventPublisher manifestEventPublisher,
             DatasetManifestPublicationRepository publicationRepository
     ) {
+        this(repository, canonicalMappingService, properties, coverageService, manifestEventPublisher,
+                publicationRepository, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Task 1.6 archive-publication tracker used to
+     * populate {@link DatasetManifest#archivePublicationCounts()}. {@code null} is accepted
+     * (every pre-existing constructor above) and simply yields a {@code null}
+     * {@code archivePublicationCounts} (tracking unavailable, never fabricated as all-zero) —
+     * {@link DatasetManifestEventFactory} treats that as "no evidence of a problem" and does not
+     * withhold {@code DATASET_READY} on that basis alone.
+     */
+    public DatasetManifestService(
+            HistoricalBackfillRepository repository,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            ApplicationProperties properties,
+            HistoricalCoverageGapDetectionService coverageService,
+            KafkaDatasetManifestEventPublisher manifestEventPublisher,
+            DatasetManifestPublicationRepository publicationRepository,
+            HistoricalArchivePublicationTracker archivePublicationTracker
+    ) {
         this.repository = repository;
         this.canonicalMappingService = canonicalMappingService;
         this.properties = properties;
         this.coverageService = coverageService;
         this.manifestEventPublisher = manifestEventPublisher;
         this.publicationRepository = publicationRepository;
+        this.archivePublicationTracker = archivePublicationTracker;
     }
 
     public DatasetManifest buildManifest(UUID jobId) {
@@ -134,6 +159,7 @@ public class DatasetManifestService {
                 audit.chunksSucceeded(), audit.chunksFailed(), audit.chunksPending()
         );
         MissingDataEvaluation missingData = missingDataSummary(job);
+        ArchivePublicationCounts archivePublicationCounts = archivePublicationCounts(job);
 
         return new DatasetManifest(
                 DatasetManifest.datasetIdFor(job.instrumentToken(), job.interval(), job.startTime(), job.endTime()),
@@ -157,7 +183,8 @@ public class DatasetManifestService {
                 missingData.status(),
                 missingData.gaps(),
                 job.createdAt(),
-                Instant.now()
+                Instant.now(),
+                archivePublicationCounts
         );
     }
 
@@ -336,5 +363,18 @@ public class DatasetManifestService {
     }
 
     private record MissingDataEvaluation(MissingDataEvaluationStatus status, List<DatasetManifestGap> gaps) {
+    }
+
+    /**
+     * Looks up this job's current archive-topic (Kafka) publication counters (Task 1.6), never
+     * fabricating a result: returns {@code null} when the tracker collaborator is not wired in
+     * this deployment or the lookup itself fails, which {@link DatasetManifestEventFactory}
+     * treats as "no evidence of a problem" rather than as a positive all-zero result.
+     */
+    private ArchivePublicationCounts archivePublicationCounts(BackfillJobProgress job) {
+        if (archivePublicationTracker == null) {
+            return null;
+        }
+        return archivePublicationTracker.findCounts(job.jobId()).orElse(null);
     }
 }

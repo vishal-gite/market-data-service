@@ -48,6 +48,7 @@ public class HistoricalArchiveEventPublisher {
     private final CanonicalInstrumentRepository canonicalInstrumentRepository;
     private final HistoricalArchiveSpooler spooler;
     private final LiveMarketDataProvider liveProvider;
+    private final HistoricalArchivePublicationTracker publicationTracker;
 
     public HistoricalArchiveEventPublisher(
             @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
@@ -57,12 +58,31 @@ public class HistoricalArchiveEventPublisher {
             HistoricalArchiveSpooler spooler,
             LiveMarketDataProvider liveProvider
     ) {
+        this(kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler, liveProvider, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Task 1.6 archive-publication-outcome
+     * tracker. {@code null} is accepted (every pre-existing constructor/test above) and simply
+     * skips counter tracking -- {@code DatasetManifestService} then reports archive-publication
+     * status as unavailable rather than fabricating zero counts.
+     */
+    public HistoricalArchiveEventPublisher(
+            @Qualifier("durableKafkaTemplate") KafkaTemplate<String, Object> kafkaTemplate,
+            com.marketdata.config.kafka.KafkaTopicProperties topicProperties,
+            CanonicalInstrumentMappingService mappingService,
+            CanonicalInstrumentRepository canonicalInstrumentRepository,
+            HistoricalArchiveSpooler spooler,
+            LiveMarketDataProvider liveProvider,
+            HistoricalArchivePublicationTracker publicationTracker
+    ) {
         this.kafkaTemplate = kafkaTemplate;
         this.archiveTopic = topicProperties.historicalArchive();
         this.mappingService = mappingService;
         this.canonicalInstrumentRepository = canonicalInstrumentRepository;
         this.spooler = spooler;
         this.liveProvider = liveProvider;
+        this.publicationTracker = publicationTracker;
     }
 
     /**
@@ -275,6 +295,14 @@ public class HistoricalArchiveEventPublisher {
     }
 
     private void send(HistoricalArchiveRecord event, String canonicalInstrumentId, UUID sourceJobId, UUID sourceChunkId) {
+        // Task 1.6: only the historical-backfill path's sourceJobId references a real
+        // historical_backfill_jobs row; live-correction/live-normal pseudo job ids must never
+        // be passed to the tracker (there is no row for repository increments to affect).
+        boolean trackable = publicationTracker != null
+                && HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL.equals(event.sourceSystem());
+        if (trackable) {
+            publicationTracker.recordAttempted(sourceJobId);
+        }
         kafkaTemplate.send(archiveTopic, canonicalInstrumentId, event)
                     .whenComplete((result, ex) -> {
                         if (ex != null) {
@@ -291,6 +319,11 @@ public class HistoricalArchiveEventPublisher {
                                                 + "missing; TimescaleDB remains the durable source of record.",
                                         canonicalInstrumentId, sourceJobId, sourceChunkId, ex);
                             }
+                            if (trackable) {
+                                publicationTracker.recordUnconfirmed(sourceJobId);
+                            }
+                        } else if (trackable) {
+                            publicationTracker.recordConfirmed(sourceJobId);
                         }
                     });
     }

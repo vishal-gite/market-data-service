@@ -33,4 +33,27 @@ public interface HistoricalBackfillRepository {
      *         it was already terminal (and therefore left unchanged).
      */
     boolean cancelJob(UUID jobId);
+
+    /**
+     * Task 1.6: records that an archive-topic publish was actually attempted (mapping
+     * resolved, event constructed and {@code kafkaTemplate.send()} invoked) for a persisted
+     * candle belonging to this job. A no-op if {@code jobId} does not reference a real
+     * {@code historical_backfill_jobs} row (e.g. a live-path pseudo job id).
+     */
+    void incrementArchivePublishAttempted(UUID jobId);
+
+    /** Records that the Kafka broker actually acknowledged a previously-attempted archive-topic send. */
+    void incrementArchivePublishConfirmed(UUID jobId);
+
+    /**
+     * Records that a previously-attempted archive-topic send failed (whether or not the
+     * disk-spool fallback also succeeded) -- not yet known to have reached the archive topic.
+     */
+    void incrementArchivePublishUnconfirmed(UUID jobId);
+
+    /**
+     * @return the job's current archive-publication counters, or empty if the job does not
+     *          exist (never fabricated as all-zero).
+     */
+    Optional<ArchivePublicationCounts> findArchivePublicationCounts(UUID jobId);
 }

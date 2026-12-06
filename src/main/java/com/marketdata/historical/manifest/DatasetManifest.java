@@ -2,6 +2,7 @@ package com.marketdata.historical.manifest;
 
 import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.historical.repository.ArchivePublicationCounts;
 
 import java.time.Instant;
 import java.util.List;
@@ -40,6 +41,16 @@ import java.util.UUID;
  * "coverage could not be checked" identically. Consumers MUST check
  * {@code missingDataEvaluationStatus == EVALUATED} before treating an empty
  * {@code missingDataSummary} as "no missing data"; see {@link MissingDataEvaluationStatus}.
+ *
+ * <p><b>Task 1.6 addition:</b> {@code archivePublicationCounts} was added (bumping {@code
+ * CURRENT_SCHEMA_VERSION} to 3) to separate "ingestion completion" (TimescaleDB chunk
+ * persistence, i.e. {@code completenessStatus}) from "dataset readiness" (whether persisted
+ * candles are actually known to have reached the Kafka archive topic that feeds the data-lake
+ * pipeline). {@code null} means archive-publication tracking is unavailable in this deployment
+ * (the collaborator was not wired) — never fabricated as all-zero. This reflects Kafka-publish
+ * confirmation only; it does not confirm the corresponding Iceberg table commit (see {@code
+ * KNOWN_ISSUES.md} KI-41 for that explicitly scoped-out capability). See
+ * {@link DatasetManifestEventFactory} for how this field gates {@code DATASET_READY}.
  */
 public record DatasetManifest(
         String datasetId,
@@ -63,10 +74,11 @@ public record DatasetManifest(
         MissingDataEvaluationStatus missingDataEvaluationStatus,
         List<DatasetManifestGap> missingDataSummary,
         Instant jobCreatedAt,
-        Instant generatedAt
+        Instant generatedAt,
+        ArchivePublicationCounts archivePublicationCounts
 ) {
     /** Current shape of this manifest; bump whenever a field is added/removed/retyped. */
-    public static final int CURRENT_SCHEMA_VERSION = 2;
+    public static final int CURRENT_SCHEMA_VERSION = 3;
 
     /** Deterministic, stable dataset identity for one (instrument, timeframe, date-range) combination. */
     public static String datasetIdFor(long instrumentToken, HistoricalInterval timeframe, Instant from, Instant to) {

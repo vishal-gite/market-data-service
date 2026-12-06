@@ -485,4 +485,45 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                 .addValue("now", Timestamp.from(Instant.now()));
         return jdbcTemplate.update(sql, params) > 0;
     }
+
+    @Override
+    @Transactional
+    public void incrementArchivePublishAttempted(UUID jobId) {
+        incrementArchiveCounter("archive_publish_attempted", jobId);
+    }
+
+    @Override
+    @Transactional
+    public void incrementArchivePublishConfirmed(UUID jobId) {
+        incrementArchiveCounter("archive_publish_confirmed", jobId);
+    }
+
+    @Override
+    @Transactional
+    public void incrementArchivePublishUnconfirmed(UUID jobId) {
+        incrementArchiveCounter("archive_publish_unconfirmed", jobId);
+    }
+
+    private void incrementArchiveCounter(String column, UUID jobId) {
+        // Column name is one of a fixed, internally-controlled set (never user input) -- safe
+        // to interpolate directly; the value itself is always bound as a parameter.
+        String sql = "UPDATE historical_backfill_jobs SET " + column + " = " + column + " + 1 WHERE job_id = :jobId";
+        jdbcTemplate.update(sql, new MapSqlParameterSource().addValue("jobId", jobId));
+    }
+
+    @Override
+    public Optional<ArchivePublicationCounts> findArchivePublicationCounts(UUID jobId) {
+        String sql = """
+            SELECT archive_publish_attempted, archive_publish_confirmed, archive_publish_unconfirmed
+            FROM historical_backfill_jobs
+            WHERE job_id = :jobId
+        """;
+        List<ArchivePublicationCounts> rows = jdbcTemplate.query(sql,
+                new MapSqlParameterSource().addValue("jobId", jobId),
+                (rs, rowNum) -> new ArchivePublicationCounts(
+                        rs.getLong("archive_publish_attempted"),
+                        rs.getLong("archive_publish_confirmed"),
+                        rs.getLong("archive_publish_unconfirmed")));
+        return rows.stream().findFirst();
+    }
 }
