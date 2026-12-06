@@ -8,7 +8,14 @@ spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/market_data_db
     username: market_user
-    password: market_password
+    # Security hardening: no committed default. Previously a literal
+    # "market_password" shipped here as a silent fallback, meaning anyone
+    # running the jar outside docker-compose (where SPRING_DATASOURCE_PASSWORD
+    # is required via docker-compose.yml's `${MARKET_DATA_DB_PASSWORD:?...}`)
+    # got a known, publicly-visible password against their local Postgres.
+    # Requiring the env var here too makes startup fail fast instead, matching
+    # the no-default pattern already used for Kite/Dhan/Angel One credentials.
+    password: ${MARKET_DATA_DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 25
@@ -37,7 +44,9 @@ spring:
     redis:
       host: localhost
       port: 6379
-      password: redis_password
+      # Security hardening: see the datasource.password comment above - no
+      # committed default, same rationale.
+      password: ${REDIS_PASSWORD}
       timeout: 2000ms
 
   kafka:

@@ -23,14 +23,31 @@
 -- `HypertableLifecycleScheduler` path. remove_retention_policy is a no-op (raises a notice,
 -- not an error) if no such policy is registered, so this migration is safe to apply
 -- regardless of which environments actually had the V12 policy take effect.
+--
+-- Guarded with `to_regclass('timescaledb_information.jobs') IS NOT NULL` so this migration
+-- is also a safe no-op on a Postgres engine without the TimescaleDB extension loaded at all
+-- (the `timescaledb_information.jobs` catalog view itself would not exist). The guarded
+-- query runs via dynamic `EXECUTE` rather than a static PL/pgSQL statement: Postgres plans
+-- static SQL referencing `timescaledb_information.jobs` at parse time regardless of any
+-- runtime IF/short-circuit, so a non-dynamic reference still fails with "relation does not
+-- exist" on an engine without the extension even when properly guarded -- this is exactly
+-- the embedded-Postgres test harness several Postgres-backed unit tests use (see e.g.
+-- DatasetProcessingFoundationPostgresTest/CandleCorrectionOutboxPostgresTest), which
+-- deliberately runs the real Flyway migrations without the TimescaleDB extension.
 DO $$
+DECLARE
+    policy_exists boolean;
 BEGIN
-    IF EXISTS (
-        SELECT 1
-        FROM timescaledb_information.jobs
-        WHERE proc_name = 'policy_retention'
-          AND hypertable_name = 'market_ticks'
-    ) THEN
-        PERFORM remove_retention_policy('market_ticks', if_exists => true);
+    IF to_regclass('timescaledb_information.jobs') IS NOT NULL THEN
+        EXECUTE '
+            SELECT EXISTS (
+                SELECT 1
+                FROM timescaledb_information.jobs
+                WHERE proc_name = ''policy_retention''
+                  AND hypertable_name = ''market_ticks''
+            )' INTO policy_exists;
+        IF policy_exists THEN
+            PERFORM remove_retention_policy('market_ticks', if_exists => true);
+        END IF;
     END IF;
 END $$;
