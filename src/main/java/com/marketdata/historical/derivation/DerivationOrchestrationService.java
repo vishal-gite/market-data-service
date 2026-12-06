@@ -35,17 +35,20 @@ public class DerivationOrchestrationService {
     private final FlinkRestClient flinkRestClient;
     private final DatasetProcessingJobService processingJobService;
     private final ObjectMapper objectMapper;
+    private final IcebergSnapshotInspectorClient snapshotInspectorClient;
 
     public DerivationOrchestrationService(
             DerivationSessionBoundaryResolver sessionBoundaryResolver,
             FlinkRestClient flinkRestClient,
             DatasetProcessingJobService processingJobService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            IcebergSnapshotInspectorClient snapshotInspectorClient
     ) {
         this.sessionBoundaryResolver = sessionBoundaryResolver;
         this.flinkRestClient = flinkRestClient;
         this.processingJobService = processingJobService;
         this.objectMapper = objectMapper;
+        this.snapshotInspectorClient = snapshotInspectorClient;
     }
 
     /**
@@ -79,11 +82,17 @@ public class DerivationOrchestrationService {
         }
 
         try {
+            // Task 1.9: capture the table's current snapshot id BEFORE submission, so the
+            // poller can later confirm this job's own FINISHED report actually corresponds to a
+            // new Iceberg commit rather than trusting Flink's status in isolation.
+            Long preSubmissionSnapshotId = snapshotInspectorClient.currentSnapshotId().orElse(null);
+            processingJobService.recordPreSubmissionSnapshot(job.id(), preSubmissionSnapshotId);
+
             String tasksJson = objectMapper.writeValueAsString(tasks);
             String flinkJobId = flinkRestClient.submitJob(tasksJson);
             processingJobService.recordFlinkJobId(job.id(), flinkJobId);
-            log.info("Submitted derivation batch {} ({} tasks) as Flink job {}", idempotencyKey, tasks.size(),
-                    flinkJobId);
+            log.info("Submitted derivation batch {} ({} tasks) as Flink job {} (preSubmissionIcebergSnapshotId={})",
+                    idempotencyKey, tasks.size(), flinkJobId, preSubmissionSnapshotId);
         } catch (IOException | InterruptedException | FlinkRestClient.FlinkSubmissionException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

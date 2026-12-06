@@ -1,0 +1,21 @@
+-- Task 1.9: verify actual Iceberg snapshot commit before a TIMEFRAME_DERIVATION
+-- dataset_processing_jobs row is declared COMPLETED.
+--
+-- Prior to this column, DerivationJobStatusPoller#onFinished trusted the Flink REST API's
+-- FINISHED status and whatever the Iceberg table's *current* snapshot id happened to be at
+-- poll time (IcebergSnapshotInspectorClient#currentSnapshotId) -- it never confirmed that
+-- snapshot was actually produced by *this* job's own commit. A job could be marked COMPLETED
+-- even if its own IcebergRowDeltaWriter.replace() commit silently never happened (e.g. the
+-- snapshot id at FINISHED time is identical to whatever snapshot already existed before this
+-- job was ever submitted).
+--
+-- pre_submission_iceberg_snapshot_id records the table's current snapshot id as observed
+-- immediately before submitting the Flink job (NULL if the table had no snapshot yet, i.e. was
+-- empty). DerivationJobStatusPoller compares this to the post-FINISHED snapshot id: if they are
+-- equal (and a baseline was actually captured), FINISHED is not trusted at face value -- no new
+-- commit is evidenced, so the job is instead marked FAILED for retry rather than silently
+-- COMPLETED without a real data-lake write.
+--
+-- Purely additive: no existing column, constraint or row is modified or deleted.
+ALTER TABLE dataset_processing_jobs
+    ADD COLUMN pre_submission_iceberg_snapshot_id BIGINT;

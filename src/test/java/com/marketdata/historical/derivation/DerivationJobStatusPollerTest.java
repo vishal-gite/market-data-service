@@ -38,8 +38,13 @@ class DerivationJobStatusPollerTest {
             staleCandlePartitionService, metrics);
 
     private static DatasetProcessingJob job(UUID id, String flinkJobId) {
+        return job(id, flinkJobId, null);
+    }
+
+    private static DatasetProcessingJob job(UUID id, String flinkJobId, Long preSubmissionSnapshotId) {
         return new DatasetProcessingJob(id, ProcessingJobType.TIMEFRAME_DERIVATION, null,
-                ProcessingJobStatus.RUNNING, "key-" + id, Instant.now(), null, null, flinkJobId, null);
+                ProcessingJobStatus.RUNNING, "key-" + id, Instant.now(), null, null, flinkJobId, null,
+                preSubmissionSnapshotId);
     }
 
     @Test
@@ -80,6 +85,38 @@ class DerivationJobStatusPollerTest {
 
         verify(processingJobService, never()).recordProducedSnapshot(eq(id), org.mockito.ArgumentMatchers.anyLong());
         verify(processingJobService).complete(id);
+    }
+
+    @Test
+    void onFinishedWithUnchangedSnapshotFromPreSubmissionBaselineIsMarkedFailedNotCompleted() throws Exception {
+        UUID id = UUID.randomUUID();
+        DatasetProcessingJob running = job(id, "flink-1", 555L);
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(Optional.of(555L));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService, never()).recordProducedSnapshot(eq(id), anyLong());
+        verify(processingJobService, never()).complete(id);
+        verify(processingJobService).fail(eq(id), anyString());
+    }
+
+    @Test
+    void onFinishedWithChangedSnapshotFromPreSubmissionBaselineCompletesNormally() throws Exception {
+        UUID id = UUID.randomUUID();
+        DatasetProcessingJob running = job(id, "flink-1", 555L);
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(Optional.of(556L));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService).recordProducedSnapshot(id, 556L);
+        verify(processingJobService).complete(id);
+        verify(processingJobService, never()).fail(eq(id), anyString());
     }
 
     @Test

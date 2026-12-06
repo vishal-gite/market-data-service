@@ -60,7 +60,7 @@ class DatasetLineageServiceTest {
 
     private DatasetProcessingJob job(UUID id, String flinkJobId) {
         return new DatasetProcessingJob(id, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                ProcessingJobStatus.COMPLETED, "idem-" + id, Instant.now(), Instant.now(), null, flinkJobId, 999L);
+                ProcessingJobStatus.COMPLETED, "idem-" + id, Instant.now(), Instant.now(), null, flinkJobId, 999L, null);
     }
 
     @BeforeEach

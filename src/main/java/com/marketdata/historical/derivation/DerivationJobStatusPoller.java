@@ -19,8 +19,13 @@ import java.util.Optional;
  * Polls the Flink REST API for every in-flight {@code TIMEFRAME_DERIVATION} job (tracked via
  * {@code dataset_processing_jobs.flink_job_id}), and on reaching a terminal state reconciles the
  * outcome: {@code FINISHED} invokes {@link IcebergSnapshotInspectorClient} to record the
- * committed snapshot id then marks the job {@code COMPLETED}; {@code FAILED}/{@code CANCELED}
- * marks it {@code FAILED}; {@code NOT_FOUND} is left alone (not retried automatically — the
+ * committed snapshot id then marks the job {@code COMPLETED} -- but only after confirming
+ * (Task 1.9) the resolved snapshot id actually differs from {@code
+ * dataset_processing_jobs.pre_submission_iceberg_snapshot_id} (the baseline captured by {@link
+ * DerivationOrchestrationService} just before submission); an unchanged snapshot id means
+ * FINISHED did not actually correspond to a real Iceberg commit, so the job is marked {@code
+ * FAILED} instead, same as a genuine Flink-side failure. {@code FAILED}/{@code CANCELED} marks
+ * it {@code FAILED}; {@code NOT_FOUND} is left alone (not retried automatically — the
  * JobManager having "forgotten" a job id it issued is an anomaly requiring operator judgment,
  * not an automatic failure, since the job may in fact have committed successfully before being
  * evicted from Flink's in-memory history).
@@ -118,6 +123,23 @@ public class DerivationJobStatusPoller {
 
     private void onFinished(DatasetProcessingJob job) {
         Optional<Long> snapshotId = snapshotInspectorClient.currentSnapshotId();
+
+        // Task 1.9: don't trust Flink's FINISHED status in isolation. If a baseline snapshot was
+        // actually captured at submission time (job.preSubmissionIcebergSnapshotId() != null) and
+        // the table's snapshot id is unchanged, no new Iceberg commit is evidenced -- FINISHED is
+        // then a false positive (e.g. the job's own IcebergRowDeltaWriter.replace() silently
+        // failed to commit) and must not be declared COMPLETED.
+        Long preSubmissionSnapshotId = job.preSubmissionIcebergSnapshotId();
+        if (preSubmissionSnapshotId != null && snapshotId.isPresent() && snapshotId.get().equals(preSubmissionSnapshotId)) {
+            log.error("Derivation job {} (flinkJobId={}) reported FINISHED but the Iceberg snapshot id is "
+                            + "unchanged from before submission (snapshotId={}); no new commit is evidenced -- "
+                            + "treating as a failure rather than silently completing.",
+                    job.id(), job.flinkJobId(), snapshotId.get());
+            onTerminalFailure(job, "Flink job " + job.flinkJobId() + " reported FINISHED but produced no new "
+                    + "Iceberg snapshot (expected a commit beyond snapshotId=" + snapshotId.get() + ")");
+            return;
+        }
+
         if (snapshotId.isPresent()) {
             processingJobService.recordProducedSnapshot(job.id(), snapshotId.get());
         } else {

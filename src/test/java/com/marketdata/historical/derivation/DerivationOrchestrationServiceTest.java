@@ -36,10 +36,11 @@ class DerivationOrchestrationServiceTest {
             new DerivationSessionBoundaryResolver(tradingCalendarService);
     private final FlinkRestClient flinkRestClient = mock(FlinkRestClient.class);
     private final DatasetProcessingJobService processingJobService = mock(DatasetProcessingJobService.class);
+    private final IcebergSnapshotInspectorClient snapshotInspectorClient = mock(IcebergSnapshotInspectorClient.class);
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private final DerivationOrchestrationService orchestrationService = new DerivationOrchestrationService(
-            sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper);
+            sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper, snapshotInspectorClient);
 
     @BeforeEach
     void stubTradingDay() {
@@ -48,13 +49,14 @@ class DerivationOrchestrationServiceTest {
                 date, MarketSegment.NSE_EQUITY, MarketSessionState.CLOSED,
                 LocalTime.of(9, 0), LocalTime.of(9, 15), LocalTime.of(9, 15), LocalTime.of(15, 30),
                 LocalTime.of(16, 0), true));
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(java.util.Optional.empty());
     }
 
     @Test
     void submitsANewBatchAndRecordsTheReturnedFlinkJobId() throws Exception {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
         when(processingJobService.startOrResume(eq(ProcessingJobType.TIMEFRAME_DERIVATION), eq(null), anyString()))
                 .thenReturn(startedJob);
         when(flinkRestClient.submitJob(anyString())).thenReturn("flink-job-1");
@@ -69,10 +71,28 @@ class DerivationOrchestrationServiceTest {
     }
 
     @Test
+    void capturesPreSubmissionIcebergSnapshotBeforeSubmittingToFlink() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
+        when(processingJobService.startOrResume(eq(ProcessingJobType.TIMEFRAME_DERIVATION), eq(null), anyString()))
+                .thenReturn(startedJob);
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(java.util.Optional.of(42L));
+        when(flinkRestClient.submitJob(anyString())).thenReturn("flink-job-1");
+
+        orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        verify(processingJobService).recordPreSubmissionSnapshot(jobId, 42L);
+    }
+
+    @Test
     void skipsResubmissionWhenTheBatchAlreadyHasAFlinkJobId() {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob alreadySubmitted = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "existing-flink-job", null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "existing-flink-job", null, null);
         when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(alreadySubmitted);
 
         DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
@@ -88,7 +108,7 @@ class DerivationOrchestrationServiceTest {
     void marksJobFailedAndRethrowsWhenFlinkSubmissionFails() throws Exception {
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
-                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null);
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null);
         when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(startedJob);
         when(flinkRestClient.submitJob(anyString()))
                 .thenThrow(new FlinkRestClient.FlinkSubmissionException("boom"));
@@ -119,7 +139,7 @@ class DerivationOrchestrationServiceTest {
         when(processingJobService.startOrResume(any(), any(), anyString()))
                 .thenAnswer(invocation -> new DatasetProcessingJob(UUID.randomUUID(),
                         ProcessingJobType.TIMEFRAME_DERIVATION, null, ProcessingJobStatus.RUNNING,
-                        invocation.getArgument(2), Instant.now(), null, null, null, null));
+                        invocation.getArgument(2), Instant.now(), null, null, null, null, null));
         when(flinkRestClient.submitJob(anyString())).thenReturn("job-x");
 
         orchestrationService.submitDerivationBatch(List.of("NSE:RELIANCE"), "KITE",

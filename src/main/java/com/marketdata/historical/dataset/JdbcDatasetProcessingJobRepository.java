@@ -116,6 +116,18 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
     }
 
     @Override
+    public boolean recordPreSubmissionSnapshot(UUID id, Long snapshotId) {
+        String sql = """
+            UPDATE dataset_processing_jobs SET pre_submission_iceberg_snapshot_id = :snapshotId
+            WHERE id = :id AND status = 'RUNNING'
+            """;
+        int rows = jdbcTemplate.update(sql, new MapSqlParameterSource()
+                .addValue("id", id, Types.OTHER)
+                .addValue("snapshotId", snapshotId, Types.BIGINT));
+        return rows > 0;
+    }
+
+    @Override
     public java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType) {
         String sql = SELECT_COLUMNS + " WHERE job_type = :jobType AND status = 'RUNNING' AND flink_job_id IS NOT NULL";
         return jdbcTemplate.query(sql, new MapSqlParameterSource("jobType", jobType.name()), ROW_MAPPER);
@@ -123,7 +135,7 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
 
     private static final String SELECT_COLUMNS = """
         SELECT id, job_type, research_dataset_id, status, idempotency_key, started_at, completed_at,
-            failure_reason, flink_job_id, produced_iceberg_snapshot_id
+            failure_reason, flink_job_id, produced_iceberg_snapshot_id, pre_submission_iceberg_snapshot_id
         FROM dataset_processing_jobs
         """;
 
@@ -131,6 +143,8 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
         Timestamp completedAt = rs.getTimestamp("completed_at");
         long snapshotId = rs.getLong("produced_iceberg_snapshot_id");
         boolean snapshotIdNull = rs.wasNull();
+        long preSubmissionSnapshotId = rs.getLong("pre_submission_iceberg_snapshot_id");
+        boolean preSubmissionSnapshotIdNull = rs.wasNull();
         return new DatasetProcessingJob(
                 (UUID) rs.getObject("id"),
                 ProcessingJobType.valueOf(rs.getString("job_type")),
@@ -141,7 +155,8 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
                 completedAt == null ? null : completedAt.toInstant(),
                 rs.getString("failure_reason"),
                 rs.getString("flink_job_id"),
-                snapshotIdNull ? null : snapshotId
+                snapshotIdNull ? null : snapshotId,
+                preSubmissionSnapshotIdNull ? null : preSubmissionSnapshotId
         );
     };
 }

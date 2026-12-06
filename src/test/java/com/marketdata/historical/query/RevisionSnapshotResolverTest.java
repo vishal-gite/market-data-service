@@ -72,7 +72,7 @@ class RevisionSnapshotResolverTest {
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L, null)));
 
         RevisionSnapshotResolver.Resolution resolution = resolver.resolve(
                 datasetId, revisionId, instrumentId, "1m",
@@ -129,7 +129,7 @@ class RevisionSnapshotResolverTest {
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
-                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", null)));
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", null, null)));
 
         assertThatThrownBy(() -> resolver.resolve(datasetId, revisionId, instrumentId, "1m",
                 Instant.parse("2024-01-02T00:00:00Z"), Instant.parse("2024-01-03T00:00:00Z")))

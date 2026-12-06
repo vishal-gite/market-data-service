@@ -81,6 +81,20 @@ public class DatasetProcessingJobService {
         }
     }
 
+    /**
+     * Records the Iceberg table's current snapshot id as observed immediately before this job
+     * was submitted to Flink (Task 1.9 baseline for commit verification -- see
+     * {@code com.marketdata.historical.derivation.DerivationJobStatusPoller}). {@code snapshotId}
+     * may be {@code null} (empty table).
+     */
+    public void recordPreSubmissionSnapshot(UUID jobId, Long snapshotId) {
+        if (!repository.recordPreSubmissionSnapshot(jobId, snapshotId)) {
+            throw new IllegalStateException(
+                    "Cannot record pre_submission_iceberg_snapshot_id for dataset_processing_jobs " + jobId
+                            + ": no RUNNING row with that id");
+        }
+    }
+
     /** All currently in-flight (submitted, not yet terminal) jobs of a given type — the poller's work queue. */
     public java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType) {
         return repository.findRunningWithFlinkJobId(jobType);

@@ -92,7 +92,7 @@ class StalePartitionReprocessingSchedulerTest {
                 .thenReturn(Optional.of(3L));
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob job = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION, null,
-                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null);
+                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null, null);
         when(orchestrationService.submitDerivationBatch(eq(List.of("NSE:RELIANCE")), eq("KITE"),
                 eq(partition.tradingDate()), eq(partition.tradingDate()), eq(MarketSegment.NSE_EQUITY),
                 any())).thenReturn(job);
@@ -145,7 +145,7 @@ class StalePartitionReprocessingSchedulerTest {
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(fnoInstrument(canonicalId)));
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob job = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION, null,
-                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null);
+                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null, null);
         when(orchestrationService.submitDerivationBatch(eq(List.of(canonicalId.toString())), eq("KITE"),
                 eq(partition.tradingDate()), eq(partition.tradingDate()), eq(MarketSegment.NSE_FNO),
                 any())).thenReturn(job);
@@ -174,7 +174,7 @@ class StalePartitionReprocessingSchedulerTest {
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.empty());
         UUID jobId = UUID.randomUUID();
         DatasetProcessingJob job = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION, null,
-                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null);
+                ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, "flink-job-x", null, null);
         when(orchestrationService.submitDerivationBatch(any(), anyString(), any(), any(),
                 eq(MarketSegment.NSE_EQUITY), any())).thenReturn(job);
 

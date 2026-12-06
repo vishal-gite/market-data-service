@@ -47,6 +47,15 @@ public interface DatasetProcessingJobRepository {
      */
     boolean recordProducedSnapshot(UUID id, long snapshotId);
 
+    /**
+     * Records the Iceberg table's current snapshot id as observed immediately before this job's
+     * Flink submission (Task 1.9: the baseline {@link DerivationJobStatusPoller} compares the
+     * post-FINISHED snapshot id against, to confirm a new commit genuinely happened rather than
+     * trusting Flink's FINISHED status alone). {@code snapshotId} may be {@code null} if the
+     * table had no snapshot yet (empty table) at submission time.
+     */
+    boolean recordPreSubmissionSnapshot(UUID id, Long snapshotId);
+
     /** All currently {@code RUNNING} jobs of the given type that have an in-flight Flink job id
      * (i.e. have actually been submitted, not merely started/reserved) — the poller's work queue. */
     java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType);

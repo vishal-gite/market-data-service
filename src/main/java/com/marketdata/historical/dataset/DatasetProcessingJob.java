@@ -17,6 +17,7 @@ public record DatasetProcessingJob(
         Instant completedAt,
         String failureReason,
         String flinkJobId,
-        Long producedIcebergSnapshotId
+        Long producedIcebergSnapshotId,
+        Long preSubmissionIcebergSnapshotId
 ) {
 }
