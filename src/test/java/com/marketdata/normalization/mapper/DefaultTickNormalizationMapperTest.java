@@ -71,6 +71,49 @@ class DefaultTickNormalizationMapperTest {
         assertNull(event.tick().lastTradedQuantity());
         assertNull(event.totalBuyQuantity());
         assertNull(event.totalSellQuantity());
+        // Regression (data quality audit): an LTP packet carries no averagePrice/OHLC fields on
+        // the wire; these must surface as null, not a fabricated zero, so a later LTP tick can
+        // never silently overwrite a correct previously-cached quote snapshot's OHLC with zeros.
+        assertNull(event.tick().averagePrice());
+        assertNull(event.dayOpen());
+        assertNull(event.dayHigh());
+        assertNull(event.dayLow());
+        assertNull(event.previousClose());
+    }
+
+    @Test
+    void indexQuotePacketExposesOhlcButNotAveragePriceSinceTheWireFormatOmitsIt() {
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+        RawQuotePacket raw = new RawQuotePacket(
+                789L, RawTickType.INDEX_QUOTE, 12345L, 0, 0, 0, 0, 0,
+                11000L, 13000L, 10000L, 10500L, 0, 0, 0, null, null, 1L
+        );
+
+        var event = mapper.mapToNormalizedEvent(raw, null, ingress);
+
+        assertNull(event.tick().averagePrice());
+        assertEquals("110.00", event.dayOpen().toPlainString());
+        assertEquals("130.00", event.dayHigh().toPlainString());
+        assertEquals("100.00", event.dayLow().toPlainString());
+        assertEquals("105.00", event.previousClose().toPlainString());
+    }
+
+    @Test
+    void fullOiPacketExposesAveragePriceAndOhlcSinceTheWireFormatCarriesBoth() {
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+        RawQuotePacket raw = new RawQuotePacket(
+                123L, RawTickType.FULL_OI, 12345L, 10, 12000L, 500L,
+                100, 80, 11000L, 13000L, 10000L, 10500L,
+                900L, 1000L, 800L, null, null, 1L
+        );
+
+        var event = mapper.mapToNormalizedEvent(raw, null, ingress);
+
+        assertEquals("120.00", event.tick().averagePrice().toPlainString());
+        assertEquals("110.00", event.dayOpen().toPlainString());
+        assertEquals("130.00", event.dayHigh().toPlainString());
+        assertEquals("100.00", event.dayLow().toPlainString());
+        assertEquals("105.00", event.previousClose().toPlainString());
     }
 
     @Test

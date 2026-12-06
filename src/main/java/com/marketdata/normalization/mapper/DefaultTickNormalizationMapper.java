@@ -63,11 +63,38 @@ public class DefaultTickNormalizationMapper implements TickNormalizationMapper {
         );
 
         BigDecimal lastPrice = priceConverter.toNormalizedPrice(rawPacket.lastPricePaise(), scaleSpec);
-        BigDecimal averagePrice = priceConverter.toNormalizedPrice(rawPacket.averageTradedPricePaise(), scaleSpec);
-        BigDecimal openPrice = priceConverter.toNormalizedPrice(rawPacket.openPricePaise(), scaleSpec);
-        BigDecimal highPrice = priceConverter.toNormalizedPrice(rawPacket.highPricePaise(), scaleSpec);
-        BigDecimal lowPrice = priceConverter.toNormalizedPrice(rawPacket.lowPricePaise(), scaleSpec);
-        BigDecimal closePrice = priceConverter.toNormalizedPrice(rawPacket.closePricePaise(), scaleSpec);
+
+        // R-final (data quality audit): averageTradedPrice and the daily OHLC fields are not
+        // present on the wire for every Kite tick mode -- LTP packets (8 bytes) carry only
+        // lastPrice, and INDEX_QUOTE packets do not carry averageTradedPrice. The decoder fills
+        // the absent fields with a raw 0 placeholder (not a genuine exchange-reported price of
+        // zero). Previously that 0 was unconditionally run through toNormalizedPrice(), which
+        // resolves <= 0 raw values to BigDecimal.ZERO rather than null, fabricating e.g.
+        // "previousClose: 0.00" for LTP ticks. Because the Redis quote cache fully replaces the
+        // previous snapshot on any newer-timestamped update (see RedisQuoteCacheWriter), a later
+        // LTP tick could silently overwrite correct previously-cached OHLC values with these
+        // fabricated zeros. This mirrors the "explicitly missing, not zero" discipline
+        // VolumeAndOiNormalizer already applies to volume/OI/quantity fields for the same tick
+        // types (see KiteBinaryPacketDecoder's parseLtpPacket/parseIndexQuotePacket/parseQuotePacket).
+        boolean hasAveragePrice = tickType == RawTickType.QUOTE || tickType == RawTickType.FULL_68
+                || tickType == RawTickType.FULL_OI;
+        boolean hasDailyOhlc = tickType != RawTickType.LTP;
+
+        BigDecimal averagePrice = hasAveragePrice
+                ? priceConverter.toNormalizedPrice(rawPacket.averageTradedPricePaise(), scaleSpec)
+                : null;
+        BigDecimal openPrice = hasDailyOhlc
+                ? priceConverter.toNormalizedPrice(rawPacket.openPricePaise(), scaleSpec)
+                : null;
+        BigDecimal highPrice = hasDailyOhlc
+                ? priceConverter.toNormalizedPrice(rawPacket.highPricePaise(), scaleSpec)
+                : null;
+        BigDecimal lowPrice = hasDailyOhlc
+                ? priceConverter.toNormalizedPrice(rawPacket.lowPricePaise(), scaleSpec)
+                : null;
+        BigDecimal closePrice = hasDailyOhlc
+                ? priceConverter.toNormalizedPrice(rawPacket.closePricePaise(), scaleSpec)
+                : null;
 
         Integer lastTradedQty = volumeNormalizer.normalizeLastTradedQuantity(rawPacket.lastTradedQuantity(), tickType);
         Long cumulativeVolume = volumeNormalizer.normalizeCumulativeVolume(rawPacket.volumeTraded(), tickType);
