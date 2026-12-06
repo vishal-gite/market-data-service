@@ -25,6 +25,45 @@ documentation pass. Do not state specific latency/throughput numbers for
 live ingestion, candle aggregation, or dataset derivation as "measured" —
 none were found as reproducible benchmark artifacts.
 
+### Decode + normalize hot-path benchmark (added this pass)
+
+`rust/bench-java/TickPipelineLatencyBench.java` is a standalone, std-only
+(no JMH, no Spring context, no Docker) harness wiring the real production
+`KiteBinaryPacketDecoder` → `DefaultTickNormalizationMapper` path
+(single producer thread, JIT-warmed, `System.nanoTime()` per-event timing;
+paced to a target sustained rate via busy-wait spin, matching the
+single-worker-per-instrument model confirmed by
+`IngestionWorkerBatchIsolationTest`). Run via the same pattern as the
+existing `DecodeBench` (see that file's header for exact commands).
+
+**Measured** (this machine, single run, Windows dev host — not a dedicated
+benchmark rig; treat as directional, not a production SLA):
+
+| Sustained rate | mean (us) | p50 | p95 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|
+| 1,000/sec | 4.64 | 1.70 | 4.90 | 8.90 | 41.40 | 24,381.90 |
+| 5,000/sec | 2.75 | 1.00 | 3.20 | 16.00 | 36.70 | 17,502.70 |
+| 10,000/sec | 2.48 | 0.70 | 1.50 | 4.50 | 27.70 | 32,393.10 |
+| Unthrottled (max single-thread throughput) | — | — | — | — | — | 2,290,473 events/sec |
+
+Occasional multi-millisecond `max` outliers are consistent with JVM
+safepoint/GC pauses and OS scheduler jitter on a shared, non-isolated dev
+host — not representative of a tuned production JVM (pinned cores, G1/ZGC
+tuning, no co-located processes). The mean/p50/p95 figures are the more
+reliable signal of steady-state behavior for this slice.
+
+**Scope of this benchmark — explicitly NOT measured:** quality validation,
+candle aggregation, Kafka publish serialization, Redis/TimescaleDB
+persistence, or any multi-threaded/worker-pool behavior. Those stages have
+stateful collaborators (repositories, Kafka templates, windowed in-memory
+state) that require either live infrastructure or carefully-scoped test
+doubles; adding them without live Kafka/Postgres (not running in this
+environment at the time of writing) would risk silently misrepresenting a
+partial-path benchmark as an end-to-end pipeline SLA. Extending this
+harness to cover those stages, and to a true multi-instrument/multi-thread
+load profile against a live broker/DB stack, remains unmeasured future
+work.
+
 ## What is architecturally expected (unmeasured)
 These follow from documented design choices, not from a benchmark:
 - In-memory tick processing / candle aggregation is expected to have lower
