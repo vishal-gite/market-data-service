@@ -105,16 +105,51 @@ public class NseHolidayProvider implements ExchangeHolidayProvider {
 
     @Override
     public List<SpecialTradingSession> fetchSpecialSessions(int year) {
+        // R-final (tick/calendar audit): this previously templated a fixed "Nov 1" date into
+        // every year unconditionally (literally commented "// Example:" -- i.e. placeholder
+        // data, never actually curated per year). Diwali Muhurat Trading is tied to the lunar
+        // calendar and is NOT on Nov 1 in every year (e.g. 2025's Diwali Laxmi Pujan -- see
+        // curatedVariableHolidays -- falls on Oct 21, not Nov 1). Left uncorrected, this would
+        // have fabricated an incorrect special-session date/window for 2025 and silently
+        // treated a genuine trading holiday as an open Muhurat session. Now curated per year,
+        // consistent with curatedVariableHolidays' MAX_CURATED_YEAR boundary: years beyond the
+        // curated boundary intentionally return no special sessions rather than inventing one.
+        if (year > MAX_CURATED_YEAR) {
+            log.warn("NSE special-session calendar for year {} exceeds the curated data boundary "
+                            + "(max curated year: {}). No Muhurat/special trading sessions are populated "
+                            + "for this year until curated from NSE's published circular.",
+                    year, MAX_CURATED_YEAR);
+            return List.of();
+        }
+        return curatedSpecialSessions(year);
+    }
+
+    private List<SpecialTradingSession> curatedSpecialSessions(int year) {
         List<SpecialTradingSession> specials = new ArrayList<>();
-        // Example: Diwali Laxmi Pujan (Muhurat Trading) slot
-        specials.add(new SpecialTradingSession(
-                LocalDate.of(year, 11, 1),
-                LocalTime.of(18, 0),
-                LocalTime.of(18, 15),
-                LocalTime.of(19, 15),
-                "Diwali Muhurat Trading Session",
-                EnumSet.of(MarketSegment.NSE_EQUITY, MarketSegment.NSE_FNO)
-        ));
+        Set<MarketSegment> equityAndFno = EnumSet.of(MarketSegment.NSE_EQUITY, MarketSegment.NSE_FNO);
+        switch (year) {
+            case 2024 -> specials.add(new SpecialTradingSession(
+                    LocalDate.of(2024, 11, 1),
+                    LocalTime.of(18, 0),
+                    LocalTime.of(18, 15),
+                    LocalTime.of(19, 15),
+                    "Diwali Muhurat Trading Session",
+                    equityAndFno
+            ));
+            case 2025 -> specials.add(new SpecialTradingSession(
+                    // Muhurat trading is held on Diwali Laxmi Pujan evening, which is Oct 21,
+                    // 2025 per curatedVariableHolidays -- not Nov 1 (unlike 2024).
+                    LocalDate.of(2025, 10, 21),
+                    LocalTime.of(18, 0),
+                    LocalTime.of(18, 15),
+                    LocalTime.of(19, 15),
+                    "Diwali Muhurat Trading Session",
+                    equityAndFno
+            ));
+            default -> {
+                // Unreachable: callers only invoke this for year <= MAX_CURATED_YEAR (2024, 2025).
+            }
+        }
         return specials;
     }
 }

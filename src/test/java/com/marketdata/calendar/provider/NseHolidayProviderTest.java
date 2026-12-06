@@ -1,5 +1,6 @@
 package com.marketdata.calendar.provider;
 
+import com.marketdata.calendar.model.SpecialTradingSession;
 import com.marketdata.calendar.model.TradingHoliday;
 import org.junit.jupiter.api.Test;
 
@@ -53,5 +54,24 @@ class NseHolidayProviderTest {
         List<TradingHoliday> holidays2020 = provider.fetchOfficialHolidays(2020);
 
         assertEquals(4, holidays2020.size());
+    }
+
+    @Test
+    void muhuratSpecialSessionDateMatchesThatYearsActualDiwaliLaxmiPujanHoliday() {
+        // Regression guard: fetchSpecialSessions previously templated a fixed Nov 1 date into
+        // every year regardless of the actual (lunar-calendar-driven) Diwali date, which is
+        // wrong for 2025 (Diwali Laxmi Pujan is Oct 21, 2025, not Nov 1).
+        List<SpecialTradingSession> sessions2024 = provider.fetchSpecialSessions(2024);
+        assertEquals(1, sessions2024.size());
+        assertEquals(LocalDate.of(2024, 11, 1), sessions2024.get(0).sessionDate());
+
+        List<SpecialTradingSession> sessions2025 = provider.fetchSpecialSessions(2025);
+        assertEquals(1, sessions2025.size());
+        assertEquals(LocalDate.of(2025, 10, 21), sessions2025.get(0).sessionDate());
+    }
+
+    @Test
+    void yearBeyondCuratedBoundaryReturnsNoSpecialSessionsRatherThanInventingOne() {
+        assertTrue(provider.fetchSpecialSessions(2027).isEmpty());
     }
 }
