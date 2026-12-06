@@ -113,17 +113,22 @@ public class DatasetManifestService {
         BackfillAuditRecord audit = BackfillAuditRecordFactory.from(job, rejected);
 
         MarketSegment segment = job.derivative() ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
-        // Part 1 / Task 1.3 & 1.4: use the provider actually captured on the job at
-        // submission time (job.provider()), not the currently-configured provider --
-        // configuration can change after the job ran. Resolve canonical identity as-of the
-        // job's own historical time window (job.startTime()), not wall-clock "now" -- an
-        // instrument's canonical mapping is effective-dated, and "now" can resolve to the
-        // wrong mapping generation for an old backfill job built long after it completed.
+        // Part 1 / Task 1.3 & 1.4 (tightened post-review): use the provider actually captured
+        // on the job at submission time (job.provider()), not the currently-configured provider
+        // -- configuration can change after the job ran. Resolve canonical identity at BOTH ends
+        // of the job's own historical time window (job.startTime() and job.endTime()), not a
+        // single point and never wall-clock "now": an instrument's canonical mapping is
+        // effective-dated, and a backfill job whose [startTime, endTime] genuinely spans a
+        // mapping-validity transition (e.g. a contract expiry/remap mid-range) would otherwise
+        // have this single manifest-level summary field silently attribute the WHOLE range to
+        // whichever one endpoint happened to be resolved, misrepresenting the other part. When
+        // both endpoints resolve and disagree, the manifest-level id is left unresolved (logged)
+        // rather than fabricating one of the two candidates -- the per-candle persisted
+        // canonical_instrument_id (resolved per-row, asOf each candle's own bucket time in
+        // JdbcHistoricalBackfillRepository) remains the authoritative, unaffected source of
+        // truth; only this convenience summary field is affected.
         String providerCode = job.provider();
-        UUID canonicalInstrumentId = resolveHistoricalProvider(providerCode)
-                .flatMap(providerName -> canonicalMappingService
-                        .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), job.startTime()))
-                .orElse(null);
+        UUID canonicalInstrumentId = resolveManifestCanonicalInstrumentId(job, providerCode);
 
         DatasetCompletenessStatus status = DatasetCompletenessStatus.fromChunkCounts(
                 audit.chunksSucceeded(), audit.chunksFailed(), audit.chunksPending()
@@ -157,6 +162,32 @@ public class DatasetManifestService {
     }
 
     /**
+     * Resolves the manifest-level {@code canonicalInstrumentId} summary field by checking
+     * canonical identity at both {@code job.startTime()} and {@code job.endTime()}. See the
+     * call-site comment in {@link #buildManifest(UUID)} for the full rationale.
+     */
+    private UUID resolveManifestCanonicalInstrumentId(BackfillJobProgress job, String providerCode) {
+        Optional<ProviderName> providerName = resolveHistoricalProvider(providerCode);
+        if (providerName.isEmpty()) {
+            return null;
+        }
+        String tokenStr = Long.toString(job.instrumentToken());
+        Optional<UUID> atStart = canonicalMappingService.resolveCanonicalId(providerName.get(), tokenStr, job.startTime());
+        Optional<UUID> atEnd = canonicalMappingService.resolveCanonicalId(providerName.get(), tokenStr, job.endTime());
+
+        if (atStart.isPresent() && atEnd.isPresent() && !atStart.get().equals(atEnd.get())) {
+            log.warn("Job {} spans multiple canonical mapping-validity periods for instrument_token={} "
+                            + "(resolved {} at startTime={} but {} at endTime={}) -- leaving manifest-level "
+                            + "canonical_instrument_id unresolved rather than fabricating a single value. "
+                            + "Per-candle canonical_instrument_id values persisted during the backfill remain "
+                            + "authoritative and are unaffected by this summary-field ambiguity.",
+                    job.jobId(), job.instrumentToken(), atStart.get(), job.startTime(), atEnd.get(), job.endTime());
+            return null;
+        }
+        return atStart.or(() -> atEnd).orElse(null);
+    }
+
+    /**
      * Resolves {@code historicalSelection} (validated upstream to {@code kite} or {@code dhan}
      * only -- see {@code ApplicationProperties.Provider#historicalSelection()}) to its canonical
      * {@link ProviderName}, explicitly, rather than defaulting an unrecognized value to
@@ -165,8 +196,7 @@ public class DatasetManifestService {
      * method instead returns empty and logs, leaving {@code canonicalInstrumentId} unresolved
      * (never fabricated) for any value it does not explicitly recognize.
      */
-    private Optional<ProviderName> resolveHistoricalProvider(String providerCode) {
-        if (providerCode == null || providerCode.isBlank()) {
+    private Optional<ProviderName> resolveHistoricalProvider(String providerCode) {        if (providerCode == null || providerCode.isBlank()) {
             log.warn("No historical provider configured -- leaving canonical_instrument_id unresolved");
             return Optional.empty();
         }

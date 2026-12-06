@@ -843,6 +843,23 @@ caveats (`docs/archive/service-1-phase5/EXECUTION_TRACKER.md`, rows `rem-4.3`,
   migrations with FKs into tables established by V19/V20, check this same
   class of baseline-skew issue in any test that baselines Flyway partway
   through the chain, not just this one file.
+- **Postgres-layer upsert guards tightened (Part 1 remediation, `KI-38`)** —
+  this section documents the *Iceberg/Flink-side* authoritative selection
+  (`IcebergRowDeltaWriter`). A separate, earlier-stage guard exists on the
+  *Postgres* `market_candles_1m` upsert path (`JdbcCandleRepository.upsertBatch`,
+  `JdbcHistoricalBackfillRepository.batchUpsertHistoricalCandles`), protecting
+  against the same class of cross-instrument identity collision before a row
+  ever reaches the archive/Iceberg pipeline. That guard originally trusted
+  "existing row is LIVE" (live path) or "`source_provider` matches" (historical
+  path) as sufficient proof of same-instrument identity, with no check that
+  resolved canonical ids actually agreed — a reused/expired provider token
+  could silently overwrite a different instrument's data even when the
+  provider/LIVE-flag superficially matched. Both guards now additionally
+  require resolved canonical ids to agree before allowing an overwrite, and
+  every rejected write is durably recorded in `candle_identity_conflicts`
+  (`V32`, via `CandleIdentityConflictRepository`) rather than only
+  WARN-logged. See `KI-38`/`KI-39` in `KNOWN_ISSUES.md` for the full before/
+  after description.
 
 ---
 

@@ -117,6 +117,58 @@ class JdbcHistoricalBackfillRepositoryTest {
     }
 
     @Test
+    void historicalUpsertNoLongerBypassesTheGuardOnMatchingSourceProviderAlone() {
+        // User-flagged gap fix: the old guard allowed overwrite whenever
+        // `source_provider = EXCLUDED.source_provider` matched, regardless of whether canonical
+        // identity agreed -- meaning the SAME provider's token reuse (expired contract, remapped
+        // security) could silently overwrite a different real instrument's historical data. The
+        // SQL must no longer contain that bypass clause.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService,
+                mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class));
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+        HistoricalCandleRecord candle = new HistoricalCandleRecord(
+                500L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
+        );
+
+        repository.batchUpsertHistoricalCandles(List.of(candle));
+
+        var sql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(jdbc).batchUpdate(sql.capture(), any(MapSqlParameterSource[].class));
+        assertTrue(!sql.getValue().contains(
+                "market_candles_1m.source_provider = EXCLUDED.source_provider"));
+        assertTrue(sql.getValue().contains(
+                "market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id"));
+    }
+
+    @Test
+    void historicalUpsertDurablyRecordsRejectedConflictsWhenConflictRepositoryIsConfigured() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        when(jdbc.batchUpdate(anyString(), any(MapSqlParameterSource[].class))).thenReturn(new int[]{0});
+        com.marketdata.candle.identity.CandleIdentityConflictRepository conflictRepository =
+                mock(com.marketdata.candle.identity.CandleIdentityConflictRepository.class);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService,
+                mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class), conflictRepository);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+        HistoricalCandleRecord candle = new HistoricalCandleRecord(
+                500L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
+        );
+
+        repository.batchUpsertHistoricalCandles(List.of(candle));
+
+        var captor = org.mockito.ArgumentCaptor.forClass(com.marketdata.candle.identity.CandleIdentityConflict.class);
+        verify(conflictRepository).record(captor.capture());
+        assertTrue("historical".equals(captor.getValue().conflictPath()));
+        assertTrue(captor.getValue().instrumentToken() == 500L);
+    }
+
+    @Test
     void cancelJobOnlyTransitionsNonTerminalJobsAndReturnsWhetherItDidSo() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =

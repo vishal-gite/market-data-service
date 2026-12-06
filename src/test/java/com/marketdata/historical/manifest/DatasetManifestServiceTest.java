@@ -98,6 +98,57 @@ class DatasetManifestServiceTest {
     }
 
     @Test
+    void leavesManifestLevelCanonicalIdUnresolvedWhenJobSpansMultipleMappingValidityPeriods() {
+        // User-flagged gap fix: a job whose [startTime, endTime] genuinely crosses a canonical
+        // mapping-validity transition (contract expiry/remap mid-range) must not have this
+        // summary field silently attribute the whole range to whichever single endpoint
+        // happened to be checked -- it must be left unresolved instead.
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-06-01T10:00:00Z");
+        UUID canonicalIdAtStart = UUID.randomUUID();
+        UUID canonicalIdAtEnd = UUID.randomUUID();
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), eq(from)))
+                .thenReturn(Optional.of(canonicalIdAtStart));
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), eq(to)))
+                .thenReturn(Optional.of(canonicalIdAtEnd));
+
+        DatasetManifest manifest = service.buildManifest(jobId);
+
+        assertEquals(null, manifest.canonicalInstrumentId());
+    }
+
+    @Test
+    void usesTheSingleResolvedCanonicalIdWhenOnlyOneEndpointResolves() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-06-01T10:00:00Z");
+        UUID canonicalIdAtStart = UUID.randomUUID();
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), eq(from)))
+                .thenReturn(Optional.of(canonicalIdAtStart));
+        when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), eq(to)))
+                .thenReturn(Optional.empty());
+
+        DatasetManifest manifest = service.buildManifest(jobId);
+
+        assertEquals(canonicalIdAtStart, manifest.canonicalInstrumentId());
+    }
+
+    @Test
     void leavesCanonicalIdUnresolvedForAnUnrecognizedProviderCodeRatherThanDefaultingToKite() {
         UUID jobId = UUID.randomUUID();
         Instant from = Instant.parse("2025-01-01T03:45:00Z");

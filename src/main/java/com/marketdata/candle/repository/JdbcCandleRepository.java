@@ -2,6 +2,8 @@ package com.marketdata.candle.repository;
 
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.CandleCorrectionRecord;
+import com.marketdata.candle.identity.CandleIdentityConflict;
+import com.marketdata.candle.identity.CandleIdentityConflictRepository;
 import com.marketdata.candle.metrics.CandleMetricsRecorder;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
@@ -30,6 +32,7 @@ public class JdbcCandleRepository implements CandleRepository {
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
     private final LiveMarketDataProvider liveProvider;
     private final CandleMetricsRecorder metrics;
+    private final CandleIdentityConflictRepository conflictRepository;
 
     public JdbcCandleRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
@@ -37,10 +40,27 @@ public class JdbcCandleRepository implements CandleRepository {
             LiveMarketDataProvider liveProvider,
             CandleMetricsRecorder metrics
     ) {
+        this(jdbcTemplate, canonicalIdResolver, liveProvider, metrics, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the conflict-audit repository used to durably
+     * preserve rejected candidate rows (Part 1 remediation follow-up). {@code null} is accepted
+     * (every pre-existing constructor/test above) and simply skips the best-effort audit write,
+     * leaving the existing WARN log + metric as the sole signal -- unchanged prior behavior.
+     */
+    public JdbcCandleRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            CanonicalInstrumentIdResolver canonicalIdResolver,
+            LiveMarketDataProvider liveProvider,
+            CandleMetricsRecorder metrics,
+            CandleIdentityConflictRepository conflictRepository
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.canonicalIdResolver = canonicalIdResolver;
         this.liveProvider = liveProvider;
         this.metrics = metrics;
+        this.conflictRepository = conflictRepository;
     }
 
     private static final RowMapper<CandleBar> ROW_MAPPER = new RowMapper<>() {
@@ -99,13 +119,25 @@ public class JdbcCandleRepository implements CandleRepository {
         // in the same minute bucket (independent provider token namespaces). Without the WHERE
         // guard below, this upsert would unconditionally overwrite ANY existing row -- including
         // a HISTORICAL row for a different real-world instrument -- silently corrupting it and
-        // mislabeling it as live Kite data. The guard only allows the write through when either
-        // (a) the existing row is already a LIVE row (the normal incremental-build case), or
-        // (b) canonical identity has been resolved on both sides and genuinely matches (the
-        // existing historical row is proven to be the same instrument, so promoting it to the
-        // authoritative live record is correct). Any other case is a genuine cross-provider
-        // identity collision: the write is dropped (never silently merged) and surfaced via
-        // CandleMetricsRecorder#recordCrossProviderIdentityConflict for operator follow-up.
+        // mislabeling it as live Kite data.
+        //
+        // Guard rule (tightened post-review: a reused/expired token, or a corrected canonical
+        // mapping, can make an existing LIVE row and an incoming LIVE candidate disagree on
+        // canonical identity even though both are nominally "live" -- "data_source = LIVE"
+        // alone must never be treated as sufficient proof of same-instrument identity):
+        //   (a) existing row is LIVE AND (canonical identity is unresolved on either side, OR
+        //       resolved and matching) -- the normal incremental-build case, or a recognized
+        //       same-instrument continuation; or
+        //   (b) existing row is NOT LIVE but canonical identity is resolved on both sides and
+        //       matches -- promoting a historical row to the authoritative live record once
+        //       same-instrument identity is proven.
+        // Any other case -- including same-provider/same-"LIVE" rows whose resolved canonical
+        // ids actively disagree (token reuse across an expired contract, or a canonical mapping
+        // correction that was never explicitly reconciled) -- is a genuine identity conflict:
+        // the write is dropped (never silently merged or reclassified) and durably recorded via
+        // CandleIdentityConflictRepository plus CandleMetricsRecorder
+        // #recordCrossProviderIdentityConflict for operator follow-up. See AGENTS.md Critical
+        // Invariant: never fabricate, silently default, or silently reclassify market data.
         String sql = """
             INSERT INTO market_candles_1m (
                 bucket, instrument_token, timeframe, open_price, high_price, low_price,
@@ -129,7 +161,14 @@ public class JdbcCandleRepository implements CandleRepository {
                 source_provider = 'LIVE',
                 source_updated_at = NOW(),
                 canonical_instrument_id = COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)
-            WHERE market_candles_1m.data_source = 'LIVE'
+            WHERE (
+                    market_candles_1m.data_source = 'LIVE'
+                    AND (
+                         market_candles_1m.canonical_instrument_id IS NULL
+                      OR EXCLUDED.canonical_instrument_id IS NULL
+                      OR market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id
+                    )
+                  )
                OR (
                     market_candles_1m.canonical_instrument_id IS NOT NULL
                     AND EXCLUDED.canonical_instrument_id IS NOT NULL
@@ -139,6 +178,7 @@ public class JdbcCandleRepository implements CandleRepository {
 
         List<MapSqlParameterSource> paramsList = new ArrayList<>(candles.size());
         List<CandleBar> orderedCandles = new ArrayList<>(candles.size());
+        List<UUID> orderedCanonicalIds = new ArrayList<>(candles.size());
         for (CandleBar c : candles) {
             TimeFrame tf = c.timeFrame() != null ? c.timeFrame() : TimeFrame.ONE_MINUTE;
             // Phase 3 (R6): resolve canonical identity from the same read-optimized,
@@ -166,6 +206,7 @@ public class JdbcCandleRepository implements CandleRepository {
                     .addValue("canonicalId", canonicalId, Types.OTHER);
             paramsList.add(params);
             orderedCandles.add(c);
+            orderedCanonicalIds.add(canonicalId);
         }
 
         int[] updateCounts = jdbcTemplate.batchUpdate(sql, paramsList.toArray(new MapSqlParameterSource[0]));
@@ -185,7 +226,51 @@ public class JdbcCandleRepository implements CandleRepository {
                                 + "not merged.",
                         rejected.instrumentToken(), rejected.bucketStartTime(), rejected.timeFrame());
                 metrics.recordCrossProviderIdentityConflict("live");
+                recordConflict("LIVE", rejected, orderedCanonicalIds.get(i));
             }
+        }
+    }
+
+    /**
+     * Best-effort durable audit of a rejected identity-conflict write (Part 1 remediation
+     * follow-up). Looks up the existing row's own source/canonical-id for the audit record;
+     * never throws -- a failure here must not be allowed to fail the caller's upsert.
+     */
+    private void recordConflict(String path, CandleBar rejected, UUID candidateCanonicalId) {
+        if (conflictRepository == null) {
+            return;
+        }
+        try {
+            TimeFrame tf = rejected.timeFrame() != null ? rejected.timeFrame() : TimeFrame.ONE_MINUTE;
+            String existingSource = null;
+            UUID existingCanonicalId = null;
+            String existingSql = """
+                SELECT data_source, source_provider, canonical_instrument_id FROM market_candles_1m
+                WHERE instrument_token = :token AND bucket = :bucket AND timeframe = :tf
+            """;
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(existingSql, new MapSqlParameterSource()
+                    .addValue("token", rejected.instrumentToken())
+                    .addValue("bucket", Timestamp.from(rejected.bucketStartTime()))
+                    .addValue("tf", tf.getCode()));
+            String existingDataSource = null;
+            String existingSourceProvider = null;
+            if (!rows.isEmpty()) {
+                Map<String, Object> row = rows.get(0);
+                existingDataSource = (String) row.get("data_source");
+                existingSourceProvider = (String) row.get("source_provider");
+                Object canonicalIdObj = row.get("canonical_instrument_id");
+                existingCanonicalId = canonicalIdObj instanceof UUID uuid ? uuid : null;
+            }
+            conflictRepository.record(CandleIdentityConflict.of(
+                    path, rejected.instrumentToken(), rejected.bucketStartTime(), tf.getCode(),
+                    existingDataSource, existingSourceProvider, existingCanonicalId,
+                    "LIVE", candidateCanonicalId,
+                    rejected.open(), rejected.high(), rejected.low(), rejected.close(),
+                    rejected.volume(), rejected.openInterest()
+            ));
+        } catch (RuntimeException e) {
+            log.error("Failed to look up existing row for candle identity conflict audit (token={} bucket={}): {}",
+                    rejected.instrumentToken(), rejected.bucketStartTime(), e.getMessage(), e);
         }
     }
 

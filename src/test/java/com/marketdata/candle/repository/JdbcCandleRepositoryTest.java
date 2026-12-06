@@ -97,6 +97,82 @@ class JdbcCandleRepositoryTest {
     }
 
     @Test
+    void upsertBatchRejectsSameProviderWriteWhenResolvedCanonicalIdsDisagree() {
+        // User-flagged gap fix: a LIVE row already persisted for instrument_token=256265 must
+        // not be silently overwritten by another LIVE candidate for the SAME provider/token
+        // whose resolved canonical identity actively disagrees (expired-contract token reuse,
+        // or an unreconciled canonical mapping correction). "existing row is LIVE" alone must
+        // never be treated as sufficient proof of same-instrument identity -- the SQL guard
+        // itself (exercised against a real Postgres instance) is what actually rejects this;
+        // here we assert the guard SQL encodes the disagreement check, and that a 0-row result
+        // is still correctly classified as a conflict (not silently accepted).
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        CandleMetricsRecorder metrics = mock(CandleMetricsRecorder.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                metrics);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).batchUpdate(sqlCaptor.capture(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any());
+        String sql = sqlCaptor.getValue();
+        assertTrue(sql.contains("market_candles_1m.data_source = 'LIVE'"));
+        assertTrue(sql.contains("market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id"));
+        verify(metrics).recordCrossProviderIdentityConflict("live");
+    }
+
+    @Test
+    void upsertBatchDurablyRecordsRejectedConflictsWhenConflictRepositoryIsConfigured() {
+        // Part 1 remediation follow-up: WARN logging + a counter alone discard the rejected
+        // candidate's actual values. When a CandleIdentityConflictRepository is wired in, every
+        // rejected write must be durably recorded for operator review/recovery.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        com.marketdata.candle.identity.CandleIdentityConflictRepository conflictRepository =
+                mock(com.marketdata.candle.identity.CandleIdentityConflictRepository.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class), conflictRepository);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        ArgumentCaptor<com.marketdata.candle.identity.CandleIdentityConflict> captor =
+                ArgumentCaptor.forClass(com.marketdata.candle.identity.CandleIdentityConflict.class);
+        verify(conflictRepository).record(captor.capture());
+        assertEquals("LIVE", captor.getValue().conflictPath());
+        assertEquals(256265L, captor.getValue().instrumentToken());
+    }
+
+    @Test
+    void upsertBatchNeverThrowsWhenConflictAuditLookupFails() {
+        // The audit write is best-effort: a failure persisting/looking up the conflict row
+        // must never fail the caller's batch.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        when(jdbc.queryForList(anyString(), org.mockito.ArgumentMatchers.any(MapSqlParameterSource.class)))
+                .thenThrow(new RuntimeException("db down"));
+        com.marketdata.candle.identity.CandleIdentityConflictRepository conflictRepository =
+                mock(com.marketdata.candle.identity.CandleIdentityConflictRepository.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class), conflictRepository);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                () -> repository.upsertBatch(List.of(candle(256265L, bucket))));
+    }
+
+    @Test
     void applyCorrectionReturnsIncrementedSequenceFromUpdateReturning() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);

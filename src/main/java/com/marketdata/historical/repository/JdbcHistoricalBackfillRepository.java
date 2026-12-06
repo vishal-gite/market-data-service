@@ -6,6 +6,8 @@ import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.model.HistoricalCoverage;
+import com.marketdata.candle.identity.CandleIdentityConflict;
+import com.marketdata.candle.identity.CandleIdentityConflictRepository;
 import com.marketdata.candle.metrics.CandleMetricsRecorder;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.model.HistoricalInterval;
@@ -34,15 +36,31 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final CanonicalInstrumentMappingService canonicalMappingService;
     private final CandleMetricsRecorder metrics;
+    private final CandleIdentityConflictRepository conflictRepository;
 
     public JdbcHistoricalBackfillRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
             CanonicalInstrumentMappingService canonicalMappingService,
             CandleMetricsRecorder metrics
     ) {
+        this(jdbcTemplate, canonicalMappingService, metrics, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the conflict-audit repository used to durably
+     * preserve rejected candidate rows (Part 1 remediation follow-up). {@code null} is accepted
+     * (every pre-existing constructor/test above) and simply skips the best-effort audit write.
+     */
+    public JdbcHistoricalBackfillRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            CandleMetricsRecorder metrics,
+            CandleIdentityConflictRepository conflictRepository
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.canonicalMappingService = canonicalMappingService;
         this.metrics = metrics;
+        this.conflictRepository = conflictRepository;
     }
 
     private static final RowMapper<BackfillJobProgress> JOB_ROW_MAPPER = new RowMapper<>() {
@@ -298,16 +316,17 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
 
         // Upsert into TimescaleDB Hypertable.
         //
-        // Part 1 / Task 1.1/1.2: the existing `data_source <> 'LIVE' OR is_synthetic` guard
-        // only protects an existing LIVE row; it does not protect one HISTORICAL provider's
-        // backfill from silently overwriting another HISTORICAL provider's row that happens to
-        // share the same raw (bucket, instrument_token, timeframe) key (independent provider
-        // token namespaces can collide numerically). The added `source_provider = EXCLUDED
-        // .source_provider OR ... canonical ids match OR either side unresolved` clause blocks
-        // only the provably-wrong case: two different providers, both with resolved canonical
-        // identity, that disagree. It intentionally remains permissive when canonical identity
-        // is not yet resolved on either side, to avoid regressing legitimate backfill reruns
-        // for instruments whose mapping has not been resolved yet.
+        // Part 1 / Task 1.1/1.2 (tightened post-review): the `data_source <> 'LIVE' OR
+        // is_synthetic` guard protects an existing LIVE row from historical-backfill overwrite.
+        // The canonical-identity clause below additionally blocks two different HISTORICAL
+        // writes from silently merging when their canonical identity is resolved and disagrees
+        // -- including same-provider token reuse across an expired/remapped contract, which the
+        // previous `source_provider = EXCLUDED.source_provider` bypass incorrectly treated as
+        // automatically safe. "Same provider" is not proof of "same instrument": provider
+        // instrument identifiers can be reassigned to a different real-world security after a
+        // contract expires. It intentionally remains permissive when canonical identity is not
+        // yet resolved on either side, to avoid regressing legitimate backfill reruns for
+        // instruments whose mapping has not been resolved yet.
         String sql = """
             INSERT INTO market_candles_1m (
                 bucket, instrument_token, timeframe, open_price, high_price, low_price,
@@ -332,8 +351,7 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                 canonical_instrument_id = COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)
             WHERE (market_candles_1m.data_source <> 'LIVE' OR market_candles_1m.is_synthetic = TRUE)
               AND (
-                    market_candles_1m.source_provider = EXCLUDED.source_provider
-                 OR market_candles_1m.canonical_instrument_id IS NULL
+                    market_candles_1m.canonical_instrument_id IS NULL
                  OR EXCLUDED.canonical_instrument_id IS NULL
                  OR market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id
                   )
@@ -341,6 +359,7 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
 
         List<MapSqlParameterSource> batch = new ArrayList<>(candles.size());
         List<HistoricalCandleRecord> orderedCandles = new ArrayList<>(candles.size());
+        List<UUID> orderedCanonicalIds = new ArrayList<>(candles.size());
         for (HistoricalCandleRecord c : candles) {
             // Phase 3 (R6): resolve canonical identity point-in-time (asOf the candle's own
             // bucket, not "now") using the same R5-fixed resolveCanonicalId(asOf) path used by
@@ -364,6 +383,7 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                     .addValue("canonicalId", canonicalId, Types.OTHER);
             batch.add(params);
             orderedCandles.add(c);
+            orderedCanonicalIds.add(canonicalId);
         }
 
         int[] updateCounts = jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
@@ -380,7 +400,50 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                         rejected.instrumentToken(), rejected.bucketStartTime(),
                         rejected.interval(), rejected.sourceProvider());
                 metrics.recordCrossProviderIdentityConflict("historical");
+                recordConflict(rejected, orderedCanonicalIds.get(i));
             }
+        }
+    }
+
+    /**
+     * Best-effort durable audit of a rejected historical identity-conflict write (Part 1
+     * remediation follow-up). Never throws -- a failure here must not fail the caller's batch.
+     */
+    private void recordConflict(HistoricalCandleRecord rejected, UUID candidateCanonicalId) {
+        if (conflictRepository == null) {
+            return;
+        }
+        try {
+            String tf = rejected.interval().getTimeFrameCode();
+            String existingSql = """
+                SELECT data_source, source_provider, canonical_instrument_id FROM market_candles_1m
+                WHERE instrument_token = :token AND bucket = :bucket AND timeframe = :tf
+            """;
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(existingSql, new MapSqlParameterSource()
+                    .addValue("token", rejected.instrumentToken())
+                    .addValue("bucket", Timestamp.from(rejected.bucketStartTime()))
+                    .addValue("tf", tf));
+            String existingDataSource = null;
+            String existingSourceProvider = null;
+            UUID existingCanonicalId = null;
+            if (!rows.isEmpty()) {
+                Map<String, Object> row = rows.get(0);
+                existingDataSource = (String) row.get("data_source");
+                existingSourceProvider = (String) row.get("source_provider");
+                Object canonicalIdObj = row.get("canonical_instrument_id");
+                existingCanonicalId = canonicalIdObj instanceof UUID uuid ? uuid : null;
+            }
+            conflictRepository.record(CandleIdentityConflict.of(
+                    "historical", rejected.instrumentToken(), rejected.bucketStartTime(), tf,
+                    existingDataSource, existingSourceProvider, existingCanonicalId,
+                    rejected.sourceProvider(), candidateCanonicalId,
+                    rejected.open(), rejected.high(), rejected.low(), rejected.close(),
+                    rejected.volume(), rejected.openInterest()
+            ));
+        } catch (RuntimeException e) {
+            log.error("Failed to look up existing row for historical candle identity conflict audit "
+                            + "(token={} bucket={}): {}",
+                    rejected.instrumentToken(), rejected.bucketStartTime(), e.getMessage(), e);
         }
     }
 
