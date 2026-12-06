@@ -90,8 +90,11 @@ retention policy).*
 **PK:** `(time, instrument_token, tick_id)`.
 **Indexes:** `market_ticks_canonical_time_idx` on `(canonical_instrument_id, time DESC)` — partial, `WHERE canonical_instrument_id IS NOT NULL` (V12).
 **Hypertable config:** partitioned on `time`; `timescaledb.compress_segmentby = 'instrument_token'`,
-`compress_orderby = 'time DESC'` (V2); compression policy — compress chunks older than 7 days (V15); retention
-policy — drop chunks older than 90 days (V12).
+`compress_orderby = 'time DESC'` (V2); compression policy — compress chunks older than 7 days (V15); native
+TimescaleDB retention policy (drop chunks older than 90 days, added V12) **removed in V30** — it dropped chunks
+by age alone with no archival-verification check. Retention is now exclusively performed by the
+archival-verified `HypertableLifecycleScheduler` (30-day cutoff, gated on a `VERIFIED` archive manifest,
+off by default via `marketdata.archive.enable-chunk-drop`).
 
 ### `market_candles_1m`
 *Hypertable, partitioned on `bucket`. Added in V1; altered in V2 (price precision, compression settings),

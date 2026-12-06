@@ -62,16 +62,26 @@ Current compression policy (as of V15, additive and idempotent-guarded):
 
 ### 2.3 Retention
 
-Only `market_ticks` has a retention policy, added in
-[`V12__tick_canonical_identity_and_retention.sql`](../../src/main/resources/db/migration/V12__tick_canonical_identity_and_retention.sql):
+`market_ticks` originally had a native TimescaleDB retention policy added in
+[`V12__tick_canonical_identity_and_retention.sql`](../../src/main/resources/db/migration/V12__tick_canonical_identity_and_retention.sql)
+(`add_retention_policy('market_ticks', INTERVAL '90 days')`). That native policy ran entirely inside
+TimescaleDB's own job scheduler and dropped chunks purely by age, with no awareness of whether cold-storage
+archival had actually completed or been verified -- a silent-data-loss risk if remote archival ever stalled
+or failed past the 90-day mark. It was removed in
+[`V30__remove_native_tick_retention_policy.sql`](../../src/main/resources/db/migration/V30__remove_native_tick_retention_policy.sql).
 
-- `add_retention_policy('market_ticks', INTERVAL '90 days')` — ticks older than 90 days are dropped.
+Destructive `market_ticks` retention is now performed **exclusively** by the application-level,
+archival-verified `HypertableLifecycleScheduler` (`com.marketdata.persistence.archive`): it only drops chunks
+older than 30 days after confirming a `VERIFIED` remote `archive_manifests` entry exists for the cutoff date,
+and the whole drop step is off by default behind `marketdata.archive.enable-chunk-drop` until explicitly
+authorized per environment.
+
 - `market_candles_1m` has **no retention policy** in any migration — 1-minute candles are retained indefinitely
   in Postgres (the durable long-term OHLCV record), independent of the Iceberg lake copy.
-- No other table (hypertable or plain) has a TimescaleDB or application-level retention/archival policy
-  configured in the migrations, except the manually-documented-but-not-yet-scheduled retention intent noted in
-  `dataset_processing_jobs`' and `stale_candle_partitions`' migration comments (V20, V23) — these are
-  explicitly flagged in those files as **tracked gaps, not implemented**.
+- No other table (hypertable or plain) has a TimescaleDB-native retention policy configured in the migrations,
+  except the manually-documented-but-not-yet-scheduled retention intent noted in `dataset_processing_jobs`' and
+  `stale_candle_partitions`' migration comments (V20, V23) — these are explicitly flagged in those files as
+  **tracked gaps, not implemented**.
 
 ### 2.4 Transaction boundaries
 
