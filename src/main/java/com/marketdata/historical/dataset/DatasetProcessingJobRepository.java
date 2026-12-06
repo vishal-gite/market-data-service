@@ -59,4 +59,16 @@ public interface DatasetProcessingJobRepository {
     /** All currently {@code RUNNING} jobs of the given type that have an in-flight Flink job id
      * (i.e. have actually been submitted, not merely started/reserved) — the poller's work queue. */
     java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType);
+
+    /**
+     * {@code RUNNING} jobs of the given type that have never received a {@code flink_job_id}
+     * (i.e. the application crashed between {@link DatasetProcessingJobService#startOrResume}
+     * and the subsequent {@code recordFlinkJobId} call, before ever submitting to Flink) and
+     * were started before {@code olderThan} — these are invisible to {@link
+     * #findRunningWithFlinkJobId}, since that query requires a non-null {@code flink_job_id},
+     * so without this method such a row would stay {@code RUNNING} forever, permanently
+     * blocking its {@code idempotency_key} from ever being retried (Task 1.10).
+     */
+    java.util.List<DatasetProcessingJob> findStuckRunningWithoutFlinkJobId(ProcessingJobType jobType,
+            java.time.Instant olderThan);
 }

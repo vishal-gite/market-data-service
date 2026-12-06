@@ -99,4 +99,14 @@ public class DatasetProcessingJobService {
     public java.util.List<DatasetProcessingJob> findRunningWithFlinkJobId(ProcessingJobType jobType) {
         return repository.findRunningWithFlinkJobId(jobType);
     }
+
+    /**
+     * {@code RUNNING} jobs of the given type that never received a {@code flink_job_id} and were
+     * started before {@code olderThan} (Task 1.10 recovery sweep — see {@link
+     * DatasetProcessingJobRepository#findStuckRunningWithoutFlinkJobId}).
+     */
+    public java.util.List<DatasetProcessingJob> findStuckRunningWithoutFlinkJobId(ProcessingJobType jobType,
+            java.time.Instant olderThan) {
+        return repository.findStuckRunningWithoutFlinkJobId(jobType, olderThan);
+    }
 }

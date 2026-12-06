@@ -222,6 +222,31 @@ class DatasetProcessingFoundationPostgresTest {
     }
 
     @Test
+    void findStuckRunningWithoutFlinkJobIdFindsOnlyOldRunningRowsWithNoFlinkJobId() {
+        // Task 1.10: a RUNNING row that crashed before recordFlinkJobId ever ran must be
+        // reclaimable even though it never surfaces in findRunningWithFlinkJobId.
+        ResearchDataset dataset = datasetService.getOrCreate(Map.of("underlying", "NIFTY"), List.of("1m"), "ZERODHA");
+        DatasetProcessingJob stuckNoFlinkJobId = jobService.startOrResume(ProcessingJobType.TIMEFRAME_DERIVATION,
+                dataset.id(), "job-key-stuck");
+        DatasetProcessingJob submitted = jobService.startOrResume(ProcessingJobType.TIMEFRAME_DERIVATION,
+                dataset.id(), "job-key-submitted");
+        jobService.recordFlinkJobId(submitted.id(), "flink-1");
+        DatasetProcessingJob recentNoFlinkJobId = jobService.startOrResume(ProcessingJobType.TIMEFRAME_DERIVATION,
+                dataset.id(), "job-key-recent");
+
+        // Backdate only the first job's started_at to simulate it having been stuck for a while;
+        // the third job (recentNoFlinkJobId) is left at "now" to prove the age threshold excludes it.
+        jdbc.update("UPDATE dataset_processing_jobs SET started_at = now() - interval '20 minutes' WHERE id = ?",
+                stuckNoFlinkJobId.id());
+
+        List<DatasetProcessingJob> stuck = jobService.findStuckRunningWithoutFlinkJobId(
+                ProcessingJobType.TIMEFRAME_DERIVATION, Instant.now().minusSeconds(600));
+
+        assertEquals(1, stuck.size());
+        assertEquals(stuckNoFlinkJobId.id(), stuck.get(0).id());
+    }
+
+    @Test
     void completedJobStatusIsIndependentOfIngestionJobStatus() {
         UUID ingestionJobId = UUID.randomUUID();
         jdbc.update("INSERT INTO historical_backfill_jobs (job_id) VALUES (?)", ingestionJobId);

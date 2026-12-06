@@ -133,6 +133,16 @@ public class JdbcDatasetProcessingJobRepository implements DatasetProcessingJobR
         return jdbcTemplate.query(sql, new MapSqlParameterSource("jobType", jobType.name()), ROW_MAPPER);
     }
 
+    @Override
+    public java.util.List<DatasetProcessingJob> findStuckRunningWithoutFlinkJobId(ProcessingJobType jobType,
+            java.time.Instant olderThan) {
+        String sql = SELECT_COLUMNS
+                + " WHERE job_type = :jobType AND status = 'RUNNING' AND flink_job_id IS NULL AND started_at < :olderThan";
+        return jdbcTemplate.query(sql, new MapSqlParameterSource()
+                .addValue("jobType", jobType.name())
+                .addValue("olderThan", Timestamp.from(olderThan)), ROW_MAPPER);
+    }
+
     private static final String SELECT_COLUMNS = """
         SELECT id, job_type, research_dataset_id, status, idempotency_key, started_at, completed_at,
             failure_reason, flink_job_id, produced_iceberg_snapshot_id, pre_submission_iceberg_snapshot_id

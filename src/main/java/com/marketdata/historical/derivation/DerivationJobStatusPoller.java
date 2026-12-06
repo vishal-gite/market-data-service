@@ -113,7 +113,12 @@ public class DerivationJobStatusPoller {
         }
     }
 
-    private void onTerminalFailure(DatasetProcessingJob job, String reason) {
+    /**
+     * Marks the job {@code FAILED} and releases any linked stale-partition claim for retry.
+     * Package-visible so {@link DerivationJobRecoveryScheduler} can reuse the same reconciliation
+     * logic when reclaiming a job stuck {@code RUNNING} without ever reaching Flink (Task 1.10).
+     */
+    void onTerminalFailure(DatasetProcessingJob job, String reason) {
         processingJobService.fail(job.id(), reason);
         metrics.recordDerivationOutcome("FAILED");
         stalePartitionLinkRepository.findByProcessingJobId(job.id()).ifPresent(link ->
