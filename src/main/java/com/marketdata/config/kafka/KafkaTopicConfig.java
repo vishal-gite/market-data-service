@@ -117,6 +117,22 @@ public class KafkaTopicConfig {
     }
 
     @Bean
+    public NewTopic datasetManifestTopic() {
+        // Task 1.12 (closes KI-05 for this topic): Capability I (Phase 3, Task 4.4)
+        // dataset-ready/job-completed/job-failed manifest events previously relied on
+        // broker auto-create defaults, unlike every other topic in this class. Explicit
+        // partition count/retention from day one, matching the profile already used for
+        // the sibling researchDatasetRevisionTopic (same low-to-moderate publication
+        // volume -- one event per completed/failed backfill job, not per candle).
+        return TopicBuilder.name(properties.datasetManifest())
+                .partitions(4)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
     public NewTopic researchDatasetRevisionTopic() {
         // Batch 5.4 (docs/service-1-phase5/DATABASE_AND_KAFKA_CONTRACTS.md section 7.1/7.3):
         // explicit partition count/retention from day one rather than relying on broker
