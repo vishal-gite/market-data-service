@@ -108,7 +108,8 @@ class CandleCorrectionEnginePostgresTest {
                 mock(com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver.class);
         repository = org.mockito.Mockito.spy(new JdbcCandleRepository(
                 new NamedParameterJdbcTemplate(dataSource), canonicalIdResolver,
-                new com.marketdata.instrument.canonical.LiveMarketDataProvider()
+                new com.marketdata.instrument.canonical.LiveMarketDataProvider(),
+                mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class)
         ));
         CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);

@@ -75,7 +75,7 @@ class HistoricalDataServiceImplTest {
         return new BackfillJobProgress(
                 jobId, 123L, "NIFTY", false, HistoricalInterval.MINUTE,
                 now.minusSeconds(600), now, 10, 7, 700L,
-                BackfillJobState.PARTIALLY_FAILED, "1 historical chunk(s) failed", now, now
+                BackfillJobState.PARTIALLY_FAILED, "1 historical chunk(s) failed", now, now, "KITE"
         );
     }
 }

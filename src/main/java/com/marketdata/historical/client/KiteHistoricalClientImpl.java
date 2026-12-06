@@ -111,6 +111,11 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
                 && authService.getValidDecryptedAccessToken().isPresent();
     }
 
+    @Override
+    public com.marketdata.instrument.canonical.ProviderName providerName() {
+        return com.marketdata.instrument.canonical.ProviderName.KITE;
+    }
+
     private List<HistoricalCandleRecord> mapToHistoricalCandles(
             long instrumentToken,
             HistoricalInterval interval,

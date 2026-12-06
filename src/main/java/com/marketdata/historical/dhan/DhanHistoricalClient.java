@@ -120,6 +120,11 @@ public class DhanHistoricalClient implements HistoricalMarketDataProvider {
                 && properties.isDhanHistoricalConfigurationValid();
     }
 
+    @Override
+    public com.marketdata.instrument.canonical.ProviderName providerName() {
+        return com.marketdata.instrument.canonical.ProviderName.DHAN;
+    }
+
     private List<HistoricalCandleRecord> fetchDaily(
             long token, DhanInstrumentMapping mapping, Instant from, Instant to, boolean fetchOi
     ) {

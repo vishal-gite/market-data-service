@@ -113,10 +113,16 @@ public class DatasetManifestService {
         BackfillAuditRecord audit = BackfillAuditRecordFactory.from(job, rejected);
 
         MarketSegment segment = job.derivative() ? MarketSegment.NSE_FNO : MarketSegment.NSE_EQUITY;
-        String providerCode = properties.provider().historicalSelection();
+        // Part 1 / Task 1.3 & 1.4: use the provider actually captured on the job at
+        // submission time (job.provider()), not the currently-configured provider --
+        // configuration can change after the job ran. Resolve canonical identity as-of the
+        // job's own historical time window (job.startTime()), not wall-clock "now" -- an
+        // instrument's canonical mapping is effective-dated, and "now" can resolve to the
+        // wrong mapping generation for an old backfill job built long after it completed.
+        String providerCode = job.provider();
         UUID canonicalInstrumentId = resolveHistoricalProvider(providerCode)
                 .flatMap(providerName -> canonicalMappingService
-                        .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), Instant.now()))
+                        .resolveCanonicalId(providerName, Long.toString(job.instrumentToken()), job.startTime()))
                 .orElse(null);
 
         DatasetCompletenessStatus status = DatasetCompletenessStatus.fromChunkCounts(

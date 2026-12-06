@@ -53,7 +53,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -82,7 +82,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("dhan");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 11536L, "BANKNIFTY", true, HistoricalInterval.FIVE_MINUTE, from, to,
-                10, 0, 0L, BackfillJobState.FAILED, "rate limited", from, to
+                10, 0, 0L, BackfillJobState.FAILED, "rate limited", from, to, "DHAN"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.DHAN), eq("11536"), any(Instant.class)))
@@ -103,13 +103,13 @@ class DatasetManifestServiceTest {
         Instant from = Instant.parse("2025-01-01T03:45:00Z");
         Instant to = Instant.parse("2025-01-02T10:00:00Z");
         when(properties.provider()).thenReturn(provider);
-        // Regression guard: historicalSelection is validated elsewhere to "kite"/"dhan" only,
-        // but this must never silently fall back to KITE for any other/unexpected value --
-        // see the resolveHistoricalProvider javadoc.
+        // Regression guard: this must never silently fall back to KITE for any other/
+        // unexpected value -- see the resolveHistoricalProvider javadoc. Since Task 1.3,
+        // the provider resolved is the one captured on the job itself, not current config.
         when(provider.historicalSelection()).thenReturn("angel_one");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 999L, "SENSEX", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "angel_one"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
 
@@ -139,7 +139,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 8, 800L, BackfillJobState.PARTIALLY_FAILED, "2 chunk(s) failed", from, to
+                10, 8, 800L, BackfillJobState.PARTIALLY_FAILED, "2 chunk(s) failed", from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -173,7 +173,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -198,7 +198,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -221,7 +221,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -245,7 +245,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -277,7 +277,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))
@@ -310,7 +310,7 @@ class DatasetManifestServiceTest {
         when(provider.historicalSelection()).thenReturn("kite");
         when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
                 jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
-                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
         when(canonicalMappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("256265"), any(Instant.class)))

@@ -21,7 +21,7 @@ class JdbcHistoricalBackfillRepositoryTest {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
                 mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService, mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
         HistoricalCandleRecord candle = new HistoricalCandleRecord(
                 123L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
@@ -53,7 +53,7 @@ class JdbcHistoricalBackfillRepositoryTest {
         Instant bucket = Instant.parse("2024-06-01T09:15:00Z");
         when(mappingService.resolveCanonicalId(com.marketdata.instrument.canonical.ProviderName.DHAN, "999", bucket))
                 .thenReturn(java.util.Optional.of(canonicalId));
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService, mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class));
         HistoricalCandleRecord mapped = new HistoricalCandleRecord(
                 999L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
                 BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
@@ -77,7 +77,7 @@ class JdbcHistoricalBackfillRepositoryTest {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
                 mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService, mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-06-01T09:15:00Z");
         HistoricalCandleRecord candle = new HistoricalCandleRecord(
                 777L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
@@ -93,11 +93,35 @@ class JdbcHistoricalBackfillRepositoryTest {
     }
 
     @Test
+    void historicalUpsertGuardsAgainstCrossProviderTokenCollisionAndSignalsTheConflict() {
+        // Part 1 / Task 1.1/1.2 regression: a 0-row batchUpdate result means the ON CONFLICT
+        // ... WHERE guard rejected the write (a different provider/canonical instrument already
+        // occupies that bucket/token/timeframe key). This must be observable, not silent.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
+                mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
+        when(jdbc.batchUpdate(anyString(), any(MapSqlParameterSource[].class))).thenReturn(new int[]{0});
+        com.marketdata.candle.metrics.CandleMetricsRecorder metrics =
+                mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class);
+        JdbcHistoricalBackfillRepository repository =
+                new JdbcHistoricalBackfillRepository(jdbc, mappingService, metrics);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+        HistoricalCandleRecord candle = new HistoricalCandleRecord(
+                500L, bucket, bucket.plusSeconds(60), HistoricalInterval.MINUTE,
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 500L, null, "DHAN"
+        );
+
+        repository.batchUpsertHistoricalCandles(List.of(candle));
+
+        verify(metrics).recordCrossProviderIdentityConflict("historical");
+    }
+
+    @Test
     void cancelJobOnlyTransitionsNonTerminalJobsAndReturnsWhetherItDidSo() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         com.marketdata.instrument.canonical.CanonicalInstrumentMappingService mappingService =
                 mock(com.marketdata.instrument.canonical.CanonicalInstrumentMappingService.class);
-        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService);
+        JdbcHistoricalBackfillRepository repository = new JdbcHistoricalBackfillRepository(jdbc, mappingService, mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class));
         java.util.UUID jobId = java.util.UUID.randomUUID();
 
         when(jdbc.update(anyString(), any(MapSqlParameterSource.class))).thenReturn(1);

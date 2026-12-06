@@ -51,4 +51,9 @@ public class MicrometerCandleMetrics implements CandleMetricsRecorder {
     public void recordAggregationLatency(long micros) {
         aggregationLatencyTimer.record(micros, TimeUnit.MICROSECONDS);
     }
+
+    @Override
+    public void recordCrossProviderIdentityConflict(String path) {
+        registry.counter("marketdata.candle.identity.cross_provider_conflict", "path", path).increment();
+    }
 }

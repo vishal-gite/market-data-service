@@ -269,7 +269,7 @@ class BackfillWorkerTest {
         return new BackfillJobProgress(
                 UUID.randomUUID(), 123L, "NIFTY", false, HistoricalInterval.MINUTE,
                 start, start.plusSeconds(120), 2, 0, 0L,
-                BackfillJobState.SUBMITTED, null, start, start
+                BackfillJobState.SUBMITTED, null, start, start, "KITE"
         );
     }
 

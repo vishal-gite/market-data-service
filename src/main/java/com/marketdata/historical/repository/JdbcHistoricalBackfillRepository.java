@@ -6,6 +6,7 @@ import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.model.HistoricalCoverage;
+import com.marketdata.candle.metrics.CandleMetricsRecorder;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
@@ -32,13 +33,16 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final CanonicalInstrumentMappingService canonicalMappingService;
+    private final CandleMetricsRecorder metrics;
 
     public JdbcHistoricalBackfillRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
-            CanonicalInstrumentMappingService canonicalMappingService
+            CanonicalInstrumentMappingService canonicalMappingService,
+            CandleMetricsRecorder metrics
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.canonicalMappingService = canonicalMappingService;
+        this.metrics = metrics;
     }
 
     private static final RowMapper<BackfillJobProgress> JOB_ROW_MAPPER = new RowMapper<>() {
@@ -58,7 +62,8 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                     BackfillJobState.valueOf(rs.getString("state")),
                     rs.getString("error_message"),
                     rs.getTimestamp("created_at").toInstant(),
-                    rs.getTimestamp("updated_at").toInstant()
+                    rs.getTimestamp("updated_at").toInstant(),
+                    rs.getString("provider")
             );
         }
     };
@@ -70,11 +75,13 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
             INSERT INTO historical_backfill_jobs (
                 job_id, instrument_token, trading_symbol, is_derivative, timeframe,
                 start_time, end_time, total_chunks, completed_chunks,
-                total_candles_persisted, state, error_message, created_at, updated_at
+                total_candles_persisted, state, error_message, created_at, updated_at,
+                provider
             ) VALUES (
                 :jobId, :token, :symbol, :derivative, :tf,
                 :startTime, :endTime, :totalChunks, :completedChunks,
-                :candlesPersisted, :state, :errorMessage, :createdAt, :updatedAt
+                :candlesPersisted, :state, :errorMessage, :createdAt, :updatedAt,
+                :provider
             )
         """;
 
@@ -92,7 +99,8 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                 .addValue("state", job.state().name())
                 .addValue("errorMessage", job.errorMessage())
                 .addValue("createdAt", Timestamp.from(job.createdAt()))
-                .addValue("updatedAt", Timestamp.from(job.updatedAt()));
+                .addValue("updatedAt", Timestamp.from(job.updatedAt()))
+                .addValue("provider", job.provider());
 
         jdbcTemplate.update(sql, params);
     }
@@ -288,7 +296,18 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
     public void batchUpsertHistoricalCandles(Collection<HistoricalCandleRecord> candles) {
         if (candles == null || candles.isEmpty()) return;
 
-        // Upsert into TimescaleDB Hypertable
+        // Upsert into TimescaleDB Hypertable.
+        //
+        // Part 1 / Task 1.1/1.2: the existing `data_source <> 'LIVE' OR is_synthetic` guard
+        // only protects an existing LIVE row; it does not protect one HISTORICAL provider's
+        // backfill from silently overwriting another HISTORICAL provider's row that happens to
+        // share the same raw (bucket, instrument_token, timeframe) key (independent provider
+        // token namespaces can collide numerically). The added `source_provider = EXCLUDED
+        // .source_provider OR ... canonical ids match OR either side unresolved` clause blocks
+        // only the provably-wrong case: two different providers, both with resolved canonical
+        // identity, that disagree. It intentionally remains permissive when canonical identity
+        // is not yet resolved on either side, to avoid regressing legitimate backfill reruns
+        // for instruments whose mapping has not been resolved yet.
         String sql = """
             INSERT INTO market_candles_1m (
                 bucket, instrument_token, timeframe, open_price, high_price, low_price,
@@ -311,11 +330,17 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                 source_provider = EXCLUDED.source_provider,
                 source_updated_at = NOW(),
                 canonical_instrument_id = COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)
-            WHERE market_candles_1m.data_source <> 'LIVE'
-               OR market_candles_1m.is_synthetic = TRUE
+            WHERE (market_candles_1m.data_source <> 'LIVE' OR market_candles_1m.is_synthetic = TRUE)
+              AND (
+                    market_candles_1m.source_provider = EXCLUDED.source_provider
+                 OR market_candles_1m.canonical_instrument_id IS NULL
+                 OR EXCLUDED.canonical_instrument_id IS NULL
+                 OR market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id
+                  )
         """;
 
         List<MapSqlParameterSource> batch = new ArrayList<>(candles.size());
+        List<HistoricalCandleRecord> orderedCandles = new ArrayList<>(candles.size());
         for (HistoricalCandleRecord c : candles) {
             // Phase 3 (R6): resolve canonical identity point-in-time (asOf the candle's own
             // bucket, not "now") using the same R5-fixed resolveCanonicalId(asOf) path used by
@@ -338,9 +363,25 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                     .addValue("provider", c.sourceProvider())
                     .addValue("canonicalId", canonicalId, Types.OTHER);
             batch.add(params);
+            orderedCandles.add(c);
         }
 
-        jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
+        int[] updateCounts = jdbcTemplate.batchUpdate(sql, batch.toArray(new MapSqlParameterSource[0]));
+        if (updateCounts == null) {
+            return;
+        }
+        for (int i = 0; i < updateCounts.length; i++) {
+            if (updateCounts[i] == 0) {
+                HistoricalCandleRecord rejected = orderedCandles.get(i);
+                log.warn("Rejected historical candle upsert for instrument_token={} bucket={} "
+                                + "timeframe={} provider={}: existing persisted row belongs to a different "
+                                + "canonically-resolved instrument/provider (cross-provider token collision) "
+                                + "or an active LIVE row. Write dropped, not merged.",
+                        rejected.instrumentToken(), rejected.bucketStartTime(),
+                        rejected.interval(), rejected.sourceProvider());
+                metrics.recordCrossProviderIdentityConflict("historical");
+            }
+        }
     }
 
     /**

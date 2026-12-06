@@ -25,4 +25,16 @@ public interface HistoricalMarketDataProvider extends HistoricalDataProvider {
      * needing to know which provider it is.
      */
     boolean isEntitlementActive();
+
+    /**
+     * The actual {@link com.marketdata.instrument.canonical.ProviderName} this adapter
+     * speaks for. Part 1 / Task 1.3: callers that create a durable {@code
+     * historical_backfill_jobs} row must capture this value AT JOB-SUBMISSION TIME and
+     * persist it on the job, rather than re-reading {@code
+     * marketdata.provider.historical-selection} from current configuration when later
+     * building a dataset manifest — the active provider can change after the job ran,
+     * and an already-completed job must keep the provenance of the provider that
+     * actually produced its data.
+     */
+    com.marketdata.instrument.canonical.ProviderName providerName();
 }

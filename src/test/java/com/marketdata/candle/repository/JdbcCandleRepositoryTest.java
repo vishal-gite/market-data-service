@@ -1,5 +1,6 @@
 package com.marketdata.candle.repository;
 
+import com.marketdata.candle.metrics.CandleMetricsRecorder;
 import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.instrument.canonical.CanonicalInstrumentIdResolver;
@@ -44,7 +45,8 @@ class JdbcCandleRepositoryTest {
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
         UUID canonicalId = UUID.randomUUID();
         when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(canonicalId.toString()));
-        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider());
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
 
         repository.upsertBatch(List.of(candle(256265L, bucket)));
@@ -62,7 +64,8 @@ class JdbcCandleRepositoryTest {
     void upsertBatchLeavesCanonicalIdNullOnACacheMissRatherThanFabricatingIdentity() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
-        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider());
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
 
         repository.upsertBatch(List.of(candle(999999L, bucket)));
@@ -73,10 +76,32 @@ class JdbcCandleRepositoryTest {
     }
 
     @Test
+    void upsertBatchGuardsAgainstCrossProviderTokenCollisionAndSignalsTheConflict() {
+        // Part 1 / Task 1.1 regression: a 0-row batchUpdate result means the ON CONFLICT ...
+        // WHERE guard rejected the write (the existing row belongs to a different canonically
+        // resolved instrument), not an ordinary insert. The repository must never swallow this
+        // silently; it must surface it via CandleMetricsRecorder.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        CandleMetricsRecorder metrics = mock(CandleMetricsRecorder.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                metrics);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        verify(metrics).recordCrossProviderIdentityConflict("live");
+    }
+
+    @Test
     void applyCorrectionReturnsIncrementedSequenceFromUpdateReturning() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
-        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider());
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
         CandleBar corrected = candle(256265L, bucket);
 
@@ -100,7 +125,8 @@ class JdbcCandleRepositoryTest {
     void applyCorrectionThrowsWhenNoMatchingRowExists() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
-        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider());
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class));
         Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
 
         when(jdbc.query(

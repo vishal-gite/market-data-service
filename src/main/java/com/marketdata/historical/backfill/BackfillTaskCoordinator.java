@@ -4,7 +4,7 @@ import com.marketdata.calendar.resolver.TradingDayCalculator;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
 import com.marketdata.historical.chunk.HistoricalDateChunker;
-import com.marketdata.historical.client.HistoricalDataProvider;
+import com.marketdata.historical.client.HistoricalMarketDataProvider;
 import com.marketdata.historical.coverage.HistoricalCoverageGapDetectionService;
 import com.marketdata.historical.manifest.DatasetManifestService;
 import com.marketdata.historical.model.BackfillJobProgress;
@@ -32,7 +32,7 @@ public class BackfillTaskCoordinator {
     private static final Logger log = LoggerFactory.getLogger(BackfillTaskCoordinator.class);
 
     private final HistoricalDateChunker chunker;
-    private final HistoricalDataProvider historicalClient;
+    private final HistoricalMarketDataProvider historicalClient;
     private final HistoricalBackfillRepository repository;
     private final TradingDayCalculator tradingDayCalculator;
     private final HistoricalArchiveEventPublisher archivePublisher;
@@ -52,7 +52,7 @@ public class BackfillTaskCoordinator {
      */
     public BackfillTaskCoordinator(
             HistoricalDateChunker chunker,
-            HistoricalDataProvider historicalClient,
+            HistoricalMarketDataProvider historicalClient,
             HistoricalBackfillRepository repository,
             TradingDayCalculator tradingDayCalculator,
             HistoricalArchiveEventPublisher archivePublisher,
@@ -104,7 +104,8 @@ public class BackfillTaskCoordinator {
                 BackfillJobState.SUBMITTED,
                 null,
                 now,
-                now
+                now,
+                historicalClient.providerName().name()
         );
 
         acquireJobSlot();
