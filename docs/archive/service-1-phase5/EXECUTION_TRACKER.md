@@ -157,3 +157,44 @@ jobs, full dataset assembly/publish/discovery API surface, bounded query API,
 async Parquet export, full lineage/observability). This tracker will be
 updated incrementally as real, runtime-verified progress is made; it will not
 report IMPLEMENTED/VERIFIED status that wasn't actually achieved.
+
+## 5. Final backlog closure (subsequent session — security/benchmark/provider-doc pass)
+
+A later session closed a separate, smaller backlog tracked in the session's
+local `sql` todos table (not this file's rem-4.x/batch-5.x items, which were
+already closed above). Summary, for continuity:
+
+- **Dhan rolling-option client**: previously speculative request/response
+  schema rewritten against the verified official `dhanhq` Python SDK source.
+  Response schema remains genuinely unverifiable (no sandbox access) — do not
+  enable until confirmed against a real response. Commit `93c720b`.
+- **Security hardening**: removed hardcoded `market_password`/`redis_password`
+  literal defaults from `application.yml` (now required `${MARKET_DATA_DB_PASSWORD}`/
+  `${REDIS_PASSWORD}` env vars, fail-fast like the Kite/Dhan/AngelOne credential
+  pattern). Reviewed CORS/CSRF/auth-filter chain — found acceptable, no change
+  needed. Commit `dc93523`.
+- **V30 migration bug** (introduced earlier in the same broader effort, not
+  pre-existing): fixed a PL/pgSQL parse-time name-resolution defect that broke
+  the embedded-Postgres test harness; see `KI-36` in `KNOWN_ISSUES.md`. Same
+  commit `dc93523`.
+- **Benchmark harness**: added `rust/bench-java/TickPipelineLatencyBench.java`
+  (decode+normalize hot path, mean/p50/p95/p99/p99.9/max at 1k/5k/10k
+  events/sec + unthrottled throughput). Explicitly does not cover quality
+  validation, candle aggregation, Kafka publish, or DB/Redis persistence — no
+  live Kafka/Postgres was running in this environment to safely extend it
+  without risking a misleading partial-pipeline benchmark. Results recorded in
+  `docs/10-performance/PERFORMANCE_CHARACTERISTICS.md`. Commit `5e76268`.
+- **Tracker reconciliation**: `p0-kafka-canonical-key` and
+  `p2-flink-iceberg-parquet` confirmed closed (see §3 above). Commit `205442c`.
+- **Blocked, not fixable in this session**: PDF-based specification analysis
+  (no PDF file was ever made accessible in this session at any point — not a
+  technical blocker, an input-availability one).
+- Full main-module regression suite: 682 run, 0 failures, 0 errors, 1
+  (pre-existing, unrelated, Docker-gated) skip — BUILD SUCCESS, after all of
+  the above changes.
+- Docker/Kafka/Postgres/Flink/Garage were **not running** at any point during
+  this particular session (confirmed via `docker ps` returning a connection
+  error) — none of this pass's fixes could be, or were claimed to be, runtime-
+  verified against live infrastructure; all verification here is code-level
+  (compiles, unit/integration tests against embedded-Postgres) unless
+  otherwise stated.
