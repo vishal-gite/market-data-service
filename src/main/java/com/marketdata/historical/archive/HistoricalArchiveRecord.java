@@ -1,6 +1,7 @@
 package com.marketdata.historical.archive;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -76,4 +77,27 @@ public record HistoricalArchiveRecord(
     public static final UUID LIVE_NORMAL_PSEUDO_JOB_ID =
             UUID.fromString("00000000-0000-0000-0000-000000000C08");
     public static final String SOURCE_SYSTEM_LIVE_NORMAL = "S1-LIVE-NORMAL";
+
+    /**
+     * R1.11: deterministic logical archival identity, stable across retries, restarts and
+     * re-dispatch. Derived from exactly the dimensions the mandate calls out as the logical
+     * identity of an archived observation -- canonical instrument, provider, timeframe,
+     * bucket, provenance ({@code sourceSystem}) and revision ({@code archiveSequence}) -- and
+     * nothing time-of-publish-dependent, so re-publishing (chunk retry, outbox re-dispatch
+     * after a crash, replaying a legacy spool file) always recomputes the exact same id for
+     * the exact same logical observation, instead of minting a new random one every time.
+     *
+     * <p>A genuinely new correction always carries a strictly greater {@code revision}
+     * (the persisted {@code correction_sequence} ordinal), so it is deliberately a distinct
+     * logical id from the observation it supersedes -- never deduplicated against it.</p>
+     */
+    public static UUID computeLogicalEventId(
+            String canonicalInstrumentId, String provider, String timeframe,
+            Instant bucketStartTime, String sourceSystem, int revision
+    ) {
+        String key = String.join("|",
+                canonicalInstrumentId, provider, timeframe,
+                bucketStartTime.toString(), sourceSystem, Integer.toString(revision));
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+    }
 }

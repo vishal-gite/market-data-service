@@ -56,4 +56,9 @@ public class MicrometerCandleMetrics implements CandleMetricsRecorder {
     public void recordCrossProviderIdentityConflict(String path) {
         registry.counter("marketdata.candle.identity.cross_provider_conflict", "path", path).increment();
     }
+
+    @Override
+    public void recordStaleReplayAfterCorrection(String path) {
+        registry.counter("marketdata.candle.identity.stale_replay_after_correction", "path", path).increment();
+    }
 }

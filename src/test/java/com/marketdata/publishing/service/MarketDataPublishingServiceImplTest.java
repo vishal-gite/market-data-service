@@ -142,8 +142,16 @@ class MarketDataPublishingServiceImplTest {
         service.onCandleClosedEvent(oneMinute);
         service.onCandleClosedEvent(fiveMinute);
 
-        verify(archivePublisher).publishNormalLiveCandle(oneMinute);
-        verify(archivePublisher, never()).publishNormalLiveCandle(fiveMinute);
+        // R1.10: the 1-minute non-synthetic candle now records durable archival intent
+        // atomically via CandleRepository#upsertWithArchiveIntent (JdbcCandleRepository calls
+        // HistoricalArchiveEventPublisher internally, inside its own DB transaction), rather
+        // than this service calling HistoricalArchiveEventPublisher#publishNormalLiveCandle
+        // separately after persistence. Higher timeframes still go through the plain upsertBatch
+        // path and are never routed through archival at all.
+        verify(candleRepository).upsertWithArchiveIntent(oneMinute);
+        verify(candleRepository).upsertBatch(java.util.List.of(fiveMinute));
+        verify(candleRepository, never()).upsertWithArchiveIntent(fiveMinute);
+        verifyNoInteractions(archivePublisher);
     }
 
     @Test
@@ -151,7 +159,7 @@ class MarketDataPublishingServiceImplTest {
         KafkaDurableEventPublisher durablePublisher = mock(KafkaDurableEventPublisher.class);
         CandleRepository candleRepository = mock(CandleRepository.class);
         org.mockito.Mockito.doThrow(new RuntimeException("simulated DB outage"))
-                .when(candleRepository).upsertBatch(any());
+                .when(candleRepository).upsertWithArchiveIntent(any());
         HistoricalArchiveEventPublisher archivePublisher = mock(HistoricalArchiveEventPublisher.class);
         MarketDataPublishingServiceImpl service = new MarketDataPublishingServiceImpl(
                 mock(KafkaTickEventPublisher.class),

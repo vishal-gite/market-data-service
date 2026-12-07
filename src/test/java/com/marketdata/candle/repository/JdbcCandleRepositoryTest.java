@@ -173,6 +173,82 @@ class JdbcCandleRepositoryTest {
     }
 
     @Test
+    void upsertBatchGeneratedSqlGuardsOnCorrectionSequenceZeroInBothWhereBranches() {
+        // R1.15: without this guard, a stale/replayed original live candle arriving after a
+        // correction was already applied would silently overwrite the authoritative corrected
+        // OHLC values merely because it "is LIVE" and canonical identity still matches.
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                mock(CandleMetricsRecorder.class));
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).batchUpdate(sqlCaptor.capture(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any());
+        String sql = sqlCaptor.getValue();
+        long guardOccurrences = sql.lines()
+                .filter(line -> line.contains("market_candles_1m.correction_sequence = 0"))
+                .count();
+        assertEquals(2, guardOccurrences,
+                "both the LIVE-row and the promoted-non-LIVE-row WHERE branches must require "
+                        + "correction_sequence = 0, otherwise a stale replay could overwrite a correction "
+                        + "through whichever branch omits the guard");
+    }
+
+    @Test
+    void upsertBatchClassifiesAStaleReplayAfterCorrectionSeparatelyFromAGenuineIdentityConflict() {
+        // R1.15: a 0-row rejection whose existing row already has correction_sequence > 0 is a
+        // stale replay of the pre-correction candle, not a cross-provider identity conflict --
+        // it must use the dedicated metric/log path and must NOT be durably recorded as an
+        // identity conflict (a corrected row disagreeing with its own earlier value is expected,
+        // not a data-quality incident).
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        when(jdbc.queryForList(anyString(), org.mockito.ArgumentMatchers.any(MapSqlParameterSource.class),
+                org.mockito.ArgumentMatchers.eq(Integer.class)))
+                .thenReturn(List.of(1)); // existing row's correction_sequence = 1 (already corrected)
+        CandleMetricsRecorder metrics = mock(CandleMetricsRecorder.class);
+        com.marketdata.candle.identity.CandleIdentityConflictRepository conflictRepository =
+                mock(com.marketdata.candle.identity.CandleIdentityConflictRepository.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                metrics, conflictRepository);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        verify(metrics).recordStaleReplayAfterCorrection("live");
+        verify(metrics, org.mockito.Mockito.never()).recordCrossProviderIdentityConflict(anyString());
+        verify(conflictRepository, org.mockito.Mockito.never())
+                .record(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void upsertBatchClassifiesARejectionAsAGenuineConflictWhenTheExistingRowWasNeverCorrected() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);
+        when(resolver.resolve(ProviderName.KITE, 256265L)).thenReturn(Optional.of(UUID.randomUUID().toString()));
+        when(jdbc.batchUpdate(anyString(), org.mockito.ArgumentMatchers.<MapSqlParameterSource[]>any()))
+                .thenReturn(new int[]{0});
+        when(jdbc.queryForList(anyString(), org.mockito.ArgumentMatchers.any(MapSqlParameterSource.class),
+                org.mockito.ArgumentMatchers.eq(Integer.class)))
+                .thenReturn(List.of(0)); // existing row's correction_sequence = 0 (never corrected)
+        CandleMetricsRecorder metrics = mock(CandleMetricsRecorder.class);
+        JdbcCandleRepository repository = new JdbcCandleRepository(jdbc, resolver, new LiveMarketDataProvider(),
+                metrics);
+        Instant bucket = Instant.parse("2024-01-02T03:45:00Z");
+
+        repository.upsertBatch(List.of(candle(256265L, bucket)));
+
+        verify(metrics).recordCrossProviderIdentityConflict("live");
+        verify(metrics, org.mockito.Mockito.never()).recordStaleReplayAfterCorrection(anyString());
+    }
+
+    @Test
     void applyCorrectionReturnsIncrementedSequenceFromUpdateReturning() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         CanonicalInstrumentIdResolver resolver = mock(CanonicalInstrumentIdResolver.class);

@@ -33,6 +33,7 @@ public class JdbcCandleRepository implements CandleRepository {
     private final LiveMarketDataProvider liveProvider;
     private final CandleMetricsRecorder metrics;
     private final CandleIdentityConflictRepository conflictRepository;
+    private final com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher;
 
     public JdbcCandleRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
@@ -56,12 +57,34 @@ public class JdbcCandleRepository implements CandleRepository {
             CandleMetricsRecorder metrics,
             CandleIdentityConflictRepository conflictRepository
     ) {
+        this(jdbcTemplate, canonicalIdResolver, liveProvider, metrics, conflictRepository, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Batch 2 (R1.10) archive-event publisher, used
+     * by {@link #upsertWithArchiveIntent} to record durable archival intent in the SAME
+     * database transaction as the closed candle's own persistence. {@code null} is accepted
+     * (every pre-existing constructor/test above) and makes {@link #upsertWithArchiveIntent}
+     * behave exactly like {@link #upsert} -- unchanged prior behavior for any caller not yet
+     * migrated to the atomic method.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public JdbcCandleRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            CanonicalInstrumentIdResolver canonicalIdResolver,
+            LiveMarketDataProvider liveProvider,
+            CandleMetricsRecorder metrics,
+            CandleIdentityConflictRepository conflictRepository,
+            com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.canonicalIdResolver = canonicalIdResolver;
         this.liveProvider = liveProvider;
         this.metrics = metrics;
         this.conflictRepository = conflictRepository;
+        this.archivePublisher = archivePublisher;
     }
+
 
     private static final RowMapper<CandleBar> ROW_MAPPER = new RowMapper<>() {
         @Override
@@ -106,6 +129,28 @@ public class JdbcCandleRepository implements CandleRepository {
     @Transactional
     public void upsert(CandleBar candle) {
         upsertBatch(Collections.singletonList(candle));
+    }
+
+    /**
+     * R1.10: atomic variant of {@link #upsert} for a single closed 1-minute candle that
+     * additionally records durable archival intent in the SAME database transaction (default
+     * Spring proxy propagation joins the transaction already opened on entry to this method)
+     * as the candle's own persistence. A failure recording archival intent (via
+     * {@link com.marketdata.historical.archive.HistoricalArchiveEventPublisher#publishNormalLiveCandleOrThrow})
+     * rolls back the candle write too, so the live-ingestion caller does not silently lose the
+     * in-memory closed candle: it remains available to be retried from the original tick
+     * stream / caller logic.
+     *
+     * <p>No-op fallback: with no archive publisher wired (every pre-R1.10 constructor/test),
+     * this behaves exactly like {@link #upsert} -- unchanged prior behavior.</p>
+     */
+    @Override
+    @Transactional
+    public void upsertWithArchiveIntent(CandleBar candle) {
+        upsertBatch(Collections.singletonList(candle));
+        if (archivePublisher != null) {
+            archivePublisher.publishNormalLiveCandleOrThrow(candle);
+        }
     }
 
     @Override
@@ -163,6 +208,7 @@ public class JdbcCandleRepository implements CandleRepository {
                 canonical_instrument_id = COALESCE(EXCLUDED.canonical_instrument_id, market_candles_1m.canonical_instrument_id)
             WHERE (
                     market_candles_1m.data_source = 'LIVE'
+                    AND market_candles_1m.correction_sequence = 0
                     AND (
                          market_candles_1m.canonical_instrument_id IS NULL
                       OR EXCLUDED.canonical_instrument_id IS NULL
@@ -173,6 +219,7 @@ public class JdbcCandleRepository implements CandleRepository {
                     market_candles_1m.canonical_instrument_id IS NOT NULL
                     AND EXCLUDED.canonical_instrument_id IS NOT NULL
                     AND market_candles_1m.canonical_instrument_id = EXCLUDED.canonical_instrument_id
+                    AND market_candles_1m.correction_sequence = 0
                   )
         """;
 
@@ -220,15 +267,46 @@ public class JdbcCandleRepository implements CandleRepository {
             // always reports 1 affected row for either branch when the predicate matches.
             if (updateCounts[i] == 0) {
                 CandleBar rejected = orderedCandles.get(i);
-                log.warn("Rejected live candle upsert for instrument_token={} bucket={} timeframe={}: "
-                                + "existing persisted row belongs to a different canonically-resolved "
-                                + "instrument/provider (cross-provider token collision). Write dropped, "
-                                + "not merged.",
-                        rejected.instrumentToken(), rejected.bucketStartTime(), rejected.timeFrame());
-                metrics.recordCrossProviderIdentityConflict("live");
-                recordConflict("LIVE", rejected, orderedCanonicalIds.get(i));
+                if (isAlreadyCorrected(rejected)) {
+                    // R1.15: the existing row has already been corrected (correction_sequence > 0)
+                    // -- this is a stale/replayed original candle arriving after its correction,
+                    // not a cross-provider identity conflict. Dropping it (rather than merging)
+                    // prevents a stale replay from silently reverting authoritative corrected
+                    // OHLC values while leaving correction_sequence unchanged.
+                    log.warn("Rejected live candle upsert for instrument_token={} bucket={} timeframe={}: "
+                                    + "existing persisted row has already been corrected (correction_sequence > 0); "
+                                    + "this is a stale/replayed original candle. Write dropped, not merged.",
+                            rejected.instrumentToken(), rejected.bucketStartTime(), rejected.timeFrame());
+                    metrics.recordStaleReplayAfterCorrection("live");
+                } else {
+                    log.warn("Rejected live candle upsert for instrument_token={} bucket={} timeframe={}: "
+                                    + "existing persisted row belongs to a different canonically-resolved "
+                                    + "instrument/provider (cross-provider token collision). Write dropped, "
+                                    + "not merged.",
+                            rejected.instrumentToken(), rejected.bucketStartTime(), rejected.timeFrame());
+                    metrics.recordCrossProviderIdentityConflict("live");
+                    recordConflict("LIVE", rejected, orderedCanonicalIds.get(i));
+                }
             }
         }
+    }
+
+    /**
+     * R1.15: distinguishes a stale-replay rejection (existing row already corrected) from a
+     * genuine cross-provider identity conflict, so the two are never conflated in logs/metrics
+     * or in the identity-conflict audit table (a corrected row is not an identity conflict).
+     */
+    private boolean isAlreadyCorrected(CandleBar rejected) {
+        TimeFrame tf = rejected.timeFrame() != null ? rejected.timeFrame() : TimeFrame.ONE_MINUTE;
+        String sql = """
+            SELECT correction_sequence FROM market_candles_1m
+            WHERE instrument_token = :token AND bucket = :bucket AND timeframe = :tf
+        """;
+        List<Integer> rows = jdbcTemplate.queryForList(sql, new MapSqlParameterSource()
+                .addValue("token", rejected.instrumentToken())
+                .addValue("bucket", Timestamp.from(rejected.bucketStartTime()))
+                .addValue("tf", tf.getCode()), Integer.class);
+        return !rows.isEmpty() && rows.get(0) != null && rows.get(0) > 0;
     }
 
     /**

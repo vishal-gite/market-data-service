@@ -12,6 +12,24 @@ import java.util.Optional;
 public interface CandleRepository {
     void upsert(CandleBar candle);
     void upsertBatch(Collection<CandleBar> candles);
+
+    /**
+     * R1.10: atomic variant of {@link #upsert} for a single closed 1-minute candle that
+     * additionally records durable archival intent in the SAME database transaction as the
+     * candle persistence itself. Unlike historical backfill (which has an existing chunk-retry
+     * loop to fall back on), the live-normal-candle path has no retry wrapper -- losing the
+     * in-memory {@code CandleBar} on any failure here means the information is gone forever --
+     * so true same-transaction atomicity (not just idempotent retry) is required.
+     *
+     * <p>The default implementation (for any non-JDBC implementor/test double that does not
+     * override it) simply delegates to {@link #upsert}, preserving prior behavior exactly -- no
+     * archival intent is recorded, matching what would have happened before this method
+     * existed.</p>
+     */
+    default void upsertWithArchiveIntent(CandleBar candle) {
+        upsert(candle);
+    }
+
     Optional<CandleBar> findByTokenAndBucket(long instrumentToken, Instant bucket, TimeFrame timeFrame);
     List<CandleBar> findHistoricalRange(long instrumentToken, Instant from, Instant to, TimeFrame timeFrame);
     void saveCorrection(CandleCorrectionRecord correctionRecord);

@@ -142,16 +142,17 @@ flowchart TD
     COORD --> WORKER[BackfillWorker]
     WORKER --> DATAPROVIDER[HistoricalDataProvider:<br/>KiteHistoricalClientImpl /<br/>DhanHistoricalClient]
     WORKER --> BACKFILLREPO[JdbcHistoricalBackfillRepository]
-    WORKER --> ARCHIVEPUB[HistoricalArchiveEventPublisher]
+    BACKFILLREPO --> ARCHIVEPUB[HistoricalArchiveEventPublisher]
     WORKER --> COVERAGESVC[HistoricalCoverageGapDetectionService]
     WORKER --> MANIFESTSVC[DatasetManifestService]
 
     DATAPROVIDER --> RATELIMITER[HistoricalRateLimiter]
     DATAPROVIDER --> KITEAUTH2[KiteAuthService]
 
-    ARCHIVEPUB -->|on failure| SPOOLER[HistoricalArchiveSpooler]
-    SPOOLER --> REPLAYENGINE[HistoricalArchiveSpoolReplayEngine]
-    ARCHIVEPUB -..->|Kafka marketdata.historical.archive| FLINKARCHIVE[flink-datalake: DataLakeArchiveJob]
+    ARCHIVEPUB -->|same DB transaction| OUTBOXREPO[HistoricalArchiveOutboxRepository<br/>historical_archive_outbox, V38]
+    OUTBOXREPO --> OUTBOXDISPATCH[HistoricalArchiveOutboxDispatcher]
+    OUTBOXDISPATCH -..->|Kafka marketdata.historical.archive| FLINKARCHIVE[flink-datalake: DataLakeArchiveJob]
+    SPOOLER[HistoricalArchiveSpooler<br/>legacy, superseded - KI-44] --> REPLAYENGINE[HistoricalArchiveSpoolReplayEngine<br/>drains pre-existing spool files only]
 
     COVSCHED[HistoricalCoverageGapDetectionScheduler] --> COVERAGESVC
     COVERAGESVC --> COVERAGELEDGER[JdbcCoverageLedgerRepository]

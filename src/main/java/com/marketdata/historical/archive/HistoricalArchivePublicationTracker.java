@@ -30,9 +30,27 @@ public class HistoricalArchivePublicationTracker {
     private static final Logger log = LoggerFactory.getLogger(HistoricalArchivePublicationTracker.class);
 
     private final HistoricalBackfillRepository repository;
+    private final HistoricalArchiveOutboxRepository outboxRepository;
 
     public HistoricalArchivePublicationTracker(HistoricalBackfillRepository repository) {
+        this(repository, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Batch 2 (R1.14) outbox repository, whose
+     * distinct-logical-identity counts are authoritative and preferred over the legacy
+     * attempt-counter columns below (which double-count every retry as a fresh "attempt" and
+     * never re-confirm a replayed record). {@code null} is accepted (every pre-existing
+     * constructor/test above) and simply falls back to the legacy counters, preserving prior
+     * behavior exactly.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public HistoricalArchivePublicationTracker(
+            HistoricalBackfillRepository repository,
+            HistoricalArchiveOutboxRepository outboxRepository
+    ) {
         this.repository = repository;
+        this.outboxRepository = outboxRepository;
     }
 
     public void recordAttempted(UUID sourceJobId) {
@@ -47,8 +65,25 @@ public class HistoricalArchivePublicationTracker {
         safely(() -> repository.incrementArchivePublishUnconfirmed(sourceJobId), sourceJobId, "unconfirmed");
     }
 
-    /** @return the job's current counters, or empty if unavailable (never fabricated). */
+    /**
+     * @return the job's current counters, or empty if unavailable (never fabricated).
+     *
+     * <p>R1.14: prefers {@link HistoricalArchiveOutboxRepository#countsForJob}'s accurate,
+     * distinct-logical-identity accounting over the legacy attempt-counter columns whenever
+     * the outbox has any row for this job; falls back to the legacy columns only for a
+     * pre-migration job that predates the outbox table entirely.</p>
+     */
     public Optional<ArchivePublicationCounts> findCounts(UUID jobId) {
+        if (outboxRepository != null) {
+            try {
+                Optional<ArchivePublicationCounts> outboxCounts = outboxRepository.countsForJob(jobId);
+                if (outboxCounts.isPresent()) {
+                    return outboxCounts;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Failed to read outbox-based archive-publication counts for job {}: {}", jobId, e.getMessage(), e);
+            }
+        }
         try {
             return repository.findArchivePublicationCounts(jobId);
         } catch (RuntimeException e) {

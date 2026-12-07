@@ -42,6 +42,59 @@ reports rather than retroactively reconstructed here.
   the underlying resolver is therefore sufficient to prevent datasets with
   gapped/ambiguous historical mapping coverage from being marked ready.
 
+### Service 1 Batch 2 of 8 — Durable Market Data Archival, Transactional Outbox, Idempotency and Correction Ordering (migration V38)
+- R1.10 (atomic candle persistence and durable archival intent): replaced the
+  disk-spool-based archival path (`HistoricalArchiveSpooler`/
+  `HistoricalArchiveSpoolReplayEngine`) with a DB-backed transactional outbox
+  (`historical_archive_outbox`, `V38`), generalizing the already-proven
+  `candle_correction_outbox` (`V25`) pattern. `JdbcCandleRepository
+  .upsertWithArchiveIntent()` and `JdbcHistoricalBackfillRepository
+  .batchUpsertHistoricalCandlesWithArchiveIntent()` are new `@Transactional`
+  methods that insert the outbox row in the SAME database transaction as the
+  candle's own persistence (live-normal-close and historical-backfill paths
+  respectively); a failure durably recording archival intent now rolls back
+  the candle write too, rather than silently losing it from the archival
+  pipeline. `MarketDataPublishingServiceImpl.onCandleClosedEvent()` and
+  `BackfillWorker`'s chunk-retry loop were rewired to call these atomic
+  methods instead of persisting then separately publishing.
+- R1.11 (stable logical archival identity): added
+  `HistoricalArchiveRecord.computeLogicalEventId(...)`, a deterministic id
+  derived from canonical instrument, provider, timeframe, bucket, source
+  system and revision (never a random UUID); `historical_archive_outbox` is
+  unique on this id, so a retried/replayed publish is idempotent (the same
+  logical observation) while a genuinely new correction (distinct revision)
+  still receives its own distinct identity.
+- R1.12 (remove archival acknowledgement write amplification): the new
+  outbox uses indexed single-row `UPDATE`s for claim/ack instead of the old
+  spool's read-entire-file/rewrite-remainder pattern; acknowledging one
+  record never touches or rewrites the rest of the backlog (verified against
+  a synthetic 500-row backlog).
+- R1.13 (concurrency-safe archival recovery and publication claims):
+  `JdbcHistoricalArchiveOutboxRepository.claimBatch()` uses
+  `FOR UPDATE SKIP LOCKED` with a stale-claim lease reclaim (abandoned
+  `DISPATCHING` rows past the lease window become reclaimable), preventing
+  double-claims across concurrent workers while still letting a crashed
+  worker's claim recover. The same stale-claim-reclaim fix was also applied
+  to the pre-existing `JdbcCandleCorrectionOutboxRepository`.
+- R1.14 (accurate archival publication reconciliation):
+  `HistoricalArchiveOutboxRepository.countsForJob()` reconciles distinct
+  logical archival identities (`attempted`) against distinct confirmed
+  acknowledgements (`confirmed`), so duplicate acknowledgements of the same
+  observation never inflate the completed count and a retried-but-still-
+  pending observation never inflates the expected count.
+  `HistoricalArchivePublicationTracker` prefers these outbox-derived counts,
+  falling back to the legacy counter columns only when no outbox rows exist
+  for a job (pre-migration jobs).
+- R1.15 (authoritative candle selection and correction ordering):
+  `JdbcCandleRepository.upsertBatch()`'s live-candle upsert guard now also
+  requires `correction_sequence = 0` in both WHERE branches, preventing a
+  stale/replayed original (pre-correction) live candle from silently
+  overwriting an already-corrected authoritative row. The rejection path now
+  distinguishes this stale-replay-after-correction case (new
+  `CandleMetricsRecorder.recordStaleReplayAfterCorrection()` metric) from a
+  genuine cross-provider identity conflict, so the two are never conflated
+  in logs, metrics, or the `candle_identity_conflicts` audit table.
+
 ### Part 1 Residual Acceptance Remediation (migrations V33–V37)
 - Item 4 (Flink output commit correlation): `DerivationJobStatusPoller` now
   confirms a `FINISHED` Flink job against job-specific per-task results-file

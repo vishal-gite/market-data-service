@@ -76,7 +76,15 @@ These follow from documented design choices, not from a benchmark:
 - The transactional outbox pattern (ADR-004) trades some write latency and
   extra storage for reliability — a deliberate correctness-over-raw-speed
   choice that should not be "optimized away" without replacing the
-  reliability guarantee it provides.
+  reliability guarantee it provides. Batch 2 (R1.12) generalized this
+  pattern from `candle_correction_outbox` to a new `historical_archive_outbox`
+  (`V38`), replacing a disk-spool design whose acknowledgment path read and
+  rewrote the entire pending-backlog file per acknowledged record — an
+  architecturally unbounded cost as the backlog grows. The outbox's
+  acknowledgment/claim operations are single-row, indexed updates instead,
+  which is expected to scale independently of backlog size, though this has
+  not been benchmarked against a large synthetic backlog in this batch beyond
+  the functional bounded-processing tests in `HistoricalArchiveOutboxPostgresTest`.
 - Single-broker Kafka topics (KI-04) are a development-environment
   performance/availability trade-off, not a production target.
 

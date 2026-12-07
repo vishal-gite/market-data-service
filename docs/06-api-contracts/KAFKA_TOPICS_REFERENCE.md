@@ -44,7 +44,7 @@ preserve ordering — but there is no transactional/exactly-once-semantics (EOS)
 producer-consumer pipeline (no `transactional.id`, no `read_committed` isolation
 level configured anywhere). Specifically:
 - A publish that fails after retries falls back to on-disk spooling
-  (`PublishingDlqHandler`/`FallbackDiskSpooler`/`HistoricalArchiveSpooler`) and is
+  (`PublishingDlqHandler`/`FallbackDiskSpooler`) and is
   replayed later by a dedicated replay engine — this replay can reintroduce a
   duplicate if the original publish actually succeeded but the ack was lost.
   `DatasetManifestEventFactory` mitigates this one topic's duplicates via a
@@ -54,6 +54,12 @@ level configured anywhere). Specifically:
   corrected-candles topic if a consumer chooses to use it.
   `ResearchDatasetRevisionEvent.eventId` is a plain random `UUID` with **no**
   deterministic-dedup guarantee on retry.
+  The historical-archive topic (Topic 8) instead uses a database-backed
+  transactional outbox (`historical_archive_outbox`, `V38`) with a deterministic
+  `logicalEventId`, giving the same dedupe-on-retry guarantee as the
+  dataset-manifest topic — see Topic 8 below (Batch 2 / R1.10-R1.14; replaces the
+  prior `HistoricalArchiveSpooler`/`HistoricalArchiveSpoolReplayEngine` disk-spool
+  mechanism).
 - The sole consumer in this module (`CandleCorrectionReconciliationConsumer`) uses
   manual, at-least-once acknowledgment (`AckMode.MANUAL_IMMEDIATE`) and relies on the
   downstream operation (`StaleCandlePartitionService.markStale`) being idempotent,
@@ -330,7 +336,7 @@ Example payload (`MarketStateTransitionEvent`):
 | Replication factor (configured) | `1` — **recommended production value: 3** |
 | Retention (configured) | `1,209,600,000 ms` (14 days) — shorter than TimescaleDB's retention; TimescaleDB is the durable source of record if Flink falls behind this window |
 | Compression | `snappy` |
-| Delivery semantics | At-least-once; fire-and-forget from the backfill hot path — publish failures are durably spooled (`HistoricalArchiveSpooler`) and retried (`HistoricalArchiveSpoolReplayEngine`), never block or fail the backfill job itself |
+| Delivery semantics | At-least-once; durably recorded as `PENDING` in the `historical_archive_outbox` transactional outbox (`V38`, Batch 2 / R1.10-R1.14) in the SAME database transaction as the candle's own persistence (historical-backfill and live-normal-close paths) before any Kafka send is attempted, so a crash between DB commit and Kafka ack always leaves a recoverable row; identity is a deterministic `logicalEventId` (not a random UUID), so retried/replayed publishes are idempotent rather than new logical observations; `HistoricalArchiveOutboxDispatcher` claims rows with `FOR UPDATE SKIP LOCKED` (low-latency `dispatchNow` nudge plus an independent `sweepPending` recovery sweep) — replaces the prior disk-spool mechanism (`HistoricalArchiveSpooler`/`HistoricalArchiveSpoolReplayEngine`) |
 | Serialization | JSON, `schemaVersion` field for consumer-side forward compatibility (currently `2`) |
 
 Example payload (`HistoricalArchiveRecord`, schema v2):

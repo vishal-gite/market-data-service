@@ -1,6 +1,5 @@
 package com.marketdata.historical.archive;
 
-import com.marketdata.config.kafka.KafkaTopicProperties;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.instrument.canonical.CanonicalInstrument;
@@ -10,46 +9,39 @@ import com.marketdata.instrument.canonical.CanonicalInstrumentStatus;
 import com.marketdata.instrument.canonical.InstrumentClass;
 import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.instrument.canonical.ProviderName;
-import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.clients.producer.RecordMetadata;
 import org.junit.jupiter.api.Test;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.kafka.support.SendResult;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Verifies {@link HistoricalArchiveEventPublisher}'s three required behaviors (Phase 7
- * mandate section 1: the data-lake pipeline must never synchronously block or fail the
- * backfill hot path): publish-on-resolved-mapping, skip-without-throwing when the
- * canonical mapping is unknown, and never-throw on a Kafka send failure.
+ * Verifies {@link HistoricalArchiveEventPublisher}'s required behaviors after the Batch 2
+ * (R1.10/R1.11/R1.12) rewrite to a DB-backed transactional outbox: publish-on-resolved-mapping
+ * durably records archival intent and nudges the dispatcher, skip-without-throwing when the
+ * canonical mapping is unknown, never-throw on an outbox-insert failure for the catch-all
+ * methods, and exception-propagation for the {@code *OrThrow} atomic-path counterparts.
  */
-@SuppressWarnings("unchecked")
 class HistoricalArchiveEventPublisherTest {
 
-    private final KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
     private final CanonicalInstrumentMappingService mappingService = mock(CanonicalInstrumentMappingService.class);
     private final CanonicalInstrumentRepository canonicalInstrumentRepository = mock(CanonicalInstrumentRepository.class);
-    private final HistoricalArchiveSpooler spooler = mock(HistoricalArchiveSpooler.class);
-    private final KafkaTopicProperties topicProperties = new KafkaTopicProperties(
-            "marketdata.ticks.normalized", "marketdata.candles.1m", "marketdata.quality.dlq", "marketdata.system.events");
+    private final HistoricalArchiveOutboxRepository outboxRepository = mock(HistoricalArchiveOutboxRepository.class);
+    private final HistoricalArchiveOutboxDispatcher dispatcher = mock(HistoricalArchiveOutboxDispatcher.class);
 
     private final HistoricalArchiveEventPublisher publisher = new HistoricalArchiveEventPublisher(
-            kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler, new LiveMarketDataProvider());
+            mappingService, canonicalInstrumentRepository, new LiveMarketDataProvider(), outboxRepository, dispatcher);
 
     @Test
     void publishesArchiveEventWhenCanonicalMappingResolves() {
@@ -62,12 +54,15 @@ class HistoricalArchiveEventPublisherTest {
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
 
         publisher.publishCandle(candle, jobId, chunkId);
 
-        verify(kafkaTemplate).send(eq(topicProperties.historicalArchive()), eq(canonicalId.toString()), any(HistoricalArchiveRecord.class));
+        verify(outboxRepository).insertPending(argThat(record ->
+                record.canonicalInstrumentId().equals(canonicalId.toString())
+                        && record.sourceJobId().equals(jobId)
+                        && record.sourceChunkId().equals(chunkId)
+                        && record.sourceSystem().equals(HistoricalArchiveRecord.SOURCE_SYSTEM_HISTORICAL_BACKFILL)));
+        verify(dispatcher).dispatchNow(any(UUID.class));
     }
 
     @Test
@@ -79,7 +74,7 @@ class HistoricalArchiveEventPublisherTest {
 
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
-        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+        verifyNoInteractions(outboxRepository, dispatcher);
     }
 
     @Test
@@ -93,11 +88,11 @@ class HistoricalArchiveEventPublisherTest {
 
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
-        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+        verifyNoInteractions(outboxRepository, dispatcher);
     }
 
     @Test
-    void neverThrowsWhenKafkaSendCompletesExceptionally() {
+    void neverThrowsWhenOutboxInsertFailsForTheCatchAllMethod() {
         UUID canonicalId = UUID.randomUUID();
         HistoricalCandleRecord candle = candle();
         CanonicalInstrument instrument = canonicalInstrument(canonicalId);
@@ -105,19 +100,19 @@ class HistoricalArchiveEventPublisherTest {
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
-        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
+        org.mockito.Mockito.doThrow(new RuntimeException("db unavailable"))
+                .when(outboxRepository).insertPending(any(HistoricalArchiveRecord.class));
 
+        // Must not throw: publishCandle() is the non-throwing, "best effort" entry point.
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
-        verify(kafkaTemplate, times(1)).send(anyString(), anyString(), any());
+        verify(dispatcher, never()).dispatchNow(any());
     }
 
     @Test
-    void spoolsEventToDiskWhenKafkaSendCompletesExceptionally() {
-        // G1: a genuine Kafka-send failure must be durably spooled for later replay by
-        // HistoricalArchiveSpoolReplayEngine rather than just logged and forgotten.
+    void propagatesOutboxInsertFailureForTheOrThrowAtomicPathCounterpart() {
+        // R1.10: the *OrThrow variant must propagate so a caller relying on same-transaction
+        // atomicity with its own candle write rolls back consistently.
         UUID canonicalId = UUID.randomUUID();
         UUID jobId = UUID.randomUUID();
         UUID chunkId = UUID.randomUUID();
@@ -127,104 +122,23 @@ class HistoricalArchiveEventPublisherTest {
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
-        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
-        when(spooler.spool(any(HistoricalArchiveRecord.class))).thenReturn(true);
+        org.mockito.Mockito.doThrow(new RuntimeException("db unavailable"))
+                .when(outboxRepository).insertPending(any(HistoricalArchiveRecord.class));
 
-        publisher.publishCandle(candle, jobId, chunkId);
-
-        verify(spooler, times(1)).spool(argThat(record ->
-                record.canonicalInstrumentId().equals(canonicalId.toString())
-                        && record.sourceJobId().equals(jobId)
-                        && record.sourceChunkId().equals(chunkId)));
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+                () -> publisher.publishCandleOrThrow(candle, jobId, chunkId));
     }
 
     @Test
-    void doesNotSpoolWhenKafkaSendSucceeds() {
-        UUID canonicalId = UUID.randomUUID();
-        HistoricalCandleRecord candle = candle();
-        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-
-        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
-                .thenReturn(Optional.of(canonicalId));
-        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
-
-        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
-
-        verify(spooler, never()).spool(any());
-    }
-
-    @Test
-    void writesAheadADurableSpoolEntryBeforeAttemptingTheKafkaSend() {
-        // Part 1 residual remediation (item 7): the archival-intent write-ahead must happen
-        // synchronously BEFORE the Kafka send is attempted, not only as a failure fallback --
-        // otherwise a crash before a confirmed ack would lose the candle's archival intent.
-        UUID canonicalId = UUID.randomUUID();
-        HistoricalCandleRecord candle = candle();
-        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-
-        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
-                .thenReturn(Optional.of(canonicalId));
-        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
-
-        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
-
-        verify(spooler, times(1)).spoolPending(any(HistoricalArchiveRecord.class));
-    }
-
-    @Test
-    void acknowledgesTheWriteAheadSpoolEntryWhenKafkaSendSucceeds() {
-        UUID canonicalId = UUID.randomUUID();
-        HistoricalCandleRecord candle = candle();
-        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-
-        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
-                .thenReturn(Optional.of(canonicalId));
-        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
-        when(spooler.spoolPending(any(HistoricalArchiveRecord.class))).thenReturn(true);
-
-        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
-
-        verify(spooler, times(1)).acknowledge(any(UUID.class));
-    }
-
-    @Test
-    void doesNotDoubleSpoolOnFailureWhenTheWriteAheadEntryAlreadySucceeded() {
-        UUID canonicalId = UUID.randomUUID();
-        HistoricalCandleRecord candle = candle();
-        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-
-        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
-                .thenReturn(Optional.of(canonicalId));
-        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
-        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
-        when(spooler.spoolPending(any(HistoricalArchiveRecord.class))).thenReturn(true);
-
-        publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
-
-        verify(spooler, never()).spool(any());
-        verify(spooler, never()).acknowledge(any());
-    }
-
-    @Test
-    void doesNotSpoolWhenCanonicalMappingIsUnresolved() {
-        // Deferred-mapping skip is not a publish failure; it must not be spooled.
+    void doesNotInsertOutboxRowWhenCanonicalMappingIsUnresolved() {
+        // Deferred-mapping skip is not a publish failure; it must not create an outbox row.
         HistoricalCandleRecord candle = candle();
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.empty());
 
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
-        verify(spooler, never()).spool(any());
+        verify(outboxRepository, never()).insertPending(any());
     }
 
     @Test
@@ -240,13 +154,11 @@ class HistoricalArchiveEventPublisherTest {
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), eq(candle.bucketStartTime())))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
 
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
         verify(mappingService).resolveCanonicalId(ProviderName.KITE, "738561", candle.bucketStartTime());
-        verify(kafkaTemplate).send(eq(topicProperties.historicalArchive()), eq(canonicalId.toString()), any(HistoricalArchiveRecord.class));
+        verify(outboxRepository).insertPending(any(HistoricalArchiveRecord.class));
     }
 
     @Test
@@ -257,86 +169,51 @@ class HistoricalArchiveEventPublisherTest {
 
         publisher.publishCandle(candle, UUID.randomUUID(), UUID.randomUUID());
 
-        verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
+        verifyNoInteractions(outboxRepository, dispatcher);
     }
 
     @Test
-    void recordsAttemptedAndConfirmedOnTrackerForHistoricalBackfillPublishWhenKafkaSendSucceeds() {
-        // Task 1.6: only the historical-backfill publishCandle() path references a real
-        // historical_backfill_jobs row, so only it may drive the publication tracker.
+    void reusesTheSameDeterministicLogicalEventIdOnRetriedPublish() {
+        // R1.11: retrying the same logical observation must preserve its identity -- publishing
+        // the identical candle twice must recompute the same logical event id both times.
         UUID canonicalId = UUID.randomUUID();
         UUID jobId = UUID.randomUUID();
         UUID chunkId = UUID.randomUUID();
         HistoricalCandleRecord candle = candle();
         CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
-        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
-                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
-                new LiveMarketDataProvider(), tracker);
 
         when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
 
-        trackedPublisher.publishCandle(candle, jobId, chunkId);
+        publisher.publishCandle(candle, jobId, chunkId);
+        publisher.publishCandle(candle, jobId, chunkId);
 
-        verify(tracker, times(1)).recordAttempted(jobId);
-        verify(tracker, times(1)).recordConfirmed(jobId);
-        verify(tracker, never()).recordUnconfirmed(any());
+        org.mockito.ArgumentCaptor<UUID> captor = org.mockito.ArgumentCaptor.forClass(UUID.class);
+        verify(dispatcher, times(2)).dispatchNow(captor.capture());
+        UUID firstId = captor.getAllValues().get(0);
+        UUID secondId = captor.getAllValues().get(1);
+        org.junit.jupiter.api.Assertions.assertEquals(firstId, secondId);
     }
 
     @Test
-    void recordsUnconfirmedOnTrackerForHistoricalBackfillPublishWhenKafkaSendFails() {
-        UUID canonicalId = UUID.randomUUID();
-        UUID jobId = UUID.randomUUID();
-        UUID chunkId = UUID.randomUUID();
-        HistoricalCandleRecord candle = candle();
-        CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
-        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
-                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
-                new LiveMarketDataProvider(), tracker);
-
-        when(mappingService.resolveCanonicalId(eq(ProviderName.KITE), eq("738561"), any(Instant.class)))
-                .thenReturn(Optional.of(canonicalId));
-        when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        CompletableFuture<SendResult<String, Object>> failed = new CompletableFuture<>();
-        failed.completeExceptionally(new RuntimeException("kafka unavailable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failed);
-
-        trackedPublisher.publishCandle(candle, jobId, chunkId);
-
-        verify(tracker, times(1)).recordAttempted(jobId);
-        verify(tracker, times(1)).recordUnconfirmed(jobId);
-        verify(tracker, never()).recordConfirmed(any());
-    }
-
-    @Test
-    void neverInvokesTrackerForLiveCorrectionPseudoJobIdPublish() {
-        // Live-correction/live-normal paths use fixed pseudo job ids that do not reference a
-        // real historical_backfill_jobs row -- the tracker must never be called for them.
+    void recordsLiveCorrectionPseudoJobIdAndSourceSystemOnCorrectedCandlePublish() {
+        // Live-correction path uses the fixed pseudo job id -- there is no real
+        // historical_backfill_jobs row behind it -- but must still be durably recorded.
         UUID canonicalId = UUID.randomUUID();
         CanonicalInstrument instrument = canonicalInstrument(canonicalId);
-        HistoricalArchivePublicationTracker tracker = mock(HistoricalArchivePublicationTracker.class);
-        HistoricalArchiveEventPublisher trackedPublisher = new HistoricalArchiveEventPublisher(
-                kafkaTemplate, topicProperties, mappingService, canonicalInstrumentRepository, spooler,
-                new LiveMarketDataProvider(), tracker);
         com.marketdata.candle.model.CandleBar correctedCandle = correctedCandle();
         com.marketdata.candle.model.CandleCorrectionRecord correctionRecord = correctionRecord();
 
         when(mappingService.resolveCanonicalId(any(ProviderName.class), eq("738561"), any(Instant.class)))
                 .thenReturn(Optional.of(canonicalId));
         when(canonicalInstrumentRepository.findById(canonicalId)).thenReturn(Optional.of(instrument));
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(sendResult()));
 
-        trackedPublisher.publishCorrectedCandle(correctedCandle, correctionRecord);
+        publisher.publishCorrectedCandle(correctedCandle, correctionRecord);
 
-        verify(tracker, never()).recordAttempted(any());
-        verify(tracker, never()).recordConfirmed(any());
-        verify(tracker, never()).recordUnconfirmed(any());
+        verify(outboxRepository).insertPending(argThat(record ->
+                record.sourceJobId().equals(HistoricalArchiveRecord.LIVE_CORRECTION_PSEUDO_JOB_ID)
+                        && record.sourceSystem().equals(HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_CORRECTION)));
     }
 
     private com.marketdata.candle.model.CandleBar correctedCandle() {
@@ -372,12 +249,5 @@ class HistoricalArchiveEventPublisherTest {
                 canonicalId, InstrumentClass.EQUITY, "RELIANCE", null, null, null,
                 "NSE", "EQ", 1, new BigDecimal("0.05"), "RELIANCE",
                 CanonicalInstrumentStatus.ACTIVE, null, null, now, now);
-    }
-
-    private SendResult<String, Object> sendResult() {
-        ProducerRecord<String, Object> producerRecord = new ProducerRecord<>("topic", "key", "value");
-        RecordMetadata metadata = new RecordMetadata(
-                new org.apache.kafka.common.TopicPartition("topic", 0), 0L, 0L, 0L, 0L, 0, 0);
-        return new SendResult<>(producerRecord, metadata);
     }
 }

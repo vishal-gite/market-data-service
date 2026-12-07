@@ -18,6 +18,20 @@ import java.util.UUID;
 @Repository
 public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOutboxRepository {
 
+    /**
+     * R1.13 fix: a row claimed into {@code DISPATCHING} by a worker that then crashed (or was
+     * abandoned) before calling {@link #markPublished}/{@link #markFailed} previously stayed
+     * stuck there forever -- {@code claimBatch}/{@code claimById} only ever matched
+     * {@code status = 'PENDING'}. {@code last_attempt_at} is already set to {@code now()} at
+     * claim time, so it is reused here as the lease clock: a {@code DISPATCHING} row whose
+     * last claim is older than this lease is treated as abandoned and becomes claimable again,
+     * without any schema change. A genuinely in-flight dispatch (synchronous Kafka
+     * {@code .get(timeout)} followed immediately by {@code markPublished}/{@code markFailed})
+     * always completes in a few seconds, so this lease is set generously above any realistic
+     * in-flight duration to avoid double-dispatching a merely-slow attempt.
+     */
+    private static final String STALE_LEASE_INTERVAL = "2 minutes";
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final RowMapper<CandleCorrectionOutboxEntry> rowMapper;
@@ -85,12 +99,13 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
             WHERE correction_id IN (
                 SELECT correction_id FROM candle_correction_outbox
                 WHERE status = 'PENDING'
+                   OR (status = 'DISPATCHING' AND last_attempt_at < now() - INTERVAL '%s')
                 ORDER BY created_at ASC
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
             )
             RETURNING correction_id, payload, attempt_count
-        """;
+        """.formatted(STALE_LEASE_INTERVAL);
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("limit", limit);
         return jdbcTemplate.query(sql, params, rowMapper);
     }
@@ -101,9 +116,10 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
         String sql = """
             UPDATE candle_correction_outbox
             SET status = 'DISPATCHING', last_attempt_at = now()
-            WHERE correction_id = :id AND status = 'PENDING'
+            WHERE correction_id = :id
+              AND (status = 'PENDING' OR (status = 'DISPATCHING' AND last_attempt_at < now() - INTERVAL '%s'))
             RETURNING correction_id, payload, attempt_count
-        """;
+        """.formatted(STALE_LEASE_INTERVAL);
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("id", correctionId);
         List<CandleCorrectionOutboxEntry> result = jdbcTemplate.query(sql, params, rowMapper);
         return result.isEmpty() ? Optional.empty() : Optional.of(result.getFirst());

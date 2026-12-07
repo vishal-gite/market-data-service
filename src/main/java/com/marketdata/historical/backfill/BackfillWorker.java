@@ -179,9 +179,15 @@ public class BackfillWorker implements Runnable {
                     List<HistoricalCandleRecord> completeCandles = candles.stream()
                             .filter(candle -> !candle.bucketEndTime().isAfter(now))
                             .toList();
-                    repository.batchUpsertHistoricalCandles(completeCandles);
+                    // R1.10: candle persistence and archival-intent recording happen in a
+                    // single atomic database transaction (see
+                    // HistoricalBackfillRepository#batchUpsertHistoricalCandlesWithArchiveIntent)
+                    // instead of the previous two-step persist-then-fire-and-forget-publish,
+                    // so a failure recording archival intent rolls back the candle write too
+                    // and is safely retried by this very loop (both operations are idempotent).
+                    repository.batchUpsertHistoricalCandlesWithArchiveIntent(
+                            completeCandles, job.jobId(), chunk.chunkId());
                     candles = completeCandles;
-                    publishArchiveEvents(completeCandles, chunk);
                     failure = null;
                     break;
                 } catch (Exception e) {
@@ -291,21 +297,9 @@ public class BackfillWorker implements Runnable {
     }
 
     /**
-     * Phase 7: publishes each newly persisted candle to the data-lake archive topic.
-     * No-op (not an error) when no publisher is wired, preserving every existing
-     * constructor/test call site built before Phase 7. Never allowed to affect the
-     * chunk's SUCCESS/FAILED outcome (see {@link HistoricalArchiveEventPublisher}'s
-     * own internal defensive catch-all).
+     * Validates that a chunk's candles belong to the expected instrument/interval/window and
+     * arrive in strictly increasing, non-duplicated order.
      */
-    private void publishArchiveEvents(List<HistoricalCandleRecord> candles, HistoricalChunkWindow chunk) {
-        if (archivePublisher == null) {
-            return;
-        }
-        for (HistoricalCandleRecord candle : candles) {
-            archivePublisher.publishCandle(candle, job.jobId(), chunk.chunkId());
-        }
-    }
-
     private void validateChunk(List<HistoricalCandleRecord> candles, HistoricalChunkWindow chunk) {
         Instant previous = null;
         for (HistoricalCandleRecord candle : candles) {

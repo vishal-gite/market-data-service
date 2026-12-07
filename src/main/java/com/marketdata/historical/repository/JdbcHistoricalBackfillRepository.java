@@ -37,6 +37,7 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
     private final CanonicalInstrumentMappingService canonicalMappingService;
     private final CandleMetricsRecorder metrics;
     private final CandleIdentityConflictRepository conflictRepository;
+    private final com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher;
 
     public JdbcHistoricalBackfillRepository(
             NamedParameterJdbcTemplate jdbcTemplate,
@@ -57,10 +58,31 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
             CandleMetricsRecorder metrics,
             CandleIdentityConflictRepository conflictRepository
     ) {
+        this(jdbcTemplate, canonicalMappingService, metrics, conflictRepository, null);
+    }
+
+    /**
+     * Full constructor additionally accepting the Batch 2 (R1.10) archive-event publisher, used
+     * by {@link #batchUpsertHistoricalCandlesWithArchiveIntent} to record durable archival
+     * intent in the SAME database transaction as the candle persistence itself. {@code null} is
+     * accepted (every pre-existing constructor/test above) and makes
+     * {@link #batchUpsertHistoricalCandlesWithArchiveIntent} behave exactly like
+     * {@link #batchUpsertHistoricalCandles} (no archive intent recorded) -- unchanged prior
+     * behavior for any caller not yet migrated to the atomic method.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public JdbcHistoricalBackfillRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            CanonicalInstrumentMappingService canonicalMappingService,
+            CandleMetricsRecorder metrics,
+            CandleIdentityConflictRepository conflictRepository,
+            com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.canonicalMappingService = canonicalMappingService;
         this.metrics = metrics;
         this.conflictRepository = conflictRepository;
+        this.archivePublisher = archivePublisher;
     }
 
     private static final RowMapper<BackfillJobProgress> JOB_ROW_MAPPER = new RowMapper<>() {
@@ -401,6 +423,32 @@ public class JdbcHistoricalBackfillRepository implements HistoricalBackfillRepos
                         rejected.interval(), rejected.sourceProvider());
                 metrics.recordCrossProviderIdentityConflict("historical");
                 recordConflict(rejected, orderedCanonicalIds.get(i));
+            }
+        }
+    }
+
+    /**
+     * R1.10: atomic variant of {@link #batchUpsertHistoricalCandles} that additionally records
+     * durable archival intent for every candle, in the SAME database transaction as the candle
+     * persistence itself (default Spring proxy propagation -- both statements commit or roll
+     * back together). A failure recording archival intent (via
+     * {@link com.marketdata.historical.archive.HistoricalArchiveEventPublisher#publishCandleOrThrow})
+     * propagates out of this method, rolling back the whole batch; the caller's existing
+     * chunk-level retry loop then safely re-attempts the entire chunk (both the candle upsert
+     * and the archive-outbox insert are idempotent, so a retry is always safe).
+     *
+     * <p>No-op fallback: with no archive publisher wired (every pre-R1.10 constructor/test),
+     * this behaves exactly like {@link #batchUpsertHistoricalCandles} -- unchanged prior
+     * behavior.</p>
+     */
+    @Override
+    @Transactional
+    public void batchUpsertHistoricalCandlesWithArchiveIntent(
+            Collection<HistoricalCandleRecord> candles, UUID sourceJobId, UUID sourceChunkId) {
+        batchUpsertHistoricalCandles(candles);
+        if (archivePublisher != null && candles != null) {
+            for (HistoricalCandleRecord candle : candles) {
+                archivePublisher.publishCandleOrThrow(candle, sourceJobId, sourceChunkId);
             }
         }
     }

@@ -17,4 +17,15 @@ public interface CandleMetricsRecorder {
      * @param path "live" or "historical", identifying which upsert path detected the conflict.
      */
     void recordCrossProviderIdentityConflict(String path);
+
+    /**
+     * R1.15: recorded whenever a normal (non-corrected) live candle upsert is rejected because
+     * the existing persisted row has already been corrected ({@code correction_sequence > 0}).
+     * This is a distinct, expected scenario from {@link #recordCrossProviderIdentityConflict}
+     * -- a stale/replayed original candle arriving after its correction was already applied --
+     * and must never be allowed to silently overwrite the corrected OHLC values.
+     *
+     * @param path "live" or "historical", identifying which upsert path detected the replay.
+     */
+    void recordStaleReplayAfterCorrection(String path);
 }

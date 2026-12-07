@@ -9,7 +9,6 @@ import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -36,7 +35,9 @@ class BackfillWorkerTest {
         new BackfillWorker(job, List.of(chunk), client, repository, false, 1).run();
 
         verify(client, times(2)).fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false));
-        verify(repository).batchUpsertHistoricalCandles(List.of(candle));
+        // R1.10: candle persistence and archival-intent recording are now a single atomic
+        // repository call instead of batchUpsertHistoricalCandles followed by a separate publish.
+        verify(repository).batchUpsertHistoricalCandlesWithArchiveIntent(List.of(candle), job.jobId(), chunk.chunkId());
         verify(repository).recordChunkAudit(eq(chunk.chunkId()), eq(job.jobId()), eq(job.instrumentToken()),
                 eq(chunk.fromTimestamp()), eq(chunk.toTimestamp()), eq(1), anyLong(), eq("SUCCESS"), isNull());
         verify(repository).reconcileJobProgress(job.jobId(), BackfillJobState.COMPLETED, null);
@@ -58,7 +59,7 @@ class BackfillWorkerTest {
 
         verify(client, times(1)).fetchCandles(eq(job.instrumentToken()), eq(failed.fromTimestamp()), eq(failed.toTimestamp()),
                 eq(job.interval()), eq(false), eq(false));
-        verify(repository, never()).batchUpsertHistoricalCandles(anyCollection());
+        verify(repository, never()).batchUpsertHistoricalCandlesWithArchiveIntent(anyCollection(), any(), any());
         verify(repository).recordChunkAudit(eq(failed.chunkId()), eq(job.jobId()), eq(job.instrumentToken()),
                 eq(failed.fromTimestamp()), eq(failed.toTimestamp()), eq(0), anyLong(), eq("FAILED"), anyString());
         verify(repository, times(2)).reconcileJobProgress(
@@ -81,14 +82,16 @@ class BackfillWorkerTest {
     }
 
     @Test
-    void publishesArchiveEventOnlyAfterSuccessfulPersistenceWithCorrectJobAndChunkIds() {
-        // G2: verify BackfillWorker's actual wiring to HistoricalArchiveEventPublisher --
-        // the archive publish must happen for each persisted candle, using this job's
-        // and this chunk's own ids, and only after batchUpsertHistoricalCandles succeeds.
+    void persistsCandlesWithArchiveIntentAtomicallyUsingCorrectJobAndChunkIds() {
+        // R1.10: candle persistence and archival-intent recording are now a single atomic
+        // repository call (batchUpsertHistoricalCandlesWithArchiveIntent) rather than
+        // batchUpsertHistoricalCandles followed by a separate, non-atomic archive publish --
+        // the actual archive-intent/outbox behavior is covered by
+        // JdbcHistoricalBackfillRepositoryTest and HistoricalArchiveEventPublisherTest; this
+        // test only verifies BackfillWorker's wiring passes through this job's and this
+        // chunk's own ids.
         HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
-        com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher =
-                mock(com.marketdata.historical.archive.HistoricalArchiveEventPublisher.class);
         BackfillJobProgress job = job();
         HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
         HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
@@ -96,20 +99,15 @@ class BackfillWorkerTest {
         when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
                 .thenReturn(List.of(candle));
 
-        InOrder inOrder = inOrder(repository, archivePublisher);
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, null).run();
 
-        new BackfillWorker(job, List.of(chunk), client, repository, false, 1, () -> false, null, archivePublisher).run();
-
-        inOrder.verify(repository).batchUpsertHistoricalCandles(List.of(candle));
-        inOrder.verify(archivePublisher).publishCandle(candle, job.jobId(), chunk.chunkId());
+        verify(repository).batchUpsertHistoricalCandlesWithArchiveIntent(List.of(candle), job.jobId(), chunk.chunkId());
     }
 
     @Test
-    void doesNotPublishArchiveEventWhenPersistenceFailsForChunk() {
+    void marksChunkFailedWhenAtomicPersistenceWithArchiveIntentFails() {
         HistoricalMarketDataProvider client = mock(HistoricalMarketDataProvider.class);
         HistoricalBackfillRepository repository = mock(HistoricalBackfillRepository.class);
-        com.marketdata.historical.archive.HistoricalArchiveEventPublisher archivePublisher =
-                mock(com.marketdata.historical.archive.HistoricalArchiveEventPublisher.class);
         BackfillJobProgress job = job();
         HistoricalChunkWindow chunk = chunk(0, "2024-01-01T09:15:00Z");
         HistoricalCandleRecord candle = candle(chunk.fromTimestamp());
@@ -117,11 +115,12 @@ class BackfillWorkerTest {
         when(client.fetchCandles(eq(job.instrumentToken()), any(), any(), eq(job.interval()), eq(false), eq(false)))
                 .thenReturn(List.of(candle));
         doThrow(new org.springframework.dao.DataIntegrityViolationException("db error"))
-                .when(repository).batchUpsertHistoricalCandles(anyList());
+                .when(repository).batchUpsertHistoricalCandlesWithArchiveIntent(anyList(), any(), any());
 
-        new BackfillWorker(job, List.of(chunk), client, repository, false, 0, () -> false, null, archivePublisher).run();
+        new BackfillWorker(job, List.of(chunk), client, repository, false, 0, () -> false, null, null).run();
 
-        verify(archivePublisher, never()).publishCandle(any(), any(), any());
+        verify(repository).recordChunkAudit(eq(chunk.chunkId()), eq(job.jobId()), eq(job.instrumentToken()),
+                eq(chunk.fromTimestamp()), eq(chunk.toTimestamp()), eq(0), anyLong(), eq("FAILED"), anyString());
     }
 
     @Test

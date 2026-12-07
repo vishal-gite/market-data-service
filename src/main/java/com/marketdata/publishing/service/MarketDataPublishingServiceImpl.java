@@ -122,9 +122,19 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             return;
         }
 
-        // 1. Persistence-Before-Publication: Persist every candle (1m, 5m, 15m) with its timeframe first
+        // 1. Persistence-Before-Publication: Persist every candle (1m, 5m, 15m) with its timeframe first.
+        // R1.10: for the authoritative 1-minute, non-synthetic candle, durable archival intent is
+        // recorded in the SAME database transaction as the candle persistence itself (see
+        // CandleRepository#upsertWithArchiveIntent / JdbcCandleRepository), so a failure recording
+        // archival intent rolls back the candle write too -- treated identically to any other
+        // persistence failure below (publication is aborted; the candle is never silently lost
+        // from TimescaleDB, and the in-memory CandleBar is never incorrectly treated as persisted).
         try {
-            candleRepository.upsertBatch(Collections.singletonList(closedCandle));
+            if (closedCandle.timeFrame() == TimeFrame.ONE_MINUTE && !closedCandle.isSynthetic()) {
+                candleRepository.upsertWithArchiveIntent(closedCandle);
+            } else {
+                candleRepository.upsertBatch(Collections.singletonList(closedCandle));
+            }
         } catch (Exception e) {
             log.error("CRITICAL: Failed to persist {} candle for token {} at {}. Aborting Kafka publication to prevent DB/Kafka divergence.",
                     closedCandle.timeFrame().getCode(), closedCandle.instrumentToken(), closedCandle.bucketStartTime(), e);
@@ -136,15 +146,6 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
             log.warn("Persisted synthetic {} candle for local use; suppressing finalized Kafka publication (token={}, bucket={})",
                     closedCandle.timeFrame().getCode(), closedCandle.instrumentToken(), closedCandle.bucketStartTime());
             return;
-        }
-
-        // 2. Data-lake archival: only the 1-minute candle is the authoritative source for the
-        // bounded Flink derivation job (3m/5m/.../1d are all derived from it there); archiving
-        // every live-aggregated timeframe here would create duplicate/competing authoritative
-        // records for the same underlying observation. Higher timeframes (5m/15m) published to
-        // Kafka below remain live-display-only, exactly as before this change.
-        if (closedCandle.timeFrame() == TimeFrame.ONE_MINUTE) {
-            historicalArchiveEventPublisher.publishNormalLiveCandle(closedCandle);
         }
 
         publishFinalizedCandle(closedCandle, null);

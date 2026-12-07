@@ -26,6 +26,19 @@ public interface HistoricalBackfillRepository {
     void batchUpsertHistoricalCandles(Collection<HistoricalCandleRecord> candles);
 
     /**
+     * R1.10: atomic variant of {@link #batchUpsertHistoricalCandles} that additionally records
+     * durable archival intent for every candle in the SAME database transaction as the candle
+     * persistence itself. The default implementation (for any non-JDBC implementor/test double
+     * that does not override it) simply delegates to {@link #batchUpsertHistoricalCandles},
+     * preserving prior behavior exactly -- no archival intent is recorded, matching what would
+     * have happened before this method existed.
+     */
+    default void batchUpsertHistoricalCandlesWithArchiveIntent(
+            Collection<HistoricalCandleRecord> candles, UUID sourceJobId, UUID sourceChunkId) {
+        batchUpsertHistoricalCandles(candles);
+    }
+
+    /**
      * Atomically transitions a job to {@code CANCELLED} unless it is already in a
      * terminal state ({@code COMPLETED} or {@code CANCELLED}).
      *

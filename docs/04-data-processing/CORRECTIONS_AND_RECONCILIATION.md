@@ -196,9 +196,12 @@ validates it against `MarketEventSchemaRegistry`, then calls
 — a **synchronous wait for a broker ack** (or the publisher's own DLQ-spool
 fallback), unlike the old fire-and-forget listener. Only after a confirmed ack
 does it call `archiveEventPublisher.publishCorrectedCandle(...)`
-(fire-and-forget by design, with its own independent disk-spool/replay
-durability path — never allowed to affect the outbox row's own PUBLISHED/FAILED
-outcome) and then `outboxRepository.markPublished(entry.correctionId())`.
+(Batch 2 / R1.10-R1.14: durably recorded in the `historical_archive_outbox`
+transactional outbox, `V38`, with a deterministic `logicalEventId` and its own
+independent claim/dispatch/retry path — never allowed to affect the correction
+outbox row's own PUBLISHED/FAILED outcome; replaces the prior
+`HistoricalArchiveSpooler`/`HistoricalArchiveSpoolReplayEngine` disk-spool
+mechanism) and then `outboxRepository.markPublished(entry.correctionId())`.
 
 On any exception, `markFailed(correctionId, error, maxAttempts)` runs:
 
@@ -860,6 +863,19 @@ caveats (`docs/archive/service-1-phase5/EXECUTION_TRACKER.md`, rows `rem-4.3`,
   (`V32`, via `CandleIdentityConflictRepository`) rather than only
   WARN-logged. See `KI-38`/`KI-39` in `KNOWN_ISSUES.md` for the full before/
   after description.
+- **Postgres-layer live-candle upsert guard extended for correction ordering
+  (Batch 2 / R1.15, `KI-45`)** — the canonical-id-agreement check above still
+  allowed a *stale replay of the original (pre-correction) live candle* to
+  overwrite an already-corrected row, because both rows pass the "LIVE and
+  canonical identity matches" check regardless of which one actually
+  represents the authoritative current observation. `JdbcCandleRepository
+  .upsertBatch()`'s WHERE guard now additionally requires
+  `market_candles_1m.correction_sequence = 0` in both branches, so it never
+  overwrites a row `CandleCorrectionEngine` has already revised. A rejected
+  write whose existing row already has `correction_sequence > 0` is now
+  classified via `CandleMetricsRecorder.recordStaleReplayAfterCorrection()`
+  (a distinct, expected replay scenario) rather than being durably recorded in
+  `candle_identity_conflicts` as if it were a genuine cross-provider conflict.
 
 ---
 
