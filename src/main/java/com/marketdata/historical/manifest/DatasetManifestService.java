@@ -15,6 +15,7 @@ import com.marketdata.historical.derivation.IcebergSnapshotInspectorClient;
 import com.marketdata.historical.repository.ArchivePublicationCounts;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.MappingCoverageResult;
 import com.marketdata.instrument.canonical.ProviderName;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -236,30 +237,44 @@ public class DatasetManifestService {
             return null;
         }
         String tokenStr = Long.toString(job.instrumentToken());
-        // Part 1 residual remediation (item 1): check the FULL mapping-version history
-        // overlapping the job's whole [startTime, endTime) range, not merely the two
-        // endpoints -- an endpoints-only check cannot detect an A -> B -> A transition
-        // (both endpoints resolve to A even though B was genuinely in effect mid-range).
-        List<UUID> distinctIds = canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(
+        // R1.03 fix (Part 1 residual review): a distinct-ids-only check over the job's whole
+        // [startTime, endTime) range cannot tell true continuous coverage apart from an
+        // A -> unmapped -> A history -- both produce exactly one distinct id. Use the
+        // continuous-coverage check instead, which additionally detects that gap as well as
+        // A -> B -> A / overlapping-conflict identity transitions.
+        MappingCoverageResult coverage = canonicalMappingService.resolveMappingCoverage(
                 providerName.get(), tokenStr, job.startTime(), job.endTime());
 
-        if (distinctIds.isEmpty()) {
-            log.warn("No resolvable canonical mapping overlaps job {}'s range [{}, {}) for instrument_token={} "
-                            + "-- leaving manifest-level canonical_instrument_id unresolved. Per-candle "
-                            + "canonical_instrument_id values persisted during the backfill remain authoritative.",
-                    job.jobId(), job.startTime(), job.endTime(), job.instrumentToken());
-            return null;
-        }
-        if (distinctIds.size() > 1) {
-            log.warn("Job {} spans {} distinct canonical mapping-validity periods ({}) across its full range "
-                            + "[{}, {}) for instrument_token={} -- not merely at the two endpoints -- leaving "
-                            + "manifest-level canonical_instrument_id unresolved rather than fabricating a "
-                            + "single value. Per-candle canonical_instrument_id values persisted during the "
-                            + "backfill remain authoritative and are unaffected by this summary-field ambiguity.",
-                    job.jobId(), distinctIds.size(), distinctIds, job.startTime(), job.endTime(), job.instrumentToken());
-            return null;
-        }
-        return distinctIds.get(0);
+        return switch (coverage.status()) {
+            case FULLY_RESOLVED -> coverage.canonicalInstrumentId();
+            case NO_MAPPING -> {
+                log.warn("No resolvable canonical mapping overlaps job {}'s range [{}, {}) for instrument_token={} "
+                                + "-- leaving manifest-level canonical_instrument_id unresolved. Per-candle "
+                                + "canonical_instrument_id values persisted during the backfill remain authoritative.",
+                        job.jobId(), job.startTime(), job.endTime(), job.instrumentToken());
+                yield null;
+            }
+            case NO_CONTINUOUS_MAPPING -> {
+                log.warn("Job {}'s range [{}, {}) for instrument_token={} has at least one uncovered gap with no "
+                                + "valid canonical mapping (e.g. an unmapped interval before/after/between valid "
+                                + "mappings) -- leaving manifest-level canonical_instrument_id unresolved rather "
+                                + "than fabricating continuity. Observed canonical id(s) during mapped sub-periods: "
+                                + "{}. Per-candle canonical_instrument_id values persisted during the backfill "
+                                + "remain authoritative and are unaffected by this summary-field ambiguity.",
+                        job.jobId(), job.startTime(), job.endTime(), job.instrumentToken(), coverage.distinctCanonicalIds());
+                yield null;
+            }
+            case AMBIGUOUS_MULTIPLE_IDENTITIES -> {
+                log.warn("Job {} spans {} distinct canonical mapping-validity periods ({}) across its full range "
+                                + "[{}, {}) for instrument_token={} -- not merely at the two endpoints -- leaving "
+                                + "manifest-level canonical_instrument_id unresolved rather than fabricating a "
+                                + "single value. Per-candle canonical_instrument_id values persisted during the "
+                                + "backfill remain authoritative and are unaffected by this summary-field ambiguity.",
+                        job.jobId(), coverage.distinctCanonicalIds().size(), coverage.distinctCanonicalIds(),
+                        job.startTime(), job.endTime(), job.instrumentToken());
+                yield null;
+            }
+        };
     }
 
     /**

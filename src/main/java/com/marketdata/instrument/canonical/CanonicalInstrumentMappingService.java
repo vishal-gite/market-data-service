@@ -51,6 +51,20 @@ public interface CanonicalInstrumentMappingService {
     List<UUID> resolveDistinctCanonicalIdsOverlapping(
             ProviderName provider, String providerInstrumentId, Instant from, Instant to);
 
+    /**
+     * Evaluates whether (provider, providerInstrumentId) has CONTINUOUS, unambiguous valid
+     * canonical-mapping coverage across the entire half-open interval {@code [from, to)}
+     * (R1.03 / Part-1 residual review finding). Unlike {@link
+     * #resolveDistinctCanonicalIdsOverlapping}, this detects an unmapped sub-interval even
+     * when it is bracketed by mappings to the SAME canonical id (A -&gt; unmapped -&gt; A), which
+     * a distinct-ids-only check cannot distinguish from true continuous coverage. Also detects
+     * genuinely conflicting/overlapping mappings and sequential identity transitions
+     * (A -&gt; B -&gt; A). Never fabricates an identity: any ambiguity or gap yields an unresolved
+     * {@link MappingCoverageResult}.
+     */
+    MappingCoverageResult resolveMappingCoverage(
+            ProviderName provider, String providerInstrumentId, Instant from, Instant to);
+
     /** Builds the full current mapping snapshot (every currently-resolvable mapping), tagged with the current sync version. */
     MappingSnapshot buildFullSnapshot();
 

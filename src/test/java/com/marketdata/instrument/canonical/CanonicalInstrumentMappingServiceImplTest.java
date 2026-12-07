@@ -286,6 +286,237 @@ class CanonicalInstrumentMappingServiceImplTest {
                 ProviderName.KITE, "77777", longBeforeMapping, stillBeforeMapping)).isEmpty();
     }
 
+    // ---------------------------------------------------------------------------------------
+    // R1.03: resolveMappingCoverage -- continuous, unambiguous point-in-time coverage across a
+    // full requested interval (distinct from the distinct-ids-only check above).
+    // ---------------------------------------------------------------------------------------
+
+    private ProviderInstrumentMapping rawMapping(
+            ProviderName provider, String token, UUID canonicalId, long version,
+            Instant from, Instant to, MappingStatus status) {
+        return new ProviderInstrumentMapping(
+                0L, provider, token, canonicalId, "NFO", "NFO-OPT", version, from, to,
+                MappingSource.INSTRUMENT_MASTER_SYNC, status, ValidationStatus.VALID, List.of(), Instant.now());
+    }
+
+    // 1. One valid mapping covering the complete requested interval.
+    @Test
+    void coverageFullyResolvedWhenOneMappingCoversTheWholeInterval() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa1", canonicalId, 1,
+                from.minusSeconds(10), to.plusSeconds(10), MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa1", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.FULLY_RESOLVED);
+        assertThat(result.canonicalInstrumentId()).isEqualTo(canonicalId);
+    }
+
+    // 2. Multiple adjacent mappings covering the complete interval with the same canonical id.
+    @Test
+    void coverageFullyResolvedWhenAdjacentMappingsWithTheSameIdCoverTheWholeInterval() {
+        Instant from = Instant.now();
+        Instant mid = from.plusSeconds(500);
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa2", canonicalId, 1, from, mid, MappingStatus.SUPERSEDED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa2", canonicalId, 2, mid, to, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa2", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.FULLY_RESOLVED);
+        assertThat(result.canonicalInstrumentId()).isEqualTo(canonicalId);
+    }
+
+    // 3. A -> unmapped -> A: the exact gap a distinct-ids-only check cannot detect.
+    @Test
+    void coverageDetectsAnUnmappedGapEvenWhenBothSidesShareTheSameCanonicalId() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        // A: [from, from+300). Gap: [from+300, from+700). A again: [from+700, to).
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa3", canonicalId, 1,
+                from, from.plusSeconds(300), MappingStatus.SUPERSEDED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa3", canonicalId, 2,
+                from.plusSeconds(700), to, MappingStatus.ACTIVE));
+
+        // The weaker, distinct-ids-only check sees exactly one id and would (incorrectly, if
+        // used alone) appear fully resolved.
+        assertThat(service.resolveDistinctCanonicalIdsOverlapping(ProviderName.KITE, "aaa3", from, to))
+                .containsExactly(canonicalId);
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa3", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_CONTINUOUS_MAPPING);
+        assertThat(result.canonicalInstrumentId()).isNull();
+    }
+
+    // 4. A -> B -> A: sequential, continuous, but ambiguous (more than one identity truly held).
+    @Test
+    void coverageDetectsASequentialIdentityTransitionEvenWithNoGap() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID idA = UUID.randomUUID();
+        UUID idB = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa4", idA, 1, from, from.plusSeconds(300), MappingStatus.SUPERSEDED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa4", idB, 2, from.plusSeconds(300), from.plusSeconds(700), MappingStatus.SUPERSEDED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa4", idA, 3, from.plusSeconds(700), to, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa4", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.AMBIGUOUS_MULTIPLE_IDENTITIES);
+        assertThat(result.canonicalInstrumentId()).isNull();
+        assertThat(result.distinctCanonicalIds()).containsExactlyInAnyOrder(idA, idB);
+    }
+
+    // 5. An unmapped interval before the first valid mapping.
+    @Test
+    void coverageDetectsAnUnmappedIntervalBeforeTheFirstMapping() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa5", canonicalId, 1,
+                from.plusSeconds(400), to, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa5", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_CONTINUOUS_MAPPING);
+    }
+
+    // 6. An unmapped interval after the last valid mapping.
+    @Test
+    void coverageDetectsAnUnmappedIntervalAfterTheLastMapping() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa6", canonicalId, 1,
+                from, to.minusSeconds(400), MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa6", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_CONTINUOUS_MAPPING);
+    }
+
+    // 7. Overlapping mappings pointing to conflicting canonical identities (a genuine data
+    // error, never legitimately produced by registerMapping, but must still be surfaced rather
+    // than silently picking one).
+    @Test
+    void coverageDetectsOverlappingMappingsWithConflictingCanonicalIdentities() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID idA = UUID.randomUUID();
+        UUID idB = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa7", idA, 1, from, from.plusSeconds(600), MappingStatus.ACTIVE));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa7", idB, 2, from.plusSeconds(400), to, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa7", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.AMBIGUOUS_MULTIPLE_IDENTITIES);
+        assertThat(result.distinctCanonicalIds()).containsExactlyInAnyOrder(idA, idB);
+    }
+
+    // 8. Revoked mappings must never contribute to coverage, even if their window would
+    // otherwise fill a gap.
+    @Test
+    void coverageTreatsARevokedMappingAsNoCoverageEvenIfItsWindowWouldOtherwiseFillAGap() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa8", canonicalId, 1, from, from.plusSeconds(400), MappingStatus.SUPERSEDED));
+        // This would close the gap if honored, but it is REVOKED -- must not count.
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa8", canonicalId, 2, from.plusSeconds(400), from.plusSeconds(700), MappingStatus.REVOKED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa8", canonicalId, 3, from.plusSeconds(700), to, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(ProviderName.KITE, "aaa8", from, to);
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_CONTINUOUS_MAPPING);
+    }
+
+    // 9. Provider instrument token reuse: the SAME provider token is remapped to a genuinely
+    // different canonical instrument after the first contract's validity window ends, with no
+    // gap -- a legitimate A -> B transition (not ambiguous, since B alone covers its segment and
+    // no part of the range is covered by both).
+    @Test
+    void coverageResolvesATokenReuseTransitionAsFullyResolvedPerSubIntervalButAmbiguousOverall() {
+        Instant from = Instant.now();
+        Instant mid = from.plusSeconds(500);
+        Instant to = from.plusSeconds(1000);
+        UUID expiredContractId = UUID.randomUUID();
+        UUID newContractId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa9", expiredContractId, 1, from, mid, MappingStatus.SUPERSEDED));
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa9", newContractId, 2, mid, to, MappingStatus.ACTIVE));
+
+        // Querying only the reused-token segment after the reuse is fully resolved to the new
+        // contract's identity.
+        MappingCoverageResult afterReuse = service.resolveMappingCoverage(ProviderName.KITE, "aaa9", mid, to);
+        assertThat(afterReuse.status()).isEqualTo(MappingCoverageStatus.FULLY_RESOLVED);
+        assertThat(afterReuse.canonicalInstrumentId()).isEqualTo(newContractId);
+
+        // Querying the whole range spanning the reuse correctly reports the ambiguity rather
+        // than silently picking either contract's identity.
+        MappingCoverageResult wholeRange = service.resolveMappingCoverage(ProviderName.KITE, "aaa9", from, to);
+        assertThat(wholeRange.status()).isEqualTo(MappingCoverageStatus.AMBIGUOUS_MULTIPLE_IDENTITIES);
+    }
+
+    // 10. Expired derivative contracts: a query entirely after contractValidTo/effectiveTo with
+    // no replacement mapping must be unresolved, not silently resolved to the expired contract.
+    @Test
+    void coverageIsUnresolvedForARangeEntirelyAfterAnExpiredContractWithNoReplacement() {
+        Instant from = Instant.now();
+        Instant contractEnd = from.plusSeconds(300);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa10", canonicalId, 1, from, contractEnd, MappingStatus.SUPERSEDED));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(
+                ProviderName.KITE, "aaa10", contractEnd.plusSeconds(10), contractEnd.plusSeconds(100));
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_MAPPING);
+    }
+
+    // 11. Effective-from/effective-to boundary conditions: half-open semantics mean a query
+    // interval touching exactly [effectiveFrom, effectiveTo) is fully covered, but one extending
+    // one instant past effectiveTo is not.
+    @Test
+    void coverageHonorsHalfOpenEffectiveFromEffectiveToBoundaries() {
+        Instant from = Instant.now();
+        Instant to = from.plusSeconds(1000);
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa11", canonicalId, 1, from, to, MappingStatus.ACTIVE));
+
+        assertThat(service.resolveMappingCoverage(ProviderName.KITE, "aaa11", from, to).status())
+                .isEqualTo(MappingCoverageStatus.FULLY_RESOLVED);
+        // One instant past effectiveTo is outside the mapping's validity window.
+        assertThat(service.resolveMappingCoverage(ProviderName.KITE, "aaa11", from, to.plusSeconds(1)).status())
+                .isEqualTo(MappingCoverageStatus.NO_CONTINUOUS_MAPPING);
+    }
+
+    // 12. Open-ended mapping validity intervals (effectiveTo == null) cover any requested range
+    // extending arbitrarily far into the future.
+    @Test
+    void coverageResolvesAnOpenEndedMappingForARangeFarBeyondItsEffectiveFrom() {
+        Instant from = Instant.now();
+        UUID canonicalId = UUID.randomUUID();
+        mappingRepo.insert(rawMapping(ProviderName.KITE, "aaa12", canonicalId, 1, from, null, MappingStatus.ACTIVE));
+
+        MappingCoverageResult result = service.resolveMappingCoverage(
+                ProviderName.KITE, "aaa12", from.plusSeconds(100), from.plusSeconds(365L * 24 * 3600));
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.FULLY_RESOLVED);
+        assertThat(result.canonicalInstrumentId()).isEqualTo(canonicalId);
+    }
+
+    @Test
+    void coverageIsNoMappingWhenNothingOverlapsTheRangeAtAll() {
+        MappingCoverageResult result = service.resolveMappingCoverage(
+                ProviderName.KITE, "aaa-missing", Instant.now(), Instant.now().plusSeconds(1000));
+
+        assertThat(result.status()).isEqualTo(MappingCoverageStatus.NO_MAPPING);
+        assertThat(result.canonicalInstrumentId()).isNull();
+        assertThat(result.distinctCanonicalIds()).isEmpty();
+    }
+
     // 8. Concurrent mapping reads and updates.
     @Test
     void concurrentRegistrationsOfTheSameKeyProduceAConsistentVersionSequence() throws InterruptedException {

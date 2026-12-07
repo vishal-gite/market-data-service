@@ -210,6 +210,78 @@ public class CanonicalInstrumentMappingServiceImpl implements CanonicalInstrumen
     }
 
     /**
+     * R1.03 fix: see {@link CanonicalInstrumentMappingService#resolveMappingCoverage} for the
+     * rationale. Builds every valid, resolvable mapping-version interval clipped to
+     * {@code [from, to)}, sorts by start, then walks them left-to-right tracking how far the
+     * interval has been continuously covered so far:
+     * <ul>
+     *   <li>a clipped interval starting strictly after the current coverage cursor means an
+     *       uncovered gap exists immediately before it ({@code NO_CONTINUOUS_MAPPING});</li>
+     *   <li>two clipped intervals that overlap in time with DIFFERENT canonical ids are a
+     *       genuine identity conflict, not a transition (also surfaced via
+     *       {@code AMBIGUOUS_MULTIPLE_IDENTITIES}, distinguishable via the returned distinct-id
+     *       list having &gt;1 entry even though no gap was found);</li>
+     *   <li>if the walk reaches {@code to} with no gap and exactly one distinct canonical id was
+     *       used throughout, coverage is {@code FULLY_RESOLVED}.</li>
+     * </ul>
+     */
+    @Override
+    public MappingCoverageResult resolveMappingCoverage(
+            ProviderName provider, String providerInstrumentId, Instant from, Instant to) {
+        if (!from.isBefore(to)) {
+            return MappingCoverageResult.noMapping();
+        }
+        List<ProviderInstrumentMapping> history = mappingRepository.findMappingHistory(provider, providerInstrumentId);
+        List<CoverageInterval> clipped = new ArrayList<>();
+        for (ProviderInstrumentMapping mapping : history) {
+            if (mapping.validationStatus() != ValidationStatus.VALID
+                    || mapping.canonicalInstrumentId() == null
+                    || mapping.mappingStatus() == MappingStatus.REVOKED) {
+                continue;
+            }
+            Instant effFrom = mapping.effectiveFrom();
+            Instant effTo = mapping.effectiveTo() == null ? Instant.MAX : mapping.effectiveTo();
+            Instant clippedFrom = effFrom.isAfter(from) ? effFrom : from;
+            Instant clippedTo = effTo.isBefore(to) ? effTo : to;
+            if (clippedFrom.isBefore(clippedTo)) {
+                clipped.add(new CoverageInterval(clippedFrom, clippedTo, mapping.canonicalInstrumentId()));
+            }
+        }
+        if (clipped.isEmpty()) {
+            return MappingCoverageResult.noMapping();
+        }
+        clipped.sort(java.util.Comparator.comparing(CoverageInterval::start));
+
+        java.util.LinkedHashSet<UUID> distinctIds = new java.util.LinkedHashSet<>();
+        Instant coveredUpTo = from;
+        boolean gapFound = false;
+        for (CoverageInterval interval : clipped) {
+            if (interval.start().isAfter(coveredUpTo)) {
+                gapFound = true;
+            }
+            distinctIds.add(interval.canonicalId());
+            if (interval.end().isAfter(coveredUpTo)) {
+                coveredUpTo = interval.end();
+            }
+        }
+        if (coveredUpTo.isBefore(to)) {
+            gapFound = true;
+        }
+
+        List<UUID> distinctIdList = List.copyOf(distinctIds);
+        if (gapFound) {
+            return MappingCoverageResult.noContinuousMapping(distinctIdList);
+        }
+        if (distinctIdList.size() > 1) {
+            return MappingCoverageResult.ambiguousMultipleIdentities(distinctIdList);
+        }
+        return MappingCoverageResult.fullyResolved(distinctIdList.get(0));
+    }
+
+    private record CoverageInterval(Instant start, Instant end, UUID canonicalId) {
+    }
+
+    /**
      * Finding C2 fix: {@code currentSyncVersion()} and {@code findAllActive()} are two
      * separate SQL statements. Under Postgres's default READ COMMITTED isolation each
      * statement gets its own fresh snapshot, so a mapping change committed by another

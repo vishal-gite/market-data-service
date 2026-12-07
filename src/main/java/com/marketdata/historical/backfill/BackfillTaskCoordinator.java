@@ -129,6 +129,28 @@ public class BackfillTaskCoordinator {
             activeJobs.remove(jobId);
             return false;
         }
+        // R1.04 fix: a historical job's provider is captured once, at submission time
+        // (see historicalClient.providerName() in submitJob), and must never be silently
+        // recalculated from whichever historical-provider bean happens to be active in
+        // configuration when the job is later resumed/recovered -- the active provider can
+        // change (e.g. across an application restart with a different
+        // marketdata.provider.historical-selection) after the job was created. Pre-V31 job
+        // records with no persisted provider (job.provider() == null) cannot be verified and
+        // are resumed as before rather than inventing provenance; every job created since V31
+        // always has a non-null value (set in submitJob below) and is enforced here.
+        String persistedProvider = job.provider();
+        String activeProvider = historicalClient.providerName().name();
+        if (persistedProvider != null && !persistedProvider.isBlank() && !persistedProvider.equalsIgnoreCase(activeProvider)) {
+            String message = "Historical job " + jobId + " was submitted against provider '" + persistedProvider
+                    + "' but the currently active historical provider is '" + activeProvider
+                    + "' -- refusing to resume with a different provider to avoid silently contaminating this "
+                    + "job's dataset with another provider's data. Restore '" + persistedProvider
+                    + "' as the active historical provider (and its entitlement/credentials) before resuming.";
+            log.error(message);
+            repository.updateJobProgress(jobId, 0, 0, BackfillJobState.PARTIALLY_FAILED, message);
+            activeJobs.remove(jobId);
+            return false;
+        }
         try {
             List<HistoricalChunkWindow> chunks = chunker.partitionIntoChunks(job.startTime(), job.endTime(), job.interval());
             repository.updateJobProgress(jobId, 0, 0, BackfillJobState.IN_PROGRESS, null);

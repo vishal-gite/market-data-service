@@ -428,7 +428,64 @@ flowchart TD
     W -->|yes| Found([return this mapping's canonicalInstrumentId])
 ```
 
-**Provider-aware identity note (EXECUTION_TRACKER.md, rem-4.2):** a related
+### 4.3 `resolveMappingCoverage` — continuous interval validation, not just distinct-id overlap (Batch 1 / R1.03)
+
+`resolveCanonicalId(asOf)` (§4.2) answers "what does this single instant resolve
+to". A separate question — needed by `DatasetManifestService` to decide whether
+a *range* of historical observations can be safely attributed to one canonical
+identity — is "was this entire `[from, to)` interval continuously and
+unambiguously covered by one mapping". The older
+`resolveDistinctCanonicalIdsOverlapping(provider, id, from, to)` answered this
+by collecting the distinct canonical ids seen anywhere in the range — but a
+mid-range unmapped gap bounded by the *same* canonical id on both sides
+(`A → unmapped → A`, e.g. a mapping temporarily revoked and later re-registered
+to the same instrument) is indistinguishable from true continuous coverage
+under a distinct-ids-only check: both yield exactly one id.
+
+`resolveMappingCoverage(provider, providerInstrumentId, from, to)` fixes this by
+performing an actual interval-coverage walk:
+
+```pseudo
+function resolveMappingCoverage(provider, providerInstrumentId, from, to) -> MappingCoverageResult:
+    history = mappingRepository.findMappingHistory(provider, providerInstrumentId)
+    intervals = []
+    for mapping in history:
+        if mapping.validationStatus != VALID or mapping.canonicalInstrumentId is null:
+            continue
+        if mapping.mappingStatus == REVOKED:
+            continue   # administrative revocation never contributes coverage
+        clippedStart = max(mapping.effectiveFrom, from)
+        clippedEnd = min(mapping.effectiveTo or +infinity, to)
+        if clippedStart < clippedEnd:
+            intervals.append((clippedStart, clippedEnd, mapping.canonicalInstrumentId))
+    if intervals is empty: return NO_MAPPING
+    sort intervals by clippedStart
+    coveredUpTo = from
+    distinctIds = {}
+    for (start, end, id) in intervals:
+        if start > coveredUpTo: return NO_CONTINUOUS_MAPPING(distinctIds)   # gap found
+        coveredUpTo = max(coveredUpTo, end)
+        distinctIds.add(id)
+    if coveredUpTo < to: return NO_CONTINUOUS_MAPPING(distinctIds)          # trailing gap
+    if distinctIds.size() > 1: return AMBIGUOUS_MULTIPLE_IDENTITIES(distinctIds)
+    return FULLY_RESOLVED(the one id)
+```
+
+`SUPERSEDED` rows are included (they represent genuine past coverage during
+their own historical validity window, matching the existing filter convention
+used by `resolveCanonicalId`/`resolveDistinctCanonicalIdsOverlapping`);
+`REVOKED` rows are always excluded, even if their window would otherwise close
+a gap. `DatasetManifestService.resolveManifestCanonicalInstrumentId()` now calls
+this method instead of the distinct-ids check, so a genuine gap or ambiguity
+leaves the manifest's `canonicalInstrumentId` unresolved (`null`) — which
+`DatasetManifestEventFactory.isReadyForConsumption()` already gates
+`DATASET_READY` on. See `CanonicalInstrumentMappingServiceImplTest` for the 12
+mandated scenarios (continuous single/adjacent mappings, `A → unmapped → A`,
+`A → B → A`, leading/trailing gaps, overlapping conflicting mappings, revoked
+mappings, token reuse, expired contracts, half-open boundaries, open-ended
+validity).
+
+
 historical finding, "Provider-aware identity (remove hardcoded
 `ProviderName.KITE`)", is recorded as CODE-LEVEL VERIFIED: six call sites that
 previously hardcoded `ProviderName.KITE` were replaced with a

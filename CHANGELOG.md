@@ -6,6 +6,42 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Batch 1 of 8 — Canonical Instrument Identity, Provider Provenance and Historical Mapping Correctness
+- R1.03 (complete point-in-time canonical mapping validation): added
+  `CanonicalInstrumentMappingService.resolveMappingCoverage(provider,
+  providerInstrumentId, from, to)`, which performs an actual interval-coverage
+  walk across all valid (non-revoked) mapping-version windows clipped to
+  `[from, to)` — distinguishing continuous single-identity coverage from a
+  mid-range unmapped gap bounded by the same canonical id (A → unmapped → A),
+  a genuine A → B → A identity transition, leading/trailing gaps, and
+  overlapping conflicting mappings. `DatasetManifestService
+  .resolveManifestCanonicalInstrumentId()` now uses this instead of the
+  weaker distinct-canonical-ids-only check, so an incomplete/ambiguous
+  mapping leaves the manifest's `canonicalInstrumentId` unresolved rather
+  than being misclassified as fully resolved.
+- R1.04 (enforce persisted historical provider identity on retry/resume):
+  `BackfillTaskCoordinator.resumeJob()` now verifies the job's persisted
+  provider (`job.provider()`, `V31`) against the currently active
+  `HistoricalMarketDataProvider` bean before resuming, refusing to proceed
+  (recording `PARTIALLY_FAILED` with an explicit message) on a mismatch
+  rather than silently continuing with a different provider's data. Pre-V31
+  job records without a persisted provider are resumed as before.
+- B1.03 (cross-provider / historical identity isolation): confirmed existing
+  protections — `CandleIdentityConflictRepository`-backed durable rejection
+  recording (not merely WARN-logged) on both the live (`JdbcCandleRepository`)
+  and historical (`JdbcHistoricalBackfillRepository`) upsert paths, and
+  `CanonicalInstrumentAttributes.identityKey()`'s inclusion of exchange,
+  segment, option type, strike, expiry, underlying, and trading symbol —
+  already correctly isolate CE/PE, cross-underlying, cross-exchange/segment,
+  and expired-contract-token-reuse scenarios from colliding into the same
+  canonical identity. Added `CanonicalInstrumentIdGeneratorTest` as
+  regression evidence; no production code changes were required.
+- B1.04 (historical dataset identity consistency and consumer readiness):
+  verified `DatasetManifestEventFactory.isReadyForConsumption()` already
+  gates `DATASET_READY` on `canonicalInstrumentId == null`; the R1.03 fix to
+  the underlying resolver is therefore sufficient to prevent datasets with
+  gapped/ambiguous historical mapping coverage from being marked ready.
+
 ### Part 1 Residual Acceptance Remediation (migrations V33–V37)
 - Item 4 (Flink output commit correlation): `DerivationJobStatusPoller` now
   confirms a `FINISHED` Flink job against job-specific per-task results-file

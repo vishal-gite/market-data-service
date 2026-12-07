@@ -14,6 +14,7 @@ import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
+import com.marketdata.instrument.canonical.MappingCoverageResult;
 import com.marketdata.instrument.canonical.ProviderName;
 import org.junit.jupiter.api.Test;
 
@@ -56,8 +57,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
-                .thenReturn(List.of(canonicalId));
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
+                .thenReturn(MappingCoverageResult.fullyResolved(canonicalId));
 
         DatasetManifest manifest = service.buildManifest(jobId);
 
@@ -86,8 +87,8 @@ class DatasetManifestServiceTest {
                 10, 0, 0L, BackfillJobState.FAILED, "rate limited", from, to, "DHAN"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.DHAN), eq("11536"), eq(from), eq(to)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.DHAN), eq("11536"), eq(from), eq(to)))
+                .thenReturn(MappingCoverageResult.noMapping());
 
         DatasetManifest manifest = service.buildManifest(jobId);
 
@@ -116,8 +117,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
-                .thenReturn(List.of(canonicalIdAtStart, canonicalIdAtEnd));
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
+                .thenReturn(MappingCoverageResult.ambiguousMultipleIdentities(List.of(canonicalIdAtStart, canonicalIdAtEnd)));
 
         DatasetManifest manifest = service.buildManifest(jobId);
 
@@ -137,8 +138,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
-                .thenReturn(List.of(canonicalIdAtStart));
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), eq(from), eq(to)))
+                .thenReturn(MappingCoverageResult.fullyResolved(canonicalIdAtStart));
 
         DatasetManifest manifest = service.buildManifest(jobId);
 
@@ -190,8 +191,8 @@ class DatasetManifestServiceTest {
                 10, 8, 800L, BackfillJobState.PARTIALLY_FAILED, "2 chunk(s) failed", from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         CoverageLedgerEntry gap = new CoverageLedgerEntry(
                 256265L, "NIFTY", TimeFrame.ONE_MINUTE, LocalDate.of(2025, 1, 2), false,
                 100, 375, CoverageStatus.PARTIAL, null, null, Instant.now(), CoverageSource.JOB_COMPLETION, jobId
@@ -224,8 +225,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(coverageService.findGaps(eq(256265L), eq(TimeFrame.ONE_MINUTE), any(), any())).thenReturn(List.of());
 
         DatasetManifest manifest = wiredService.buildManifest(jobId);
@@ -249,8 +250,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(coverageService.findGaps(org.mockito.ArgumentMatchers.anyLong(), any(), any(), any()))
                 .thenThrow(new RuntimeException("ledger db down"));
 
@@ -272,8 +273,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
 
         DatasetManifestPublicationOutcome outcome = service.publishReliably(jobId);
 
@@ -296,8 +297,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
                 .thenReturn(Optional.empty());
         when(publisher.publish(any(DatasetManifest.class)))
@@ -328,8 +329,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
                 .thenReturn(Optional.empty());
         java.util.concurrent.CompletableFuture<Void> failed = new java.util.concurrent.CompletableFuture<>();
@@ -361,8 +362,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(publicationRepository.find(eq(jobId), eq(1), eq(DatasetCompletenessStatus.COMPLETE)))
                 .thenReturn(Optional.of(new DatasetManifestPublicationRecord(
                         jobId, 1, DatasetCompletenessStatus.COMPLETE, "dataset-id",
@@ -393,8 +394,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(tracker.findCounts(jobId)).thenReturn(Optional.of(
                 new com.marketdata.historical.repository.ArchivePublicationCounts(10, 8, 2)));
 
@@ -421,8 +422,8 @@ class DatasetManifestServiceTest {
                 10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
         )));
         when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
-        when(canonicalMappingService.resolveDistinctCanonicalIdsOverlapping(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
-                .thenReturn(List.of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
         when(tracker.findCounts(jobId)).thenReturn(Optional.empty());
 
         DatasetManifest manifest = wiredService.buildManifest(jobId);
