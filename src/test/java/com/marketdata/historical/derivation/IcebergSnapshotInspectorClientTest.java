@@ -42,13 +42,14 @@ class IcebergSnapshotInspectorClientTest {
     }
 
     @Test
-    void resolveLatestShortCircuitsForASingleCandidateWithoutSpawningAProcess() {
-        // Even with a nonexistent jar path, a single candidate must resolve trivially: no
-        // subprocess is needed to pick "the latest of one".
+    void resolveLatestInvokesTheSubprocessEvenForASingleCandidateAndFailsWhenJarIsMissing() {
+        // Batch 3 / R1.05: a single candidate must no longer short-circuit without verification —
+        // with the jar missing (simulating "cannot confirm"), this must report empty, not the
+        // candidate itself, since existence can no longer be assumed.
         IcebergSnapshotInspectorClient client =
                 new IcebergSnapshotInspectorClient("nonexistent-path/no-such.jar", 5);
 
-        assertThat(client.resolveLatest(java.util.List.of(777L))).contains(777L);
+        assertThat(client.resolveLatest(java.util.List.of(777L))).isEmpty();
     }
 
     @Test

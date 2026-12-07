@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -86,7 +85,8 @@ class DerivationJobRecoverySchedulerTest {
         when(processingJobService.findStuckRunningWithoutFlinkJobId(eq(ProcessingJobType.TIMEFRAME_DERIVATION), any()))
                 .thenReturn(List.of(stuck));
         String jobName = DerivationOrchestrationService.deterministicFlinkJobName(jobId);
-        when(flinkRestClient.findJobIdByName(jobName)).thenReturn(Optional.of("flink-job-abc"));
+        when(flinkRestClient.findJobIdByName(jobName))
+                .thenReturn(new FlinkRestClient.JobLookupResult.Found("flink-job-abc"));
 
         scheduler.reclaimStuckRunningJobs();
 
@@ -102,11 +102,30 @@ class DerivationJobRecoverySchedulerTest {
         DatasetProcessingJob stuck = job(jobId, Instant.now());
         when(processingJobService.findStuckRunningWithoutFlinkJobId(eq(ProcessingJobType.TIMEFRAME_DERIVATION), any()))
                 .thenReturn(List.of(stuck));
-        when(flinkRestClient.findJobIdByName(anyString())).thenReturn(Optional.empty());
+        when(flinkRestClient.findJobIdByName(anyString()))
+                .thenReturn(new FlinkRestClient.JobLookupResult.ConfirmedNotFound());
 
         scheduler.reclaimStuckRunningJobs();
 
         verify(statusPoller).onTerminalFailure(eq(stuck), anyString());
+        verify(processingJobService, never()).recordFlinkJobId(any(), anyString());
+    }
+
+    /** Batch 3 / R1.07: an uncertain reconciliation (Flink's own status genuinely unknown right
+     * now) must neither fail/retry the job nor adopt a job id -- it must be left untouched for a
+     * later sweep. */
+    @Test
+    void leavesJobUntouchedWhenReconciliationIsUncertain() {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob stuck = job(jobId, Instant.now());
+        when(processingJobService.findStuckRunningWithoutFlinkJobId(eq(ProcessingJobType.TIMEFRAME_DERIVATION), any()))
+                .thenReturn(List.of(stuck));
+        when(flinkRestClient.findJobIdByName(anyString()))
+                .thenReturn(new FlinkRestClient.JobLookupResult.Uncertain("JobManager unreachable"));
+
+        scheduler.reclaimStuckRunningJobs();
+
+        verify(statusPoller, never()).onTerminalFailure(any(), anyString());
         verify(processingJobService, never()).recordFlinkJobId(any(), anyString());
     }
 

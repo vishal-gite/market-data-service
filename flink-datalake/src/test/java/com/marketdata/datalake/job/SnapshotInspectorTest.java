@@ -108,8 +108,13 @@ class SnapshotInspectorTest {
     }
 
     private static Record row(Table table, String canonicalInstrumentId) {
+        return row(table, canonicalInstrumentId, UUID.randomUUID().toString(), 0,
+                OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC));
+    }
+
+    private static Record row(Table table, String canonicalInstrumentId, String sourceJobId, int archiveSequence,
+            OffsetDateTime bucketStart) {
         Record row = GenericRecord.create(table.schema());
-        OffsetDateTime bucketStart = OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC);
         row.setField("record_id", UUID.randomUUID().toString());
         row.setField("canonical_instrument_id", canonicalInstrumentId);
         row.setField("provider", "KITE");
@@ -126,11 +131,78 @@ class SnapshotInspectorTest {
         row.setField("close", new BigDecimal("100.0000"));
         row.setField("volume", 1L);
         row.setField("open_interest", null);
-        row.setField("source_job_id", UUID.randomUUID().toString());
+        row.setField("source_job_id", sourceJobId);
         row.setField("source_chunk_id", UUID.randomUUID().toString());
         row.setField("ingested_at", bucketStart);
         row.setField("schema_version", 2);
-        row.setField("archive_sequence", 0);
+        row.setField("archive_sequence", archiveSequence);
         return row;
+    }
+
+    @Test
+    void isJobCommittedReturnsFalseForARowSupersededByAnEqualityDelete() throws Exception {
+        // R1.01: a stale row whose equality key (instrument/interval/bucket) was later
+        // overwritten by a newer correction is removed via an Iceberg equality delete, not a
+        // file rewrite -- the old data file physically still exists in the table's file set.
+        // The old planFiles()-based check would see that file as a scan candidate and wrongly
+        // report JOB_COMMITTED=true for the superseded job id; the fixed row-level read must
+        // correctly report false since the row is no longer visible.
+        Table table = bootstrapTable();
+        OffsetDateTime bucketStart = OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC);
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-1", "JOB-OLD", 0, bucketStart)), "op-old");
+        table.refresh();
+
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-1", "JOB-NEW", 1, bucketStart)), "op-new");
+        table.refresh();
+
+        assertThat(SnapshotInspector.isJobCommitted(table, "JOB-OLD")).isFalse();
+        assertThat(SnapshotInspector.isJobCommitted(table, "JOB-NEW")).isTrue();
+    }
+
+    @Test
+    void distinctCommittedRowCountCountsUniqueRecordIdsNotDuplicateRows() throws Exception {
+        // R1.02: two distinct observations for the same job id must count as 2, not 1 or more
+        // via file-level double counting; a logically-superseded (deleted) row must not count.
+        Table table = bootstrapTable();
+        OffsetDateTime bucketStartA = OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC);
+        OffsetDateTime bucketStartB = bucketStartA.plusMinutes(1);
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-1", "JOB-A", 0, bucketStartA)), "op-a1");
+        table.refresh();
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-1", "JOB-A", 0, bucketStartB)), "op-a2");
+        table.refresh();
+
+        assertThat(SnapshotInspector.distinctCommittedRowCount(table, "JOB-A")).isEqualTo(2L);
+        assertThat(SnapshotInspector.distinctCommittedRowCount(table, "JOB-MISSING")).isEqualTo(0L);
+    }
+
+    @Test
+    void resolveJobSnapshotReturnsNullUntilEveryOperationIdIsVisible() throws Exception {
+        // R1.06: must not resolve a "produced snapshot" until every listed task's output is
+        // actually visible, and must pin to the correct (latest-by-sequence) snapshot among
+        // them rather than an arbitrary later unrelated commit.
+        Table table = bootstrapTable();
+        Long baseline = SnapshotInspector.currentSnapshotId(table);
+        OffsetDateTime bucketStart = OffsetDateTime.of(2024, 1, 2, 9, 15, 0, 0, ZoneOffset.UTC);
+
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-1", "task-op-1", 0, bucketStart)), "task-op-1");
+        table.refresh();
+        long firstSnapshotId = table.currentSnapshot().snapshotId();
+
+        assertThat(SnapshotInspector.resolveJobSnapshot(table, baseline, List.of("task-op-1", "task-op-2")))
+                .isNull();
+
+        com.marketdata.datalake.iceberg.IcebergRowDeltaWriter.replace(table,
+                List.of(row(table, "CANON-2", "task-op-2", 0, bucketStart)), "task-op-2");
+        table.refresh();
+        long secondSnapshotId = table.currentSnapshot().snapshotId();
+
+        assertThat(SnapshotInspector.resolveJobSnapshot(table, baseline, List.of("task-op-1", "task-op-2")))
+                .isEqualTo(secondSnapshotId);
+        assertThat(firstSnapshotId).isNotEqualTo(secondSnapshotId);
     }
 }

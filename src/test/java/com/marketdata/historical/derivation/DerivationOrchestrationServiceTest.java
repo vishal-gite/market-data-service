@@ -8,6 +8,7 @@ import com.marketdata.calendar.model.TradingSessionWindow;
 import com.marketdata.calendar.service.TradingCalendarService;
 import com.marketdata.historical.dataset.DatasetProcessingJob;
 import com.marketdata.historical.dataset.DatasetProcessingJobService;
+import com.marketdata.historical.dataset.DatasetProcessingJobTaskRepository;
 import com.marketdata.historical.dataset.ProcessingJobStatus;
 import com.marketdata.historical.dataset.ProcessingJobType;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,11 +38,12 @@ class DerivationOrchestrationServiceTest {
     private final FlinkRestClient flinkRestClient = mock(FlinkRestClient.class);
     private final DatasetProcessingJobService processingJobService = mock(DatasetProcessingJobService.class);
     private final IcebergSnapshotInspectorClient snapshotInspectorClient = mock(IcebergSnapshotInspectorClient.class);
+    private final DatasetProcessingJobTaskRepository taskRepository = mock(DatasetProcessingJobTaskRepository.class);
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private final DerivationOrchestrationService orchestrationService = new DerivationOrchestrationService(
             sessionBoundaryResolver, flinkRestClient, processingJobService, objectMapper, snapshotInspectorClient,
-            "./flink-derivation-results");
+            taskRepository, "./flink-derivation-results");
 
     @BeforeEach
     void stubTradingDay() {
@@ -51,7 +53,8 @@ class DerivationOrchestrationServiceTest {
                 LocalTime.of(9, 0), LocalTime.of(9, 15), LocalTime.of(9, 15), LocalTime.of(15, 30),
                 LocalTime.of(16, 0), true));
         when(snapshotInspectorClient.currentSnapshotId()).thenReturn(java.util.Optional.empty());
-        when(flinkRestClient.findJobIdByName(anyString())).thenReturn(java.util.Optional.empty());
+        when(flinkRestClient.findJobIdByName(anyString()))
+                .thenReturn(new FlinkRestClient.JobLookupResult.ConfirmedNotFound());
     }
 
     @Test
@@ -140,7 +143,7 @@ class DerivationOrchestrationServiceTest {
         when(flinkRestClient.submitJob(anyString(), anyString(), anyString()))
                 .thenThrow(new FlinkRestClient.FlinkSubmissionException("timeout"));
         when(flinkRestClient.findJobIdByName(DerivationOrchestrationService.deterministicFlinkJobName(jobId)))
-                .thenReturn(java.util.Optional.of("flink-job-reconciled"));
+                .thenReturn(new FlinkRestClient.JobLookupResult.Found("flink-job-reconciled"));
 
         DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
                 List.of("NSE:RELIANCE"), "KITE",
@@ -149,6 +152,32 @@ class DerivationOrchestrationServiceTest {
 
         assertThat(result).isEqualTo(startedJob);
         verify(processingJobService).recordFlinkJobId(jobId, "flink-job-reconciled");
+        verify(processingJobService, never()).fail(any(), anyString());
+    }
+
+    /** Batch 3 / R1.07: the submission HTTP call fails, and the subsequent reconciliation
+     * lookup is itself uncertain (Flink's own status cannot be determined, e.g. JobManager
+     * unreachable) -- the job must neither be failed/rethrown nor adopted as a Flink job, since
+     * either risks either losing a job Flink actually accepted or fabricating a job id. It is
+     * left RUNNING with no flink_job_id for the stuck-job recovery sweep to resolve later. */
+    @Test
+    void doesNotFailOrAdoptWhenSubmissionCallFailsAndReconciliationIsUncertain() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        DatasetProcessingJob startedJob = new DatasetProcessingJob(jobId, ProcessingJobType.TIMEFRAME_DERIVATION,
+                null, ProcessingJobStatus.RUNNING, "key", Instant.now(), null, null, null, null, null, null, null, null);
+        when(processingJobService.startOrResume(any(), any(), anyString())).thenReturn(startedJob);
+        when(flinkRestClient.submitJob(anyString(), anyString(), anyString()))
+                .thenThrow(new FlinkRestClient.FlinkSubmissionException("timeout"));
+        when(flinkRestClient.findJobIdByName(DerivationOrchestrationService.deterministicFlinkJobName(jobId)))
+                .thenReturn(new FlinkRestClient.JobLookupResult.Uncertain("JobManager unreachable"));
+
+        DatasetProcessingJob result = orchestrationService.submitDerivationBatch(
+                List.of("NSE:RELIANCE"), "KITE",
+                LocalDate.of(2024, 6, 10), LocalDate.of(2024, 6, 10),
+                MarketSegment.NSE_EQUITY, List.of("PT5M"));
+
+        assertThat(result).isEqualTo(startedJob);
+        verify(processingJobService, never()).recordFlinkJobId(any(), anyString());
         verify(processingJobService, never()).fail(any(), anyString());
     }
 

@@ -222,6 +222,28 @@ sequenceDiagram
 - **Cancellation**: `FlinkRestClient.cancel(flinkJobId)` issues `PATCH /jobs/{id}?mode=cancel`
   best-effort; it is used when a job is superseded or stuck, and failures are logged, not
   thrown — callers must not assume cancellation succeeded.
+- **Tri-state submission-failure reconciliation (Batch 3 / R1.07)**:
+  `FlinkRestClient.findJobIdByName()` returns a sealed `JobLookupResult`
+  (`Found(jobId)` / `ConfirmedNotFound()` / `Uncertain(reason)`) instead of an ambiguous
+  `Optional<String>`, distinguishing "the `/jobs/overview` listing was read successfully
+  and genuinely contains no match" from "the listing itself could not be read" (Flink
+  unreachable, malformed response, etc.). Both the synchronous submission-failure catch
+  in `DerivationOrchestrationService` and `DerivationJobRecoveryScheduler`'s stuck-`RUNNING`
+  sweep treat `Uncertain` identically: never resubmit, never fail — the row is left as-is
+  (`submissionAttemptedAt` set, no `flinkJobId`) for a later reconciliation attempt once
+  Flink becomes reachable again. Only `ConfirmedNotFound` allows the original submission
+  failure to be treated as genuine.
+- **Shared Docker volume for results files (Batch 3 / R1.08)**: the per-task results file
+  (`DerivationResultFileSink`) is written by whichever `flink-taskmanager` container
+  executes the parallelism-1 sink, then read back by `app`'s `DerivationJobStatusPoller`.
+  `docker-compose.yml` now mounts a dedicated `flink-derivation-results-data` named volume
+  into `app`, `flink-jobmanager`, and `flink-taskmanager` (ownership-fixed once via a
+  `flink-derivation-results-dir-init` one-shot init container, mirroring the pre-existing
+  `flink-checkpoint-dir-init` pattern), so both sides see the identical file instead of
+  independent container-local filesystems. `app`'s
+  `marketdata.historical.derivation.flink.rest-base-url` is also now explicitly set to
+  `http://flink-jobmanager:8081` (previously absent/defaulting to an unreachable
+  `localhost:8081` from inside the container network — see `KNOWN_ISSUES.md` KI-49).
 - **Timeout handling — known gap**: `FlinkJobState.NOT_FOUND` (HTTP 404 from `GET
   /jobs/{id}`, e.g. after a JobManager restart clears in-memory archived-job history) is
   **deliberately left `RUNNING`** rather than auto-failed, per `FlinkJobState`'s javadoc:
@@ -233,15 +255,32 @@ sequenceDiagram
   source — a derivation job whose Flink job id becomes permanently un-pollable (and never
   reports a terminal state) has no automatic path back to a terminal `dataset_processing_jobs`
   state short of manual intervention. **Recommended known-issues register entry.**
-- **Iceberg commit reconciliation**: on `FINISHED`, the poller calls
-  `IcebergSnapshotInspectorClient.currentSnapshotId()`, which spawns
-  `java -cp flink-datalake-job.jar com.marketdata.datalake.job.SnapshotInspector` (a
-  Flink-free, one-shot process reading `table.currentSnapshot()` and printing
-  `SNAPSHOT_ID=<id>` or `SNAPSHOT_ID=NONE`), and records the resolved id on the
-  `dataset_processing_jobs` row via `recordProducedSnapshot` **before** marking it
-  `COMPLETED` — reconciling Flink's own "job succeeded" signal with Postgres's
-  independent, authoritative lineage record, catching the case where Flink reports
-  success but the job crashed before committing lineage.
+- **Iceberg commit reconciliation (Batch 3 / R1.06 rewrite)**: on `FINISHED`, the poller no
+  longer infers "the produced snapshot" from the table's current global Iceberg HEAD at poll
+  time (an unrelated concurrent commit — another derivation job, a correction, or compaction
+  — could satisfy that bare check without this job having committed anything). It instead
+  derives `operationIdsRequiringConfirmation` from the parsed results-file lines where
+  `producedCandleCount > 0 && operationId != null` (deliberately excluding legitimate
+  zero-candle results and `skippedAlreadyCommitted` results, whose Iceberg evidence may
+  predate this job's own `preSubmissionIcebergSnapshotId` baseline), and calls
+  `IcebergSnapshotInspectorClient.resolveJobSnapshot(operationIds, preSubmissionIcebergSnapshotId)`
+  — which spawns `SnapshotInspector resolve-job-snapshot` to walk the table's snapshot history
+  in ascending `sequenceNumber()` order and find the snapshot that first made every listed
+  task's output visible. If every listed operation id is legacy (no `operationId` recorded) or
+  the task list is empty, it falls back to the old `currentSnapshotId()` check. If
+  `resolveJobSnapshot` cannot yet confirm every operation id, the job is deliberately left
+  `RUNNING` (logged as a warning) for the next poll sweep rather than failed or completed
+  without evidence — see `KNOWN_ISSUES.md` KI-47 for the retry-count caveat (bounded in
+  *rate*, unbounded in *total attempts*).
+- **Identity-based output reconciliation (Batch 3 / R1.09)**: `verifyOutputCommitted()` now
+  checks `DatasetProcessingJobTaskRepository.findExpectedTasks(jobId)` (populated from
+  `dataset_processing_job_tasks`, `V39`, written before Flink submission). If non-empty, it
+  performs strict identity-based reconciliation against the parsed results-file lines
+  (detecting unidentifiable, missing, unexpected, and duplicate `operationId`s) instead of
+  merely comparing line counts; legacy jobs submitted before this table existed fall back to
+  the original `expectedTaskCount` line-count check. Blank lines are now filtered **before**
+  any count-based check (a pre-existing bug could previously produce a false "incomplete
+  output" failure when the results file had trailing blank lines).
 - **Stale-partition reconciliation** (Batch 5.3 extension): if the terminal job was
   submitted on behalf of a `StalePartitionReprocessingScheduler` claim, `FINISHED` also
   calls `StaleCandlePartitionService.reconcile(...)` (which releases the partition back

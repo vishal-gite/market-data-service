@@ -3,9 +3,23 @@ package com.marketdata.datalake.job;
 import com.marketdata.datalake.iceberg.HistoricalCandleIcebergSchema;
 import com.marketdata.datalake.iceberg.IcebergBootstrapConfig;
 import com.marketdata.datalake.iceberg.IcebergCatalogBootstrap;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.data.IcebergGenerics;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.expressions.Expression;
+import org.apache.iceberg.expressions.Expressions;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.jdbc.JdbcCatalog;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Tiny, Flink-free entrypoint used purely for p52-flink-orchestration's "Iceberg commit
@@ -48,6 +62,36 @@ import org.apache.iceberg.jdbc.JdbcCatalog;
  * exists in the table's current snapshot -- i.e. whether this job's candles have actually been
  * committed to the data lake, not merely sent to the Kafka archive topic that feeds it. Prints
  * {@code JOB_COMMITTED=true} or {@code JOB_COMMITTED=false}.</p>
+ *
+ * <p><b>Batch 3 / R1.01 fix</b>: {@code verify-job} (and the new {@code job-commit-count} mode
+ * below) now read actual row data via {@link IcebergGenerics} rather than merely planning
+ * candidate data files ({@code TableScan#planFiles()}). Planning only proves a file *might*
+ * contain a matching row at the manifest/column-stats level; it never applies equality or
+ * position deletes, so a row that was logically deleted (e.g. superseded by
+ * {@code IcebergRowDeltaWriter}'s authoritative-replace semantics) could still produce a
+ * false-positive {@code JOB_COMMITTED=true}. A real {@link IcebergGenerics} row scan applies
+ * delete files the same way any other reader of the table would, so presence here means the row
+ * is genuinely visible, not merely once-written.</p>
+ *
+ * <p><b>Batch 3 / R1.02 ({@code job-commit-count} mode)</b>: invoked as {@code SnapshotInspector
+ * job-commit-count <jobId>}, counts the number of <em>distinct</em> {@code record_id} values
+ * actually visible (post-delete) for this {@code source_job_id}, so callers can reconcile
+ * complete archival coverage (distinct expected observations vs. distinct committed rows), not
+ * merely "at least one row landed". Prints {@code JOB_ROW_COUNT=<n>}.</p>
+ *
+ * <p><b>Batch 3 / R1.06 ({@code resolve-job-snapshot} mode)</b>: invoked as {@code
+ * SnapshotInspector resolve-job-snapshot <afterSnapshotIdOrNONE> <operationId1> [operationId2 ...]},
+ * resolves the single Iceberg snapshot that first made every listed derivation task's
+ * ({@code source_job_id == operationId}) output rows visible, by walking the table's snapshot
+ * history in ascending {@code sequenceNumber()} order (never by inferring "whatever the current
+ * table HEAD happens to be" at some arbitrary later poll instant, which an unrelated concurrent
+ * commit -- another derivation job, a correction, or compaction -- could have since advanced).
+ * {@code afterSnapshotIdOrNONE} bounds the walk to snapshots committed no earlier than that
+ * baseline (typically the job's own {@code pre_submission_iceberg_snapshot_id}), keeping the scan
+ * bounded rather than unconditionally walking the table's entire history. Prints {@code
+ * JOB_SNAPSHOT=<id>} (the latest-by-sequence-number of each task's own first-visible snapshot)
+ * once every listed operation id has a visible row, or {@code JOB_SNAPSHOT=NONE} if any operation
+ * id's output is not yet visible in any candidate snapshot.</p>
  */
 public final class SnapshotInspector {
 
@@ -76,33 +120,139 @@ public final class SnapshotInspector {
             return;
         }
 
+        if (args.length > 1 && "job-commit-count".equals(args[0])) {
+            long count = distinctCommittedRowCount(table, args[1]);
+            System.out.println("JOB_ROW_COUNT=" + count);
+            return;
+        }
+
+        if (args.length > 2 && "resolve-job-snapshot".equals(args[0])) {
+            Long afterSnapshotId = "NONE".equals(args[1]) ? null : Long.parseLong(args[1]);
+            List<String> operationIds = new ArrayList<>();
+            for (int i = 2; i < args.length; i++) {
+                operationIds.add(args[i]);
+            }
+            Long resolved = resolveJobSnapshot(table, afterSnapshotId, operationIds);
+            System.out.println("JOB_SNAPSHOT=" + (resolved == null ? "NONE" : resolved));
+            return;
+        }
+
         Long snapshotId = currentSnapshotId(table);
         System.out.println("SNAPSHOT_ID=" + (snapshotId == null ? "NONE" : snapshotId));
     }
 
     /**
-     * Part 1 residual remediation (item 3 / KI-41): bounded, filter-pushdown check for whether
-     * any row with {@code source_job_id == jobId} exists in the table's current snapshot.
-     * Short-circuits on the first matching data file rather than reading every row -- Iceberg's
-     * scan planning uses manifest-level column stats to skip files whose min/max range for
-     * {@code source_job_id} cannot contain {@code jobId} wherever those stats are available, and
-     * this never reads the matching file's actual row data at all (presence of a planned task is
-     * sufficient proof, since every row written by {@code ArchiveRecordRowConverter} always
-     * carries a real {@code source_job_id}).
+     * Batch 3 / R1.01: a genuine row-level visibility check for whether any row with {@code
+     * source_job_id == jobId} is currently visible (i.e. not removed by an equality or position
+     * delete) in the table's current snapshot. Unlike {@code TableScan#planFiles()}, {@link
+     * IcebergGenerics#read} materializes rows through Iceberg's normal delete-filtering read
+     * path, so a logically-deleted/superseded row can never produce a false-positive result.
      */
     static boolean isJobCommitted(Table table, String jobId) {
         if (table.currentSnapshot() == null) {
             return false;
         }
-        try (org.apache.iceberg.io.CloseableIterable<org.apache.iceberg.FileScanTask> tasks = table.newScan()
-                .filter(org.apache.iceberg.expressions.Expressions.equal("source_job_id", jobId))
-                .planFiles()) {
-            return tasks.iterator().hasNext();
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException("Failed to plan Iceberg scan for source_job_id=" + jobId, e);
+        Expression filter = Expressions.equal("source_job_id", jobId);
+        try (CloseableIterable<Record> rows = IcebergGenerics.read(table).where(filter).build()) {
+            return rows.iterator().hasNext();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read Iceberg rows for source_job_id=" + jobId, e);
         }
     }
 
+    /**
+     * Batch 3 / R1.02: counts the distinct {@code record_id} values actually visible for this
+     * {@code source_job_id}, so a caller reconciling archival completeness can compare a count of
+     * distinct expected logical observations against a count of distinct, genuinely-committed
+     * rows -- never merely "at least one row exists" -- and so that a duplicate committed row
+     * (e.g. a retried archival publish that also replayed into Iceberg) cannot silently
+     * compensate for a different, genuinely missing observation.
+     */
+    static long distinctCommittedRowCount(Table table, String jobId) {
+        if (table.currentSnapshot() == null) {
+            return 0L;
+        }
+        Expression filter = Expressions.equal("source_job_id", jobId);
+        Set<String> recordIds = new HashSet<>();
+        try (CloseableIterable<Record> rows = IcebergGenerics.read(table).where(filter).build()) {
+            for (Record row : rows) {
+                Object recordId = row.getField("record_id");
+                recordIds.add(String.valueOf(recordId));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read Iceberg rows for source_job_id=" + jobId, e);
+        }
+        return recordIds.size();
+    }
+
+    /**
+     * Batch 3 / R1.06: resolves the Iceberg snapshot that first made every one of {@code
+     * operationIds}' rows visible, by walking the table's snapshot history in ascending {@code
+     * sequenceNumber()} order starting strictly after {@code afterSnapshotId} (or from the
+     * beginning of history if {@code null}). Returns the maximum (by sequence number) of each
+     * operation id's own earliest-visible snapshot once all are found, or {@code null} if the
+     * walk exhausts every candidate snapshot without finding a visible row for at least one
+     * operation id -- callers must treat {@code null} as "not yet confirmed", never as proof of
+     * absence (a row may simply not have committed yet, or maintenance may have expired the
+     * relevant snapshot before this call ran).
+     */
+    static Long resolveJobSnapshot(Table table, Long afterSnapshotId, List<String> operationIds) {
+        if (operationIds.isEmpty()) {
+            return null;
+        }
+        if (table.currentSnapshot() == null) {
+            return null;
+        }
+        Long afterSequenceNumber = null;
+        if (afterSnapshotId != null) {
+            Snapshot baseline = table.snapshot(afterSnapshotId);
+            afterSequenceNumber = baseline == null ? null : baseline.sequenceNumber();
+        }
+
+        List<Snapshot> candidates = new ArrayList<>();
+        for (Snapshot snapshot : table.snapshots()) {
+            if (afterSequenceNumber == null || snapshot.sequenceNumber() > afterSequenceNumber) {
+                candidates.add(snapshot);
+            }
+        }
+        candidates.sort(Comparator.comparingLong(Snapshot::sequenceNumber));
+
+        Set<String> remaining = new HashSet<>(operationIds);
+        Long bestSequenceNumber = null;
+        Long bestSnapshotId = null;
+        for (Snapshot candidate : candidates) {
+            if (remaining.isEmpty()) {
+                break;
+            }
+            Expression filter = Expressions.alwaysFalse();
+            for (String operationId : remaining) {
+                filter = Expressions.or(filter, Expressions.equal("source_job_id", operationId));
+            }
+            Set<String> foundThisSnapshot = new HashSet<>();
+            try (CloseableIterable<Record> rows = IcebergGenerics.read(table)
+                    .useSnapshot(candidate.snapshotId())
+                    .where(filter)
+                    .build()) {
+                for (Record row : rows) {
+                    Object sourceJobId = row.getField("source_job_id");
+                    if (sourceJobId != null && remaining.contains(sourceJobId.toString())) {
+                        foundThisSnapshot.add(sourceJobId.toString());
+                    }
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(
+                        "Failed to read Iceberg rows at snapshot " + candidate.snapshotId(), e);
+            }
+            if (!foundThisSnapshot.isEmpty()) {
+                remaining.removeAll(foundThisSnapshot);
+                if (bestSequenceNumber == null || candidate.sequenceNumber() > bestSequenceNumber) {
+                    bestSequenceNumber = candidate.sequenceNumber();
+                    bestSnapshotId = candidate.snapshotId();
+                }
+            }
+        }
+        return remaining.isEmpty() ? bestSnapshotId : null;
+    }
 
     /** Extracted for direct unit testing without a subprocess. */
     static Long currentSnapshotId(Table table) {

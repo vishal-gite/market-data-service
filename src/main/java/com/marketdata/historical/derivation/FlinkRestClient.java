@@ -120,18 +120,36 @@ public class FlinkRestClient {
     }
 
     /**
+     * Batch 3 / R1.07: tri-state outcome of {@link #findJobIdByName(String)}. The previous
+     * {@code Optional<String>} return conflated two semantically opposite cases under one empty
+     * value: "the overview listing was read successfully and definitively contains no job with
+     * this name" (safe to treat as genuinely never submitted) versus "the listing could not be
+     * read at all" (the job's true status is unknown -- it may still exist in Flink). Conflating
+     * these risks a duplicate resubmission or an incorrect failure for a job that is actually
+     * still running. Callers must never resubmit or fail a job on {@link Uncertain}; only on
+     * {@link ConfirmedNotFound}.
+     */
+    public sealed interface JobLookupResult {
+        record Found(String jobId) implements JobLookupResult {
+        }
+
+        record ConfirmedNotFound() implements JobLookupResult {
+        }
+
+        record Uncertain(String reason) implements JobLookupResult {
+        }
+    }
+
+    /**
      * Searches Flink's {@code /jobs/overview} listing (covers both currently-running and
      * recently-completed/archived jobs the JobManager still remembers) for a job whose {@code
      * name} exactly matches {@code jobName}, returning its Flink job id if found. Used by Part 1
      * residual remediation item 6's uncertain-submission reconciliation: when a submission's
      * HTTP outcome was lost (e.g. a crash or timeout after Flink already accepted the request),
      * the job can still be found by the deterministic name it was submitted under, without
-     * risking a duplicate resubmission. Returns {@link Optional#empty()} (never throws) if no
-     * matching job is found or the listing itself fails -- callers must treat "not found" as
-     * "genuinely unknown to Flink", triggering normal fail+retry, not as an error in its own
-     * right.
+     * risking a duplicate resubmission.
      */
-    public java.util.Optional<String> findJobIdByName(String jobName) {
+    public JobLookupResult findJobIdByName(String jobName) {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/jobs/overview"))
@@ -140,22 +158,26 @@ public class FlinkRestClient {
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() / 100 != 2) {
-                log.warn("Flink /jobs/overview listing failed: HTTP {} body={}", response.statusCode(), response.body());
-                return java.util.Optional.empty();
+                String reason = "Flink /jobs/overview listing failed: HTTP " + response.statusCode()
+                        + " body=" + response.body();
+                log.warn(reason);
+                return new JobLookupResult.Uncertain(reason);
             }
             JsonNode jobs = objectMapper.readTree(response.body()).path("jobs");
             for (JsonNode job : jobs) {
                 if (jobName.equals(job.path("name").asText())) {
-                    return java.util.Optional.of(job.path("jid").asText());
+                    return new JobLookupResult.Found(job.path("jid").asText());
                 }
             }
-            return java.util.Optional.empty();
+            return new JobLookupResult.ConfirmedNotFound();
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            log.warn("Failed to query Flink /jobs/overview while reconciling job name {}: {}", jobName, e.getMessage());
-            return java.util.Optional.empty();
+            String reason = "Failed to query Flink /jobs/overview while reconciling job name " + jobName
+                    + ": " + e.getMessage();
+            log.warn(reason);
+            return new JobLookupResult.Uncertain(reason);
         }
     }
 

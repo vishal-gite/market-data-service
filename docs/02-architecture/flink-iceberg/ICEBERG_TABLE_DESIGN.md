@@ -163,6 +163,19 @@ flowchart TD
   disabled, the maintenance pipeline is identical to the pre-Batch-5.3
   `RewriteDataFiles`-only graph — i.e. **retention safety is the default posture**; an
   operator must explicitly opt in to snapshot/data expiry.
+  - **Known limitation (Batch 3 / R1.05, KI-48)**: this maintenance task has no
+    awareness of which snapshot ids are currently pinned by a published
+    `ResearchDatasetRevision` or recorded as a `DatasetProcessingJob
+    .producedIcebergSnapshotId()`. If enabled, it could expire a snapshot a published
+    revision still depends on. Batch 3 closed the *silent* half of this risk —
+    `RevisionSnapshotResolver`/`IcebergSnapshotInspectorClient.resolveLatest()` now
+    always verify (even for a single candidate) that a pinned snapshot id still
+    exists, failing loudly via `IcebergQueryFailedException` rather than returning
+    a stale/unverified pin — but does not *prevent* the expiration itself. Before
+    enabling `COMPACTION_EXPIRE_SNAPSHOTS_ENABLED` in production, add Iceberg
+    snapshot tags/refs (which `ExpireSnapshots` already honors automatically) for
+    every snapshot id a published revision or recorded processing-job outcome
+    references.
 - **Concurrency safety**: `JdbcLockFactory` reuses the same Postgres JDBC catalog
   connection (a dedicated `flink_maintenance_lock` table created on first use via
   `INIT_LOCK_TABLES_PROPERTY=true`) so only one compaction run can be in-flight for the

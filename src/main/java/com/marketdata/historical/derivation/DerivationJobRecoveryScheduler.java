@@ -12,7 +12,6 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Reclaims {@code TIMEFRAME_DERIVATION} {@link DatasetProcessingJob} rows stuck {@code RUNNING}
@@ -73,37 +72,58 @@ public class DerivationJobRecoveryScheduler {
         log.info("Derivation job recovery sweep found {} job(s) stuck RUNNING with no flink_job_id", stuck.size());
         for (DatasetProcessingJob job : stuck) {
             try {
-                if (reconcileUncertainSubmission(job)) {
-                    continue;
+                ReconciliationOutcome outcome = reconcileUncertainSubmission(job);
+                switch (outcome) {
+                    case RECONCILED, UNCERTAIN_RETRY_LATER -> {
+                        // RECONCILED: adopted an existing Flink job, ordinary polling takes over.
+                        // UNCERTAIN_RETRY_LATER (R1.07): Flink's own status is genuinely unknown
+                        // right now (e.g. JobManager unreachable) -- do NOT fail or resubmit;
+                        // leave the row stuck RUNNING for the next sweep to re-attempt once
+                        // Flink becomes reachable again.
+                        continue;
+                    }
+                    case GENUINELY_FAILED -> statusPoller.onTerminalFailure(job,
+                            "Reclaimed after being stuck RUNNING with no flink_job_id for longer than "
+                                    + stuckAfterSeconds + "s (likely an application crash during Flink submission)");
                 }
-                statusPoller.onTerminalFailure(job, "Reclaimed after being stuck RUNNING with no flink_job_id for "
-                        + "longer than " + stuckAfterSeconds + "s (likely an application crash during Flink submission)");
             } catch (RuntimeException e) {
                 log.error("Unexpected error reclaiming stuck derivation job {}: {}", job.id(), e.getMessage(), e);
             }
         }
     }
 
-    /**
-     * @return {@code true} if a genuine (uncertain) submission attempt was reconciled to an
-     *         actual Flink job, meaning the caller must NOT fail/retry this row; {@code false}
-     *         if no submission was ever attempted, or Flink has no record of it, meaning normal
-     *         fail+retry handling should proceed.
-     */
-    private boolean reconcileUncertainSubmission(DatasetProcessingJob job) {
+    /** Batch 3 / R1.07 tri-state outcome of attempting to reconcile a stuck job by its
+     * deterministic Flink name. */
+    private enum ReconciliationOutcome {
+        /** No submission was ever attempted, or Flink definitively has no record of it: safe to fail. */
+        GENUINELY_FAILED,
+        /** Adopted an existing Flink job found by name; the caller must not fail/retry this row. */
+        RECONCILED,
+        /** Flink's own status could not be determined right now; must not fail or resubmit. */
+        UNCERTAIN_RETRY_LATER
+    }
+
+    private ReconciliationOutcome reconcileUncertainSubmission(DatasetProcessingJob job) {
         if (job.submissionAttemptedAt() == null) {
-            return false;
+            return ReconciliationOutcome.GENUINELY_FAILED;
         }
         String jobName = DerivationOrchestrationService.deterministicFlinkJobName(job.id());
-        Optional<String> found = flinkRestClient.findJobIdByName(jobName);
-        if (found.isEmpty()) {
+        FlinkRestClient.JobLookupResult found = flinkRestClient.findJobIdByName(jobName);
+        if (found instanceof FlinkRestClient.JobLookupResult.Found foundResult) {
+            processingJobService.recordFlinkJobId(job.id(), foundResult.jobId());
+            log.info("Derivation job {} reconciled to existing Flink job {} (found by name {}); adopted instead "
+                    + "of being failed/resubmitted.", job.id(), foundResult.jobId(), jobName);
+            return ReconciliationOutcome.RECONCILED;
+        }
+        if (found instanceof FlinkRestClient.JobLookupResult.ConfirmedNotFound) {
             log.warn("Derivation job {} had a submission attempt ({}) but Flink has no job named {}; "
                             + "treating as genuinely failed.", job.id(), job.submissionAttemptedAt(), jobName);
-            return false;
+            return ReconciliationOutcome.GENUINELY_FAILED;
         }
-        processingJobService.recordFlinkJobId(job.id(), found.get());
-        log.info("Derivation job {} reconciled to existing Flink job {} (found by name {}); adopted instead of "
-                + "being failed/resubmitted.", job.id(), found.get(), jobName);
-        return true;
+        FlinkRestClient.JobLookupResult.Uncertain uncertain = (FlinkRestClient.JobLookupResult.Uncertain) found;
+        log.warn("Derivation job {} had a submission attempt ({}) but Flink job-name reconciliation for {} is "
+                        + "currently uncertain ({}); leaving RUNNING for a later sweep rather than failing or "
+                        + "resubmitting.", job.id(), job.submissionAttemptedAt(), jobName, uncertain.reason());
+        return ReconciliationOutcome.UNCERTAIN_RETRY_LATER;
     }
 }

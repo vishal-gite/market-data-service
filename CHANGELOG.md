@@ -95,6 +95,71 @@ reports rather than retroactively reconstructed here.
   genuine cross-provider identity conflict, so the two are never conflated
   in logs, metrics, or the `candle_identity_conflicts` audit table.
 
+### Service 1 Batch 3 of 8 — Iceberg Data Integrity and Flink Orchestration Reliability (migration V39)
+- R1.01 (genuine row-level commit verification): `SnapshotInspector.isJobCommitted()`
+  and its `verify-job` mode now read actual rows via `IcebergGenerics` (applying
+  Iceberg's delete-filtering the same way any real reader would) instead of merely
+  planning candidate data files — a logically-deleted/superseded row can no longer
+  produce a false-positive `JOB_COMMITTED=true`.
+- R1.02 (distinct committed row reconciliation): added `SnapshotInspector
+  .distinctCommittedRowCount()` / `job-commit-count` mode and
+  `IcebergSnapshotInspectorClient.countJobCommittedRows()`, counting distinct
+  visible `record_id` values per job rather than "at least one row exists";
+  `DatasetManifestService.icebergArchiveCommitStatus()` now reconciles distinct
+  expected vs. distinct committed observations, so a duplicate committed row can
+  no longer silently compensate for a different, genuinely missing observation.
+- R1.05 (explicit failure on an expired/missing pinned snapshot): the
+  single-candidate fast path in both `RevisionSnapshotResolver
+  .resolvePinnedSnapshotId()` and `IcebergSnapshotInspectorClient.resolveLatest()`
+  previously skipped existence verification entirely for the common
+  one-source-job case, so a pin whose Iceberg snapshot had since been expired by
+  `IcebergCompactionJob`'s (opt-in) `ExpireSnapshots` maintenance would resolve
+  "successfully" and only fail later, deep inside the query/export subprocess.
+  Every candidate count, including one, is now routed through the same
+  subprocess verification, failing loudly via `IcebergQueryFailedException` at
+  resolution time instead. See KI-48 for the remaining, unaddressed prevention
+  side (making `ExpireSnapshots` itself pin-aware).
+- R1.06 (job-specific Iceberg snapshot confirmation): added
+  `operationId`-carrying `DerivationTaskResult`/`DerivationTaskResultLine`,
+  the `dataset_processing_job_tasks` table (`V39`), and
+  `SnapshotInspector.resolveJobSnapshot()` / `resolve-job-snapshot` mode, which
+  walks the table's snapshot history in ascending `sequenceNumber()` order to
+  find the snapshot that first made every one of a job's non-trivial task
+  outputs (`producedCandleCount > 0`) visible. `DerivationJobStatusPoller
+  .onFinished()` now uses this instead of inferring "the produced snapshot"
+  from the table's current global HEAD, which an unrelated concurrent commit
+  could satisfy without this job having committed anything; when not yet all
+  confirmed, the job is deliberately left `RUNNING` for the next poll sweep
+  rather than failed or completed without evidence (see KI-47 for the
+  retry-count limitation).
+- R1.07 (tri-state Flink job lookup): `FlinkRestClient.findJobIdByName()` now
+  returns a sealed `JobLookupResult` (`Found`/`ConfirmedNotFound`/`Uncertain`)
+  instead of an ambiguous `Optional<String>`, distinguishing "listing
+  succeeded, no match" from "listing itself could not be read". Both
+  `DerivationOrchestrationService`'s submission-failure handling and
+  `DerivationJobRecoveryScheduler`'s stuck-job sweep now treat `Uncertain`
+  identically: never resubmit, never fail, leave the row for a later
+  reconciliation attempt once Flink is reachable again.
+- R1.08 (shared Docker volume for derivation results): added a
+  `flink-derivation-results-data` named volume (mirroring the existing
+  `flink-checkpoint-data`/`flink-checkpoint-dir-init` ownership-fix pattern via
+  a new `flink-derivation-results-dir-init` one-shot init container) shared
+  between `app`, `flink-jobmanager`, and `flink-taskmanager`, so the Flink-side
+  `DerivationResultFileSink` and the `app`-side `DerivationJobStatusPoller` now
+  read/write the identical file instead of independent container-local
+  filesystems. Also set `marketdata.historical.derivation.flink.rest-base-url`
+  to `http://flink-jobmanager:8081` for the `app` service (previously absent,
+  defaulting to an unreachable `localhost:8081` from inside the container
+  network) — see KI-49.
+- R1.09 (identity-based output reconciliation): `DerivationJobStatusPoller
+  .verifyOutputCommitted()` now performs strict identity-based reconciliation
+  against `dataset_processing_job_tasks` (detecting unidentifiable, missing,
+  unexpected, and duplicate `operationId`s) when expected tasks were recorded
+  at submission time, falling back to the legacy line-count check only for
+  jobs submitted before this wiring existed. Also fixed a pre-existing bug
+  where trailing blank lines in the results file were counted before
+  filtering, which could produce a false "incomplete output" failure.
+
 ### Part 1 Residual Acceptance Remediation (migrations V33–V37)
 - Item 4 (Flink output commit correlation): `DerivationJobStatusPoller` now
   confirms a `FINISHED` Flink job against job-specific per-task results-file

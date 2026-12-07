@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.historical.dataset.DatasetProcessingJob;
 import com.marketdata.historical.dataset.DatasetProcessingJobService;
+import com.marketdata.historical.dataset.DatasetProcessingJobTaskRepository;
 import com.marketdata.historical.dataset.ProcessingJobType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,7 @@ public class DerivationOrchestrationService {
     private final DatasetProcessingJobService processingJobService;
     private final ObjectMapper objectMapper;
     private final IcebergSnapshotInspectorClient snapshotInspectorClient;
+    private final DatasetProcessingJobTaskRepository taskRepository;
     private final String resultsDir;
 
     public DerivationOrchestrationService(
@@ -44,6 +46,7 @@ public class DerivationOrchestrationService {
             DatasetProcessingJobService processingJobService,
             ObjectMapper objectMapper,
             IcebergSnapshotInspectorClient snapshotInspectorClient,
+            DatasetProcessingJobTaskRepository taskRepository,
             @org.springframework.beans.factory.annotation.Value(
                     "${marketdata.historical.derivation.flink.results-dir:./flink-derivation-results}") String resultsDir
     ) {
@@ -52,6 +55,7 @@ public class DerivationOrchestrationService {
         this.processingJobService = processingJobService;
         this.objectMapper = objectMapper;
         this.snapshotInspectorClient = snapshotInspectorClient;
+        this.taskRepository = taskRepository;
         this.resultsDir = resultsDir.endsWith("/") ? resultsDir.substring(0, resultsDir.length() - 1) : resultsDir;
     }
 
@@ -78,6 +82,16 @@ public class DerivationOrchestrationService {
         String idempotencyKey = computeIdempotencyKey(tasks);
         DatasetProcessingJob job = processingJobService.startOrResume(ProcessingJobType.TIMEFRAME_DERIVATION, null,
                 idempotencyKey);
+
+        // R1.09: persist the exact set of task identities for this job BEFORE any submission
+        // attempt -- idempotent (ON CONFLICT DO NOTHING keyed on (job_id, operation_id)), so a
+        // resumed/retried call recording the same tasks again is a safe no-op. This gives
+        // DerivationJobStatusPoller the expected-identity set it needs to reconcile the results
+        // file by identity, not merely by line count.
+        taskRepository.insertExpectedTasks(job.id(), tasks.stream()
+                .map(t -> new DatasetProcessingJobTaskRepository.ExpectedTask(
+                        t.operationId(), t.getCanonicalInstrumentId(), LocalDate.parse(t.getTradingDate())))
+                .toList());
 
         if (job.flinkJobId() != null) {
             log.info("Derivation batch {} already submitted as Flink job {}; skipping resubmission.",
@@ -117,14 +131,33 @@ public class DerivationOrchestrationService {
                 // accepted the request before the failure (e.g. a client-side read timeout after
                 // the server already started the job). Reconcile by the deterministic name
                 // before concluding this submission genuinely never reached Flink.
-                Optional<String> reconciled = flinkRestClient.findJobIdByName(jobName);
-                if (reconciled.isEmpty()) {
+                FlinkRestClient.JobLookupResult reconciled = flinkRestClient.findJobIdByName(jobName);
+                if (reconciled instanceof FlinkRestClient.JobLookupResult.Found found) {
+                    log.warn("Derivation batch {} submission HTTP call failed ({}), but Flink already has a job "
+                                    + "named {} (id={}); adopting it instead of treating this as a failed "
+                                    + "submission.", idempotencyKey, submitFailure.getMessage(), jobName, found.jobId());
+                    flinkJobId = found.jobId();
+                } else if (reconciled instanceof FlinkRestClient.JobLookupResult.ConfirmedNotFound) {
+                    // Flink's overview listing was read successfully and definitively contains no
+                    // job with this name: the submission genuinely never reached Flink, so it is
+                    // safe to fail and allow a later resubmission under the same idempotency key.
                     throw submitFailure;
+                } else {
+                    // Uncertain (R1.07): the overview listing itself could not be read, so
+                    // whether Flink actually accepted the submission is genuinely unknown. Do
+                    // NOT fail (a resubmission could create a duplicate Flink job) and do NOT
+                    // throw. recordSubmissionAttempted() above already marked this row so
+                    // DerivationJobRecoveryScheduler's stuck-job sweep will keep retrying this
+                    // same reconciliation on a later pass once Flink becomes reachable again.
+                    FlinkRestClient.JobLookupResult.Uncertain uncertain =
+                            (FlinkRestClient.JobLookupResult.Uncertain) reconciled;
+                    log.warn("Derivation batch {} submission HTTP call failed ({}) and Flink job-name "
+                                    + "reconciliation is uncertain ({}); leaving job {} RUNNING with no "
+                                    + "flink_job_id for later reconciliation rather than failing or "
+                                    + "resubmitting.", idempotencyKey, submitFailure.getMessage(),
+                            uncertain.reason(), job.id());
+                    return job;
                 }
-                log.warn("Derivation batch {} submission HTTP call failed ({}), but Flink already has a job "
-                                + "named {} (id={}); adopting it instead of treating this as a failed submission.",
-                        idempotencyKey, submitFailure.getMessage(), jobName, reconciled.get());
-                flinkJobId = reconciled.get();
             }
             processingJobService.recordFlinkJobId(job.id(), flinkJobId);
             log.info("Submitted derivation batch {} ({} tasks) as Flink job {} (preSubmissionIcebergSnapshotId={}, "

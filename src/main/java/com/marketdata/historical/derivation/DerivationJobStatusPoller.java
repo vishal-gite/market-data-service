@@ -2,6 +2,7 @@ package com.marketdata.historical.derivation;
 
 import com.marketdata.historical.dataset.DatasetProcessingJob;
 import com.marketdata.historical.dataset.DatasetProcessingJobService;
+import com.marketdata.historical.dataset.DatasetProcessingJobTaskRepository;
 import com.marketdata.historical.dataset.ProcessingJobType;
 import com.marketdata.historical.dataset.StaleCandlePartitionService;
 import com.marketdata.historical.observability.HistoricalProcessingMetrics;
@@ -12,8 +13,13 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Polls the Flink REST API for every in-flight {@code TIMEFRAME_DERIVATION} job (tracked via
@@ -57,6 +63,7 @@ public class DerivationJobStatusPoller {
     private final DatasetProcessingJobService processingJobService;
     private final FlinkRestClient flinkRestClient;
     private final IcebergSnapshotInspectorClient snapshotInspectorClient;
+    private final DatasetProcessingJobTaskRepository taskRepository;
     private final StalePartitionReprocessingLinkRepository stalePartitionLinkRepository;
     private final StaleCandlePartitionService staleCandlePartitionService;
     private final HistoricalProcessingMetrics metrics;
@@ -66,6 +73,7 @@ public class DerivationJobStatusPoller {
             DatasetProcessingJobService processingJobService,
             FlinkRestClient flinkRestClient,
             IcebergSnapshotInspectorClient snapshotInspectorClient,
+            DatasetProcessingJobTaskRepository taskRepository,
             StalePartitionReprocessingLinkRepository stalePartitionLinkRepository,
             StaleCandlePartitionService staleCandlePartitionService,
             HistoricalProcessingMetrics metrics,
@@ -74,6 +82,7 @@ public class DerivationJobStatusPoller {
         this.processingJobService = processingJobService;
         this.flinkRestClient = flinkRestClient;
         this.snapshotInspectorClient = snapshotInspectorClient;
+        this.taskRepository = taskRepository;
         this.stalePartitionLinkRepository = stalePartitionLinkRepository;
         this.staleCandlePartitionService = staleCandlePartitionService;
         this.metrics = metrics;
@@ -146,17 +155,56 @@ public class DerivationJobStatusPoller {
             return;
         }
 
-        Optional<Long> snapshotId = snapshotInspectorClient.currentSnapshotId();
-        if (snapshotId.isPresent()) {
-            processingJobService.recordProducedSnapshot(job.id(), snapshotId.get());
-        } else {
-            log.warn("Derivation job {} (flinkJobId={}) FINISHED but no Iceberg snapshot could be resolved; "
-                    + "completing without a recorded snapshot id.", job.id(), job.flinkJobId());
+        // Batch 3 / R1.06: operationIds this job's own execution actually wrote NEW Iceberg rows
+        // for (producedCandleCount > 0) -- tasks with a legitimate zero-candle empty result or a
+        // skippedAlreadyCommitted=true result (whose row, if any, was committed by some earlier
+        // job run, possibly before this job's own preSubmissionIcebergSnapshotId baseline) are
+        // deliberately excluded, since bounding the snapshot walk to "after this job's baseline"
+        // would never find evidence for a row committed before it.
+        List<String> operationIdsRequiringConfirmation = verification.resultLines() == null
+                ? List.of()
+                : verification.resultLines().stream()
+                        .filter(r -> r.getProducedCandleCount() > 0 && r.getOperationId() != null)
+                        .map(DerivationTaskResultLine::getOperationId)
+                        .toList();
+
+        if (operationIdsRequiringConfirmation.isEmpty()) {
+            // Either a legacy results file with no operationId field, or every task was a
+            // legitimate empty/already-committed result -- fall back to the pre-R1.06 global
+            // current-snapshot-id recording (best-effort diagnostic only, never required for
+            // completion in this branch since there is nothing new for this job to prove).
+            Optional<Long> snapshotId = snapshotInspectorClient.currentSnapshotId();
+            snapshotId.ifPresentOrElse(
+                    id -> processingJobService.recordProducedSnapshot(job.id(), id),
+                    () -> log.warn("Derivation job {} (flinkJobId={}) FINISHED but no Iceberg snapshot could be "
+                            + "resolved; completing without a recorded snapshot id.", job.id(), job.flinkJobId()));
+            completeJob(job, snapshotId.orElse(null), verification);
+            return;
         }
+
+        Optional<Long> resolvedSnapshotId = snapshotInspectorClient.resolveJobSnapshot(
+                operationIdsRequiringConfirmation, job.preSubmissionIcebergSnapshotId());
+        if (resolvedSnapshotId.isEmpty()) {
+            // Not yet confirmed: either the inspector jar/subprocess is unavailable, or not every
+            // task's output is visible yet in Iceberg (e.g. a slow/async commit). Leave the job
+            // RUNNING for the next scheduled sweep rather than completing without evidence or
+            // failing a job that may simply need another poll cycle -- mirrors the existing
+            // NOT_FOUND handling precedent in pollOne's switch above.
+            log.warn("Derivation job {} (flinkJobId={}) reported FINISHED and {} task(s) require Iceberg "
+                            + "commit confirmation, but no snapshot could yet be resolved covering all of them; "
+                            + "leaving RUNNING for the next poll sweep (if this persists, investigate manually).",
+                    job.id(), job.flinkJobId(), operationIdsRequiringConfirmation.size());
+            return;
+        }
+        processingJobService.recordProducedSnapshot(job.id(), resolvedSnapshotId.get());
+        completeJob(job, resolvedSnapshotId.get(), verification);
+    }
+
+    private void completeJob(DatasetProcessingJob job, Long snapshotId, VerificationOutcome verification) {
         processingJobService.complete(job.id());
         metrics.recordDerivationOutcome("FINISHED");
         log.info("Derivation job {} (flinkJobId={}) completed; producedIcebergSnapshotId={}, {}",
-                job.id(), job.flinkJobId(), snapshotId.orElse(null), verification.reason());
+                job.id(), job.flinkJobId(), snapshotId, verification.reason());
 
         stalePartitionLinkRepository.findByProcessingJobId(job.id()).ifPresent(link -> {
             StaleCandlePartitionService.ReconcileOutcome outcome = staleCandlePartitionService.reconcile(
@@ -167,11 +215,15 @@ public class DerivationJobStatusPoller {
     }
 
     /**
-     * Part 1 residual remediation (item 4): confirms {@code FINISHED} reflects this job's own
-     * complete, committed output using the job-specific results file, not a global Iceberg
-     * snapshot-id diff. A missing/unreadable file, a line count that does not match {@code
-     * expected_task_count}, or any line reporting an error all fail verification; a legitimate
-     * all-success-zero-candles file passes.
+     * Part 1 residual remediation (item 4), extended by Batch 3 / R1.09: confirms {@code
+     * FINISHED} reflects this job's own complete, committed output using the job-specific
+     * results file, not a global Iceberg snapshot-id diff. Blank lines are filtered out BEFORE
+     * any count-based check (a results file with trailing blank lines must never be mistaken for
+     * an incomplete/oversized output). When expected task identities were recorded at submission
+     * time (R1.09, {@code dataset_processing_job_tasks}), reconciliation is by exact identity
+     * (detecting missing, unexpected, and duplicate task identities) rather than by a coincidental
+     * line-count match; jobs submitted before that mechanism existed fall back to the legacy
+     * count-only check.
      */
     private VerificationOutcome verifyOutputCommitted(DatasetProcessingJob job) {
         String resultsFilePath = job.resultsFilePath();
@@ -183,37 +235,35 @@ public class DerivationJobStatusPoller {
         }
 
         java.nio.file.Path path = java.nio.file.Path.of(resultsFilePath);
-        List<String> lines;
+        List<String> rawLines;
         try {
             if (!java.nio.file.Files.exists(path)) {
                 return VerificationOutcome.failed("results file " + resultsFilePath + " does not exist "
                         + "(Flink reported FINISHED but never wrote job-specific output evidence)");
             }
-            lines = java.nio.file.Files.readAllLines(path, java.nio.charset.StandardCharsets.UTF_8);
+            rawLines = java.nio.file.Files.readAllLines(path, java.nio.charset.StandardCharsets.UTF_8);
         } catch (IOException e) {
             return VerificationOutcome.failed("results file " + resultsFilePath + " could not be read: "
                     + e.getMessage());
         }
 
-        Integer expected = job.expectedTaskCount();
-        if (expected != null && lines.size() != expected) {
-            return VerificationOutcome.failed("results file " + resultsFilePath + " has " + lines.size()
-                    + " line(s) but " + expected + " task(s) were submitted (incomplete output)");
-        }
+        // R1.09 fix: filter blanks BEFORE any count-based comparison, for both the identity and
+        // legacy count-only reconciliation paths below.
+        List<String> nonBlankLines = rawLines.stream().filter(line -> !line.isBlank()).toList();
 
-        List<String> errors = new java.util.ArrayList<>();
-        int totalProduced = 0;
-        for (String line : lines) {
-            if (line.isBlank()) {
-                continue;
-            }
-            DerivationTaskResultLine result;
+        List<DerivationTaskResultLine> results = new ArrayList<>();
+        for (String line : nonBlankLines) {
             try {
-                result = objectMapper.readValue(line, DerivationTaskResultLine.class);
+                results.add(objectMapper.readValue(line, DerivationTaskResultLine.class));
             } catch (IOException e) {
                 return VerificationOutcome.failed("results file " + resultsFilePath
                         + " contains an unparseable line: " + e.getMessage());
             }
+        }
+
+        List<String> errors = new ArrayList<>();
+        int totalProduced = 0;
+        for (DerivationTaskResultLine result : results) {
             if (result.isFailure()) {
                 errors.add(result.getCanonicalInstrumentId() + "/" + result.getTradingDate() + ": "
                         + result.getErrorMessage());
@@ -221,20 +271,87 @@ public class DerivationJobStatusPoller {
             totalProduced += result.getProducedCandleCount();
         }
         if (!errors.isEmpty()) {
-            return VerificationOutcome.failed(errors.size() + " of " + lines.size()
+            return VerificationOutcome.failed(errors.size() + " of " + results.size()
                     + " task(s) reported an error: " + String.join("; ", errors));
         }
-        return VerificationOutcome.committed(lines.size() + " task(s) verified via resultsFile="
-                + resultsFilePath + " (totalProducedCandles=" + totalProduced + ")");
+
+        List<DatasetProcessingJobTaskRepository.ExpectedTask> expectedTasks = taskRepository.findExpectedTasks(job.id());
+        if (!expectedTasks.isEmpty()) {
+            Optional<String> identityFailure = reconcileByIdentity(expectedTasks, results);
+            if (identityFailure.isPresent()) {
+                return VerificationOutcome.failed("results file " + resultsFilePath + " " + identityFailure.get());
+            }
+        } else {
+            Integer expected = job.expectedTaskCount();
+            if (expected != null && nonBlankLines.size() != expected) {
+                return VerificationOutcome.failed("results file " + resultsFilePath + " has " + nonBlankLines.size()
+                        + " line(s) but " + expected + " task(s) were submitted (incomplete output)");
+            }
+        }
+
+        return VerificationOutcome.committed(results.size() + " task(s) verified via resultsFile="
+                + resultsFilePath + " (totalProducedCandles=" + totalProduced + ")", results);
     }
 
-    private record VerificationOutcome(boolean committed, String reason) {
-        static VerificationOutcome committed(String reason) {
-            return new VerificationOutcome(true, reason);
+    /**
+     * Batch 3 / R1.09: reconciles the exact set of task identities actually reported in the
+     * results file against the exact set recorded as expected at submission time, returning a
+     * descriptive failure reason for the first problem class found (missing, duplicate, then
+     * unexpected/unidentifiable), or empty if every expected identity appears in the results file
+     * exactly once.
+     */
+    private static Optional<String> reconcileByIdentity(
+            List<DatasetProcessingJobTaskRepository.ExpectedTask> expectedTasks, List<DerivationTaskResultLine> results) {
+        Set<String> expectedIds = new HashSet<>();
+        for (DatasetProcessingJobTaskRepository.ExpectedTask task : expectedTasks) {
+            expectedIds.add(task.operationId());
+        }
+
+        Map<String, Integer> actualCounts = new HashMap<>();
+        int unidentifiable = 0;
+        for (DerivationTaskResultLine result : results) {
+            String operationId = result.getOperationId();
+            if (operationId == null) {
+                unidentifiable++;
+                continue;
+            }
+            actualCounts.merge(operationId, 1, Integer::sum);
+        }
+        if (unidentifiable > 0) {
+            return Optional.of("contains " + unidentifiable + " line(s) with no operationId recorded, but "
+                    + expectedTasks.size() + " expected task identities are on record for this job (cannot "
+                    + "reconcile by identity)");
+        }
+
+        List<String> missing = expectedIds.stream().filter(id -> !actualCounts.containsKey(id)).sorted().toList();
+        if (!missing.isEmpty()) {
+            return Optional.of("is missing " + missing.size() + " expected task(s): " + String.join(", ", missing));
+        }
+        List<String> unexpected = actualCounts.keySet().stream().filter(id -> !expectedIds.contains(id)).sorted().toList();
+        if (!unexpected.isEmpty()) {
+            return Optional.of("contains " + unexpected.size() + " unexpected task(s) not recorded as submitted: "
+                    + String.join(", ", unexpected));
+        }
+        List<String> duplicated = actualCounts.entrySet().stream()
+                .filter(e -> e.getValue() > 1)
+                .map(Map.Entry::getKey)
+                .sorted()
+                .toList();
+        if (!duplicated.isEmpty()) {
+            return Optional.of("contains " + duplicated.size() + " duplicated task result(s): "
+                    + String.join(", ", duplicated));
+        }
+        return Optional.empty();
+    }
+
+    private record VerificationOutcome(boolean committed, String reason, List<DerivationTaskResultLine> resultLines) {
+        static VerificationOutcome committed(String reason, List<DerivationTaskResultLine> resultLines) {
+            return new VerificationOutcome(true, reason, resultLines);
         }
 
         static VerificationOutcome failed(String reason) {
-            return new VerificationOutcome(false, reason);
+            return new VerificationOutcome(false, reason, null);
         }
     }
 }
+

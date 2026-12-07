@@ -196,7 +196,7 @@ public class DatasetManifestService {
         );
         MissingDataEvaluation missingData = missingDataSummary(job);
         ArchivePublicationCounts archivePublicationCounts = archivePublicationCounts(job);
-        IcebergArchiveCommitStatus icebergArchiveCommitStatus = icebergArchiveCommitStatus(job);
+        IcebergArchiveCommitStatus icebergArchiveCommitStatus = icebergArchiveCommitStatus(job, archivePublicationCounts);
 
         return new DatasetManifest(
                 DatasetManifest.datasetIdFor(job.instrumentToken(), job.interval(), job.startTime(), job.endTime()),
@@ -442,20 +442,42 @@ public class DatasetManifestService {
     }
 
     /**
-     * Part 1 residual remediation (item 3 / KI-41): verifies whether this job's candles have
-     * actually been committed to the data-lake Iceberg table, via a bounded subprocess
-     * invocation (see {@link IcebergSnapshotInspectorClient}). Never fabricates {@code
-     * COMMITTED}: an unwired collaborator or a failed/unavailable verification both yield {@link
-     * IcebergArchiveCommitStatus#UNKNOWN}, which {@link DatasetManifestEventFactory} treats the
-     * same as {@code NOT_COMMITTED} for {@code DATASET_READY} gating.
+     * Part 1 residual remediation (item 3 / KI-41), extended by Batch 3 / R1.01+R1.02: verifies
+     * whether this job's candles have actually been committed to the data-lake Iceberg table,
+     * via a bounded subprocess invocation (see {@link IcebergSnapshotInspectorClient}), and that
+     * the <em>complete</em> set of distinct expected observations has landed -- not merely that
+     * at least one row exists. Never fabricates {@code COMMITTED}: an unwired collaborator, a
+     * failed/unavailable verification, or an Iceberg row count that cannot be confirmed to cover
+     * every distinct Kafka-confirmed observation all yield a non-{@code COMMITTED} result, which
+     * {@link DatasetManifestEventFactory} treats as "not yet safe to declare DATASET_READY".
+     *
+     * <p><b>Scope boundary (R1.14/R1.02):</b> {@code counts.confirmed()} proves Kafka archive-topic
+     * publication only, not Iceberg persistence -- it is used here purely as the best available
+     * count of distinct observations this job is expected to have archived, against which the
+     * genuinely-committed Iceberg row count is reconciled. A duplicate committed Iceberg row (from
+     * a retried archival publish that also replayed into the table) cannot compensate for a
+     * different, still-missing observation, because {@code countJobCommittedRows} counts distinct
+     * {@code record_id} values, not raw rows.</p>
      */
-    private IcebergArchiveCommitStatus icebergArchiveCommitStatus(BackfillJobProgress job) {
+    private IcebergArchiveCommitStatus icebergArchiveCommitStatus(BackfillJobProgress job, ArchivePublicationCounts counts) {
         if (icebergSnapshotInspectorClient == null) {
             return IcebergArchiveCommitStatus.UNKNOWN;
         }
-        return icebergSnapshotInspectorClient.verifyJobCommitted(job.jobId().toString())
-                .map(committed -> committed ? IcebergArchiveCommitStatus.COMMITTED : IcebergArchiveCommitStatus.NOT_COMMITTED)
-                .orElse(IcebergArchiveCommitStatus.UNKNOWN);
+        Optional<Long> committedRowCount = icebergSnapshotInspectorClient.countJobCommittedRows(job.jobId().toString());
+        if (committedRowCount.isEmpty()) {
+            return IcebergArchiveCommitStatus.UNKNOWN;
+        }
+        long committed = committedRowCount.get();
+        if (committed == 0) {
+            return IcebergArchiveCommitStatus.NOT_COMMITTED;
+        }
+        if (counts != null && counts.confirmed() > 0 && committed < counts.confirmed()) {
+            log.warn("Job {} has {} Kafka-confirmed archive publication(s) but only {} distinct row(s) "
+                            + "actually committed to Iceberg; archival coverage is incomplete, not merely unverified.",
+                    job.jobId(), counts.confirmed(), committed);
+            return IcebergArchiveCommitStatus.NOT_COMMITTED;
+        }
+        return IcebergArchiveCommitStatus.COMMITTED;
     }
 
     /**

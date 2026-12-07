@@ -27,6 +27,8 @@ services:
       MARKETDATA_PERSISTENCE_EMERGENCY_SPOOL_DIR: /var/spool/marketdata/ticks-emergency
       MARKETDATA_PUBLISHING_FALLBACK_SPOOL_DIR: /tmp/marketdata-spool
       MARKETDATA_ARCHIVE_STAGING_DIR: /tmp/marketdata-archive
+      MARKETDATA_HISTORICAL_DERIVATION_FLINK_RESULTS_DIR: /var/flink-derivation-results
+      MARKETDATA_HISTORICAL_DERIVATION_FLINK_REST_BASE_URL: http://flink-jobmanager:8081
     volumes:
       - "C:/Users/vshls/workspace/market-platform-logs/s1:/var/log/market-data"
       - tick-spool-data:/var/spool/marketdata/ticks
@@ -35,6 +37,7 @@ services:
       - tick-emergency-spool-data:/app/var/spool/ticks-emergency
       - kafka-spool-data:/tmp/marketdata-spool
       - archive-staging-data:/tmp/marketdata-archive
+      - flink-derivation-results-data:/var/flink-derivation-results
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,6 +45,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      flink-derivation-results-dir-init:
+        condition: service_completed_successfully
     develop:
       watch:
         - action: rebuild
@@ -149,6 +154,22 @@ services:
       - flink-checkpoint-data:/opt/flink/checkpoints
     restart: "no"
 
+  # Batch 3 / R1.08: the derivation job's per-task results file (read back by
+  # DerivationJobStatusPoller/DerivationOrchestrationService in the `app` container to confirm
+  # FINISHED job output, see DerivationResultFileSink in flink-datalake) is written by the Flink
+  # session cluster's taskmanager, not by `app` itself. Before this shared named volume, each
+  # container had its own independent filesystem at the configured results-dir path, so the app
+  # could never actually see the file Flink wrote -- this one-shot init mirrors
+  # flink-checkpoint-dir-init exactly, fixing ownership once per volume lifetime so the
+  # unprivileged "flink" user can create/write result files in it.
+  flink-derivation-results-dir-init:
+    image: flink:1.20.5-scala_2.12-java17
+    user: root
+    entrypoint: ["sh", "-c", "chown -R flink:flink /var/flink-derivation-results"]
+    volumes:
+      - flink-derivation-results-data:/var/flink-derivation-results
+    restart: "no"
+
   flink-jobmanager:
     image: flink:1.20.5-scala_2.12-java17
     command: jobmanager
@@ -168,8 +189,11 @@ services:
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     volumes:
       - flink-checkpoint-data:/opt/flink/checkpoints
+      - flink-derivation-results-data:/var/flink-derivation-results
     depends_on:
       flink-checkpoint-dir-init:
+        condition: service_completed_successfully
+      flink-derivation-results-dir-init:
         condition: service_completed_successfully
       kafka:
         condition: service_healthy
@@ -191,8 +215,12 @@ services:
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     volumes:
       - flink-checkpoint-data:/opt/flink/checkpoints
+      - flink-derivation-results-data:/var/flink-derivation-results
     depends_on:
-      - flink-jobmanager
+      flink-jobmanager:
+        condition: service_started
+      flink-derivation-results-dir-init:
+        condition: service_completed_successfully
 
   # One-shot job submitter: runs `flink run` against the already-shaded jar and
   # exits once the job is accepted by the JobManager (it does not run the job
@@ -252,3 +280,4 @@ volumes:
   garage-meta-data:
   garage-object-data:
   flink-checkpoint-data:
+  flink-derivation-results-data:

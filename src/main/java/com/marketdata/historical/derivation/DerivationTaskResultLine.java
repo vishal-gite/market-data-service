@@ -18,6 +18,7 @@ public final class DerivationTaskResultLine {
 
     private String canonicalInstrumentId;
     private String tradingDate;
+    private String operationId;
     private int producedCandleCount;
     private int partialCandleCount;
     private int missingBucketCount;
@@ -38,6 +39,19 @@ public final class DerivationTaskResultLine {
 
     public void setTradingDate(String tradingDate) {
         this.tradingDate = tradingDate;
+    }
+
+    /**
+     * Batch 3 / R1.06+R1.09: the producing task's deterministic operation id (absent on result
+     * lines written before this field existed -- {@code null} must be treated as "no reliable
+     * identity available for this line", never defaulted to an empty string).
+     */
+    public String getOperationId() {
+        return operationId;
+    }
+
+    public void setOperationId(String operationId) {
+        this.operationId = operationId;
     }
 
     public int getProducedCandleCount() {

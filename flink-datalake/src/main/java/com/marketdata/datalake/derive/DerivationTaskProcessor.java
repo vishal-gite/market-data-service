@@ -46,7 +46,7 @@ public final class DerivationTaskProcessor {
                 log.info("DerivationTaskProcessor: task {} already committed (operationId={}); skipping re-derivation.",
                         task, task.operationId());
                 return DerivationTaskResult.success(task.getCanonicalInstrumentId(), task.getTradingDate(),
-                        0, 0, 0, true);
+                        task.operationId(), 0, 0, 0, true);
             }
 
             List<Record> scanned = scanOneMinuteCandles(table, task, pinnedSnapshotId);
@@ -79,17 +79,17 @@ public final class DerivationTaskProcessor {
                 log.info("DerivationTaskProcessor: task {} produced zero candles (no authoritative 1m input in "
                         + "session window); nothing to publish.", task);
                 return DerivationTaskResult.success(task.getCanonicalInstrumentId(), task.getTradingDate(),
-                        0, totalPartial, totalMissing, false);
+                        task.operationId(), 0, totalPartial, totalMissing, false);
             }
 
             IcebergRowDeltaWriter.replace(table, outputRows, task.operationId());
 
             return DerivationTaskResult.success(task.getCanonicalInstrumentId(), task.getTradingDate(),
-                    outputRows.size(), totalPartial, totalMissing, false);
+                    task.operationId(), outputRows.size(), totalPartial, totalMissing, false);
         } catch (RuntimeException e) {
             log.error("DerivationTaskProcessor: task {} failed", task, e);
             return DerivationTaskResult.failure(task.getCanonicalInstrumentId(), task.getTradingDate(),
-                    e.getClass().getSimpleName() + ": " + e.getMessage());
+                    task.operationId(), e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 

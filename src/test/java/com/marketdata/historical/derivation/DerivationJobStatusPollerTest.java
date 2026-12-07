@@ -3,6 +3,7 @@ package com.marketdata.historical.derivation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.marketdata.historical.dataset.DatasetProcessingJob;
 import com.marketdata.historical.dataset.DatasetProcessingJobService;
+import com.marketdata.historical.dataset.DatasetProcessingJobTaskRepository;
 import com.marketdata.historical.dataset.ProcessingJobStatus;
 import com.marketdata.historical.dataset.ProcessingJobType;
 import com.marketdata.historical.dataset.StaleCandlePartitionService;
@@ -46,10 +47,11 @@ class DerivationJobStatusPollerTest {
             mock(StalePartitionReprocessingLinkRepository.class);
     private final StaleCandlePartitionService staleCandlePartitionService = mock(StaleCandlePartitionService.class);
     private final HistoricalProcessingMetrics metrics = mock(HistoricalProcessingMetrics.class);
+    private final DatasetProcessingJobTaskRepository taskRepository = mock(DatasetProcessingJobTaskRepository.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final DerivationJobStatusPoller poller = new DerivationJobStatusPoller(
-            processingJobService, flinkRestClient, snapshotInspectorClient, stalePartitionLinkRepository,
-            staleCandlePartitionService, metrics, objectMapper);
+            processingJobService, flinkRestClient, snapshotInspectorClient, taskRepository,
+            stalePartitionLinkRepository, staleCandlePartitionService, metrics, objectMapper);
 
     private final List<Path> tempFiles = new ArrayList<>();
 
@@ -89,6 +91,18 @@ class DerivationJobStatusPollerTest {
                 + "\"producedCandleCount\":0,\"partialCandleCount\":0,"
                 + "\"missingBucketCount\":0,\"skippedAlreadyCommitted\":false,\"errorMessage\":\""
                 + errorMessage + "\"}";
+    }
+
+    private static String successLineWithOperationId(String instrumentId, int producedCandleCount, String operationId) {
+        return "{\"canonicalInstrumentId\":\"" + instrumentId + "\",\"tradingDate\":\"2024-06-10\","
+                + "\"operationId\":\"" + operationId + "\",\"producedCandleCount\":" + producedCandleCount
+                + ",\"partialCandleCount\":0,\"missingBucketCount\":0,\"skippedAlreadyCommitted\":false,"
+                + "\"errorMessage\":null}";
+    }
+
+    private static DatasetProcessingJobTaskRepository.ExpectedTask expectedTask(String operationId) {
+        return new DatasetProcessingJobTaskRepository.ExpectedTask(
+                operationId, "NSE:RELIANCE", LocalDate.of(2024, 6, 10));
     }
 
     @Test
@@ -302,5 +316,139 @@ class DerivationJobStatusPollerTest {
 
         verify(processingJobService).complete(succeeding);
         verify(processingJobService, never()).fail(eq(failingPoll), anyString());
+    }
+
+    // --- Batch 3 / R1.06 + R1.09 tests ---
+
+    @Test
+    void onFinishedWithExpectedTasksUsesResolveJobSnapshotInsteadOfCurrentSnapshotId() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        Path results = resultsFile(successLineWithOperationId("NSE:RELIANCE", 5, operationId));
+        DatasetProcessingJob running = job(id, "flink-1", 1, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(expectedTask(operationId)));
+        when(snapshotInspectorClient.resolveJobSnapshot(eq(List.of(operationId)), any()))
+                .thenReturn(Optional.of(777L));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService).recordProducedSnapshot(id, 777L);
+        verify(processingJobService).complete(id);
+        verify(snapshotInspectorClient, never()).currentSnapshotId();
+    }
+
+    @Test
+    void onFinishedLeavesJobRunningWhenResolveJobSnapshotFindsNoCoveringSnapshotYet() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        Path results = resultsFile(successLineWithOperationId("NSE:RELIANCE", 5, operationId));
+        DatasetProcessingJob running = job(id, "flink-1", 1, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(expectedTask(operationId)));
+        when(snapshotInspectorClient.resolveJobSnapshot(eq(List.of(operationId)), any()))
+                .thenReturn(Optional.empty());
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService, never()).complete(id);
+        verify(processingJobService, never()).fail(eq(id), anyString());
+        verify(processingJobService, never()).recordProducedSnapshot(eq(id), anyLong());
+    }
+
+    @Test
+    void onFinishedWithZeroCandleAndSkippedTasksFallsBackToCurrentSnapshotIdWithoutResolvingJobSnapshot() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        Path results = resultsFile(successLineWithOperationId("NSE:RELIANCE", 0, operationId));
+        DatasetProcessingJob running = job(id, "flink-1", 1, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(expectedTask(operationId)));
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(Optional.of(555L));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService).recordProducedSnapshot(id, 555L);
+        verify(processingJobService).complete(id);
+        verify(snapshotInspectorClient, never()).resolveJobSnapshot(any(), any());
+    }
+
+    @Test
+    void onFinishedWithIdentityReconciliationMissingExpectedTaskIsMarkedFailedNotCompleted() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        Path results = resultsFile(successLineWithOperationId("NSE:RELIANCE", 5, operationId));
+        DatasetProcessingJob running = job(id, "flink-1", 2, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(
+                expectedTask(operationId), expectedTask("derive:NSE:TCS:2024-06-10:1m,5m")));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService, never()).complete(id);
+        verify(processingJobService).fail(eq(id), anyString());
+    }
+
+    @Test
+    void onFinishedWithIdentityReconciliationUnexpectedTaskIsMarkedFailedNotCompleted() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        String unexpectedId = "derive:NSE:TCS:2024-06-10:1m,5m";
+        Path results = resultsFile(
+                successLineWithOperationId("NSE:RELIANCE", 5, operationId),
+                successLineWithOperationId("NSE:TCS", 5, unexpectedId));
+        DatasetProcessingJob running = job(id, "flink-1", 2, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(expectedTask(operationId)));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService, never()).complete(id);
+        verify(processingJobService).fail(eq(id), anyString());
+    }
+
+    @Test
+    void onFinishedWithIdentityReconciliationDuplicateTaskResultIsMarkedFailedNotCompleted() throws Exception {
+        UUID id = UUID.randomUUID();
+        String operationId = "derive:NSE:RELIANCE:2024-06-10:1m,5m";
+        Path results = resultsFile(
+                successLineWithOperationId("NSE:RELIANCE", 5, operationId),
+                successLineWithOperationId("NSE:RELIANCE", 5, operationId));
+        DatasetProcessingJob running = job(id, "flink-1", 2, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(taskRepository.findExpectedTasks(id)).thenReturn(List.of(expectedTask(operationId)));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService, never()).complete(id);
+        verify(processingJobService).fail(eq(id), anyString());
+    }
+
+    @Test
+    void onFinishedWithTrailingBlankLinesIsNotMistakenForIncompleteOutput() throws Exception {
+        UUID id = UUID.randomUUID();
+        Path results = resultsFile(successLine("NSE:RELIANCE", 5), "", "   ");
+        DatasetProcessingJob running = job(id, "flink-1", 1, results.toString());
+        when(processingJobService.findRunningWithFlinkJobId(ProcessingJobType.TIMEFRAME_DERIVATION))
+                .thenReturn(List.of(running));
+        when(flinkRestClient.pollStatus("flink-1")).thenReturn(FlinkJobState.FINISHED);
+        when(snapshotInspectorClient.currentSnapshotId()).thenReturn(Optional.of(555L));
+
+        poller.pollRunningDerivationJobs();
+
+        verify(processingJobService).complete(id);
+        verify(processingJobService, never()).fail(eq(id), anyString());
     }
 }

@@ -12,6 +12,7 @@ import com.marketdata.historical.model.BackfillChunkFailure;
 import com.marketdata.historical.model.BackfillJobProgress;
 import com.marketdata.historical.model.BackfillJobState;
 import com.marketdata.historical.model.HistoricalInterval;
+import com.marketdata.historical.derivation.IcebergSnapshotInspectorClient;
 import com.marketdata.historical.repository.HistoricalBackfillRepository;
 import com.marketdata.instrument.canonical.CanonicalInstrumentMappingService;
 import com.marketdata.instrument.canonical.MappingCoverageResult;
@@ -429,5 +430,90 @@ class DatasetManifestServiceTest {
         DatasetManifest manifest = wiredService.buildManifest(jobId);
 
         assertEquals(null, manifest.archivePublicationCounts());
+    }
+
+    // --- Batch 3 / R1.02: archival coverage reconciliation (distinct-row count vs. Kafka-confirmed count) ---
+
+    @Test
+    void icebergArchiveCommitStatusIsCommittedWhenDistinctRowCountCoversAllConfirmedPublications() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        com.marketdata.historical.archive.HistoricalArchivePublicationTracker tracker =
+                mock(com.marketdata.historical.archive.HistoricalArchivePublicationTracker.class);
+        IcebergSnapshotInspectorClient inspectorClient = mock(IcebergSnapshotInspectorClient.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, null, null, tracker, inspectorClient);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
+        when(tracker.findCounts(jobId)).thenReturn(Optional.of(
+                new com.marketdata.historical.repository.ArchivePublicationCounts(10, 8, 2)));
+        when(inspectorClient.countJobCommittedRows(jobId.toString())).thenReturn(Optional.of(8L));
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(IcebergArchiveCommitStatus.COMMITTED, manifest.icebergArchiveCommitStatus());
+    }
+
+    @Test
+    void icebergArchiveCommitStatusIsNotCommittedWhenDistinctRowCountFallsShortOfConfirmedPublications() {
+        // R1.02 regression guard: at least one row existing must not be mistaken for complete
+        // coverage -- a duplicate committed row cannot compensate for a different missing one.
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        com.marketdata.historical.archive.HistoricalArchivePublicationTracker tracker =
+                mock(com.marketdata.historical.archive.HistoricalArchivePublicationTracker.class);
+        IcebergSnapshotInspectorClient inspectorClient = mock(IcebergSnapshotInspectorClient.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, null, null, tracker, inspectorClient);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
+        when(tracker.findCounts(jobId)).thenReturn(Optional.of(
+                new com.marketdata.historical.repository.ArchivePublicationCounts(10, 8, 2)));
+        // Only 5 distinct rows actually visible in Iceberg despite 8 Kafka-confirmed publications.
+        when(inspectorClient.countJobCommittedRows(jobId.toString())).thenReturn(Optional.of(5L));
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(IcebergArchiveCommitStatus.NOT_COMMITTED, manifest.icebergArchiveCommitStatus());
+    }
+
+    @Test
+    void icebergArchiveCommitStatusIsUnknownWhenInspectorCannotBeInvoked() {
+        UUID jobId = UUID.randomUUID();
+        Instant from = Instant.parse("2025-01-01T03:45:00Z");
+        Instant to = Instant.parse("2025-01-02T10:00:00Z");
+        IcebergSnapshotInspectorClient inspectorClient = mock(IcebergSnapshotInspectorClient.class);
+        DatasetManifestService wiredService = new DatasetManifestService(
+                repository, canonicalMappingService, properties, null, null, null, null, inspectorClient);
+        when(properties.provider()).thenReturn(provider);
+        when(provider.historicalSelection()).thenReturn("kite");
+        when(repository.findJobById(jobId)).thenReturn(Optional.of(new BackfillJobProgress(
+                jobId, 256265L, "NIFTY", false, HistoricalInterval.MINUTE, from, to,
+                10, 10, 1000L, BackfillJobState.COMPLETED, null, from, to, "KITE"
+        )));
+        when(repository.findFailedChunks(jobId)).thenReturn(List.<BackfillChunkFailure>of());
+        when(canonicalMappingService.resolveMappingCoverage(eq(ProviderName.KITE), eq("256265"), any(Instant.class), any(Instant.class)))
+                .thenReturn(MappingCoverageResult.noMapping());
+        when(inspectorClient.countJobCommittedRows(jobId.toString())).thenReturn(Optional.empty());
+
+        DatasetManifest manifest = wiredService.buildManifest(jobId);
+
+        assertEquals(IcebergArchiveCommitStatus.UNKNOWN, manifest.icebergArchiveCommitStatus());
     }
 }

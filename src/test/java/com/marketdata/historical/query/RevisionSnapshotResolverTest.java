@@ -77,13 +77,16 @@ class RevisionSnapshotResolverTest {
     }
 
     @Test
-    void resolvesTheSoleSnapshotIdWithoutInvokingTheInspectorWhenOnlyOneSourceJobContributes() {
+    void resolvesTheSoleSnapshotIdViaTheInspectorWhenOnlyOneSourceJobContributes() {
+        // Batch 3 / R1.05: even a single candidate must now be routed through the inspector so an
+        // expired/missing pin fails loudly at resolution time rather than resolving silently.
         when(revisionRepository.findById(revisionId)).thenReturn(Optional.of(publishedRevision()));
         when(constituentRepository.findByRevision(revisionId)).thenReturn(
                 List.of(constituent(LocalDate.of(2024, 1, 2))));
         when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
                 new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
                         ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L, null, null, null, null)));
+        when(snapshotInspectorClient.resolveLatest(List.of(777L))).thenReturn(Optional.of(777L));
 
         RevisionSnapshotResolver.Resolution resolution = resolver.resolve(
                 datasetId, revisionId, instrumentId, "1m",
@@ -92,7 +95,26 @@ class RevisionSnapshotResolverTest {
         assertThat(resolution.isEmpty()).isFalse();
         assertThat(resolution.pinnedSnapshotId()).isEqualTo(777L);
         assertThat(resolution.matchingConstituents()).hasSize(1);
-        org.mockito.Mockito.verifyNoInteractions(snapshotInspectorClient);
+    }
+
+    @Test
+    void failsLoudlyWhenTheSoleCandidateSnapshotNoLongerExists() {
+        // Batch 3 / R1.05: simulates a pinned snapshot expired by IcebergCompactionJob's
+        // ExpireSnapshots maintenance task — the inspector reports it cannot confirm the pin, and
+        // this must surface as an explicit failure, never a silently-substituted result.
+        when(revisionRepository.findById(revisionId)).thenReturn(Optional.of(publishedRevision()));
+        when(constituentRepository.findByRevision(revisionId)).thenReturn(
+                List.of(constituent(LocalDate.of(2024, 1, 2))));
+        when(processingJobRepository.findById(sourceJobId)).thenReturn(Optional.of(
+                new DatasetProcessingJob(sourceJobId, ProcessingJobType.TIMEFRAME_DERIVATION, datasetId,
+                        ProcessingJobStatus.COMPLETED, "key", Instant.now(), Instant.now(), null, "flink-1", 777L, null, null, null, null)));
+        when(snapshotInspectorClient.resolveLatest(List.of(777L))).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> resolver.resolve(
+                datasetId, revisionId, instrumentId, "1m",
+                Instant.parse("2024-01-02T00:00:00Z"), Instant.parse("2024-01-03T00:00:00Z")))
+                .isInstanceOf(IcebergQueryFailedException.class)
+                .hasMessageContaining("777");
     }
 
     @Test

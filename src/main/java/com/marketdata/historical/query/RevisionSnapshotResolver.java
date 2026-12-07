@@ -106,11 +106,16 @@ public class RevisionSnapshotResolver {
      * table's actual ancestry) is resolved via {@link IcebergSnapshotInspectorClient#resolveLatest}
      * using Iceberg's real {@code sequenceNumber()} ordering — raw numeric snapshot-id
      * comparison was previously used here but is not a valid ordering primitive: Iceberg assigns
-     * snapshot ids essentially at random, with no monotonicity guarantee whatsoever. When only a
-     * single distinct candidate exists (the common case), the subprocess call is skipped
-     * entirely as an optimization. If resolution genuinely fails (subprocess unavailable, a
-     * candidate expired by maintenance, etc.), this fails loudly via {@link
-     * IcebergQueryFailedException} rather than silently falling back to numeric comparison.</p>
+     * snapshot ids essentially at random, with no monotonicity guarantee whatsoever.</p>
+     *
+     * <p><b>Batch 3 / R1.05 fix</b>: a single distinct candidate previously returned directly,
+     * without ever confirming the snapshot still exists in the table — if {@code
+     * IcebergCompactionJob}'s (opt-in) {@code ExpireSnapshots} maintenance had since expired it,
+     * this would silently hand back a pin that no longer resolves to anything, deferring failure
+     * to whichever downstream subprocess happened to dereference it. Every candidate count,
+     * including one, is now routed through {@link IcebergSnapshotInspectorClient#resolveLatest},
+     * which always verifies the candidate(s) still exist in the table and fails loudly (empty
+     * result here, surfaced below as {@link IcebergQueryFailedException}) otherwise.</p>
      */
     private Long resolvePinnedSnapshotId(UUID revisionId, List<ResearchDatasetConstituent> constituents) {
         Set<UUID> sourceJobIds = constituents.stream()
@@ -131,16 +136,13 @@ public class RevisionSnapshotResolver {
             candidateSnapshotIds.add(job.producedIcebergSnapshotId());
         }
 
-        if (candidateSnapshotIds.size() == 1) {
-            return candidateSnapshotIds.iterator().next();
-        }
-
         return snapshotInspectorClient.resolveLatest(List.copyOf(candidateSnapshotIds))
                 .orElseThrow(() -> new IcebergQueryFailedException(
                         "Revision " + revisionId + " is backed by " + candidateSnapshotIds.size()
-                                + " distinct source-job snapshot ids " + candidateSnapshotIds
-                                + " and the Iceberg snapshot inspector could not resolve which is "
-                                + "genuinely latest; refusing to guess via numeric comparison."));
+                                + " distinct source-job snapshot id(s) " + candidateSnapshotIds
+                                + " and the Iceberg snapshot inspector could not confirm a trustworthy pin "
+                                + "(missing/expired snapshot, or ambiguous latest-resolution failure); "
+                                + "refusing to guess or silently substitute the table's current data."));
     }
 
     /** @param matchingConstituents empty if nothing in the revision matches the requested scope */

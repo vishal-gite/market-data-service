@@ -10,6 +10,7 @@ public final class DerivationTaskResult implements Serializable {
 
     private String canonicalInstrumentId;
     private String tradingDate;
+    private String operationId;
     private int producedCandleCount;
     private int partialCandleCount;
     private int missingBucketCount;
@@ -21,11 +22,12 @@ public final class DerivationTaskResult implements Serializable {
     }
 
     public static DerivationTaskResult success(
-            String canonicalInstrumentId, String tradingDate, int producedCandleCount,
+            String canonicalInstrumentId, String tradingDate, String operationId, int producedCandleCount,
             int partialCandleCount, int missingBucketCount, boolean skippedAlreadyCommitted) {
         DerivationTaskResult r = new DerivationTaskResult();
         r.canonicalInstrumentId = canonicalInstrumentId;
         r.tradingDate = tradingDate;
+        r.operationId = operationId;
         r.producedCandleCount = producedCandleCount;
         r.partialCandleCount = partialCandleCount;
         r.missingBucketCount = missingBucketCount;
@@ -33,10 +35,12 @@ public final class DerivationTaskResult implements Serializable {
         return r;
     }
 
-    public static DerivationTaskResult failure(String canonicalInstrumentId, String tradingDate, String errorMessage) {
+    public static DerivationTaskResult failure(
+            String canonicalInstrumentId, String tradingDate, String operationId, String errorMessage) {
         DerivationTaskResult r = new DerivationTaskResult();
         r.canonicalInstrumentId = canonicalInstrumentId;
         r.tradingDate = tradingDate;
+        r.operationId = operationId;
         r.errorMessage = Objects.requireNonNull(errorMessage);
         return r;
     }
@@ -59,6 +63,21 @@ public final class DerivationTaskResult implements Serializable {
 
     public void setTradingDate(String tradingDate) {
         this.tradingDate = tradingDate;
+    }
+
+    /**
+     * Batch 3 / R1.06+R1.09: the task's deterministic {@link DerivationTaskSpec#operationId()},
+     * carried through to the results file so the Spring-side poller can reconcile actual output
+     * (this field) against expected task identities, and so job-specific Iceberg snapshot
+     * resolution ({@code SnapshotInspector#resolveJobSnapshot}) can filter on the exact {@code
+     * source_job_id} values this job actually wrote, rather than reconstructing them from parts.
+     */
+    public String getOperationId() {
+        return operationId;
+    }
+
+    public void setOperationId(String operationId) {
+        this.operationId = operationId;
     }
 
     public int getProducedCandleCount() {

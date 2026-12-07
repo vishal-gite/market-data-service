@@ -219,33 +219,34 @@ class FlinkRestClientTest {
                         + "{\"jid\":\"job-b\",\"name\":\"dataset-derivation-xyz\"}]}"));
         server.start();
 
-        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+        FlinkRestClient.JobLookupResult found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
                 .findJobIdByName("dataset-derivation-xyz");
 
-        assertThat(found).contains("job-b");
+        assertThat(found).isInstanceOf(FlinkRestClient.JobLookupResult.Found.class);
+        assertThat(((FlinkRestClient.JobLookupResult.Found) found).jobId()).isEqualTo("job-b");
     }
 
     @Test
-    void findJobIdByNameReturnsEmptyWhenNoJobMatches() throws Exception {
+    void findJobIdByNameReturnsConfirmedNotFoundWhenNoJobMatches() throws Exception {
         server.createContext("/jobs/overview", exchange -> respondJson(exchange, 200,
                 "{\"jobs\":[{\"jid\":\"job-a\",\"name\":\"other-job\"}]}"));
         server.start();
 
-        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+        FlinkRestClient.JobLookupResult found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
                 .findJobIdByName("dataset-derivation-xyz");
 
-        assertThat(found).isEmpty();
+        assertThat(found).isInstanceOf(FlinkRestClient.JobLookupResult.ConfirmedNotFound.class);
     }
 
     @Test
-    void findJobIdByNameReturnsEmptyWithoutThrowingWhenOverviewRequestFails() throws Exception {
+    void findJobIdByNameReturnsUncertainWithoutThrowingWhenOverviewRequestFails() throws Exception {
         server.createContext("/jobs/overview", exchange -> exchange.sendResponseHeaders(500, -1));
         server.start();
 
-        java.util.Optional<String> found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
+        FlinkRestClient.JobLookupResult found = clientFor("http://127.0.0.1:" + server.getAddress().getPort())
                 .findJobIdByName("dataset-derivation-xyz");
 
-        assertThat(found).isEmpty();
+        assertThat(found).isInstanceOf(FlinkRestClient.JobLookupResult.Uncertain.class);
     }
 
     @Test
