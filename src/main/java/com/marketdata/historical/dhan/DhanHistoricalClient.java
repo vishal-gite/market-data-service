@@ -47,17 +47,35 @@ public class DhanHistoricalClient implements HistoricalMarketDataProvider {
     private final Instant timestampEpoch;
     private final ApplicationProperties.IntradayEndBoundary endBoundary;
 
+    /**
+     * Test/legacy convenience constructor: builds its own private rate limiter. Production
+     * wiring uses the {@link #DhanHistoricalClient(ApplicationProperties,
+     * DhanHistoricalHttpTransport, DhanInstrumentMappingResolver, DhanRequestRateLimiter,
+     * MeterRegistry)} overload below so this client shares the same Dhan request budget with
+     * {@link DhanRollingOptionClient} (Batch 4 / Task 2.5).
+     */
     public DhanHistoricalClient(
             ApplicationProperties properties,
             DhanHistoricalHttpTransport transport,
             DhanInstrumentMappingResolver mappingResolver,
             MeterRegistry meters
     ) {
+        this(properties, transport, mappingResolver, new DhanRequestRateLimiter(properties), meters);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DhanHistoricalClient(
+            ApplicationProperties properties,
+            DhanHistoricalHttpTransport transport,
+            DhanInstrumentMappingResolver mappingResolver,
+            DhanRequestRateLimiter requestLimiter,
+            MeterRegistry meters
+    ) {
         this.properties = properties;
         this.transport = transport;
         this.mappingResolver = mappingResolver;
         this.meters = meters;
-        this.requestLimiter = new DhanRequestRateLimiter(properties);
+        this.requestLimiter = requestLimiter;
         this.requestZone = ZoneId.of(properties.provider().dhan().requestTimezone());
         this.timestampUnit = ApplicationProperties.TimestampUnit.valueOf(
                 properties.provider().dhan().timestampUnit().trim().toUpperCase(Locale.ROOT));

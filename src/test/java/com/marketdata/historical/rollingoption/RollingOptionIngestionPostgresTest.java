@@ -1,0 +1,400 @@
+package com.marketdata.historical.rollingoption;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.marketdata.historical.dhan.rollingoption.RollingOptionDataField;
+import com.marketdata.historical.dhan.rollingoption.RollingOptionExpiryFlag;
+import com.marketdata.historical.dhan.rollingoption.RollingOptionObservation;
+import com.marketdata.historical.model.BackfillJobState;
+import com.marketdata.historical.repository.ArchivePublicationCounts;
+import com.marketdata.instrument.model.OptionType;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Batch 4 (Task 2.2/2.3/2.4) real-Postgres validation of the rolling-option ingestion schema
+ * (V40) and its two JDBC repositories, generalizing the {@code HistoricalArchiveOutboxPostgresTest}
+ * real-engine test pattern to the new {@code rolling_option_*} tables.
+ *
+ * <p>V40 is self-contained (its only foreign keys are to its own sibling tables), so unlike the
+ * V38 outbox test this one needs no external stub tables -- Flyway is simply baselined just
+ * before V40 and only V40 is replayed against a fresh Docker-independent embedded Postgres.</p>
+ */
+class RollingOptionIngestionPostgresTest {
+
+    private static EmbeddedPostgres embeddedPostgres;
+    private static DataSource dataSource;
+
+    private JdbcTemplate jdbc;
+    private JdbcRollingOptionIngestionRepository ingestionRepository;
+    private JdbcRollingOptionOutboxRepository outboxRepository;
+
+    @BeforeAll
+    static void startPostgresAndMigrate() throws IOException {
+        embeddedPostgres = EmbeddedPostgres.builder().start();
+        dataSource = embeddedPostgres.getPostgresDatabase();
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .baselineVersion("39")
+                .baselineDescription("Pre-V40 schema not needed -- V40 is self-contained")
+                .baselineOnMigrate(true)
+                .load();
+        flyway.baseline();
+        flyway.migrate();
+    }
+
+    @AfterAll
+    static void stopPostgres() throws IOException {
+        if (embeddedPostgres != null) {
+            embeddedPostgres.close();
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        jdbc = new JdbcTemplate(dataSource);
+        jdbc.execute("TRUNCATE TABLE rolling_option_publication_outbox, rolling_option_observations, "
+                + "rolling_option_chunk_executions, rolling_option_ingestion_jobs CASCADE");
+
+        ObjectMapper objectMapper = new ObjectMapper();
+        objectMapper.registerModule(new JavaTimeModule());
+        NamedParameterJdbcTemplate namedJdbc = new NamedParameterJdbcTemplate(dataSource);
+        ingestionRepository = new JdbcRollingOptionIngestionRepository(namedJdbc, objectMapper);
+        outboxRepository = new JdbcRollingOptionOutboxRepository(namedJdbc, objectMapper);
+    }
+
+    private static RollingOptionIngestionJob sampleJob(UUID jobId) {
+        Instant now = Instant.now();
+        return new RollingOptionIngestionJob(
+                jobId, "DHAN", "13", "NSE_FNO", "OPTIDX",
+                RollingOptionExpiryFlag.WEEK, 0,
+                List.of("ATM", "ATM+1"), OptionType.CE, 5,
+                List.of(RollingOptionDataField.OPEN, RollingOptionDataField.CLOSE, RollingOptionDataField.IV),
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 5),
+                4, 0, 0L, BackfillJobState.SUBMITTED, null, now, now);
+    }
+
+    private static RollingOptionObservation sampleObservation(Instant time) {
+        return new RollingOptionObservation(
+                "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0,
+                "ATM", OptionType.CE, time,
+                new BigDecimal("100.25"), new BigDecimal("105.5"), new BigDecimal("98.0"),
+                new BigDecimal("102.75"), 1000L, 500L,
+                new BigDecimal("21500"), new BigDecimal("21498.5"), new BigDecimal("14.2"), "DHAN");
+    }
+
+    // --- R1.11-style stable identity --------------------------------------------------------
+
+    @Test
+    void sameLogicalSeriesParametersAlwaysResolveToTheSameRollingSeriesId() {
+        UUID first = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID second = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+
+        assertEquals(first, second, "the same request tuple must always resolve to the same series identity");
+    }
+
+    @Test
+    void differentStrikesOrOptionTypesNeverCollideOnIdentity() {
+        UUID atmCall = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID atmPut = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.PE, 5);
+        UUID atmPlus1Call = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM+1", OptionType.CE, 5);
+        UUID differentUnderlying = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "99", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID differentInterval = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 15);
+
+        assertEquals(5, java.util.Set.of(atmCall, atmPut, atmPlus1Call, differentUnderlying, differentInterval).size(),
+                "every distinct series parameter tuple must produce a distinct identity");
+    }
+
+    // --- R1.10/R1.13-style atomic persistence + durable archival intent ---------------------
+
+    @Test
+    void jobLifecycleRoundTripsThroughCreateFindAndReconcile() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+
+        Optional<RollingOptionIngestionJob> found = ingestionRepository.findJobById(jobId);
+        assertTrue(found.isPresent());
+        assertEquals(BackfillJobState.SUBMITTED, found.get().state());
+        assertEquals(List.of("ATM", "ATM+1"), found.get().strikeSelections());
+        assertEquals(OptionType.CE, found.get().optionType());
+
+        assertTrue(ingestionRepository.findResumableJobs().stream().anyMatch(j -> j.jobId().equals(jobId)));
+
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 5),
+                3, 150L, "SUCCESS", null);
+
+        ingestionRepository.reconcileJobProgress(jobId, BackfillJobState.COMPLETED, null);
+
+        RollingOptionIngestionJob reconciled = ingestionRepository.findJobById(jobId).orElseThrow();
+        assertEquals(BackfillJobState.COMPLETED, reconciled.state());
+        assertEquals(1, reconciled.completedChunks());
+        assertEquals(3L, reconciled.totalObservationsPersisted());
+    }
+
+    @Test
+    void cancelJobOnlyAffectsNonTerminalJobs() {
+        UUID activeJobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(activeJobId));
+        assertTrue(ingestionRepository.cancelJob(activeJobId));
+        assertEquals(BackfillJobState.CANCELLED, ingestionRepository.findJobById(activeJobId).orElseThrow().state());
+
+        UUID completedJobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(completedJobId));
+        ingestionRepository.reconcileJobProgress(completedJobId, BackfillJobState.COMPLETED, null);
+        assertFalse(ingestionRepository.cancelJob(completedJobId), "an already-terminal job must not be cancellable");
+    }
+
+    @Test
+    void batchUpsertPersistsObservationsAndProducesExactlyOneDurableArchiveIntent() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+
+        Instant t1 = Instant.parse("2024-01-01T04:00:00Z");
+        Instant t2 = Instant.parse("2024-01-01T04:05:00Z");
+        List<RollingOptionObservation> observations = List.of(sampleObservation(t1), sampleObservation(t2));
+
+        UUID logicalEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                observations, jobId, chunkId, seriesId, 1, 5);
+
+        Integer observationRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_observations WHERE source_chunk_id = ?", Integer.class, chunkId);
+        assertEquals(2, observationRows);
+
+        Integer outboxRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                Integer.class, logicalEventId);
+        assertEquals(1, outboxRows, "exactly one durable archive intent must be recorded per chunk batch");
+
+        String status = jdbc.queryForObject(
+                "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                String.class, logicalEventId);
+        assertEquals("PENDING", status);
+    }
+
+    @Test
+    void retryingTheSameChunkPreservesTheSameLogicalArchiveIdentityAndDoesNotDuplicateTheOutboxRow() {
+        // R1.11-equivalent: retrying the same (sourceChunkId, schemaVersion) must resolve to the
+        // SAME outbox row, not a new logical observation -- ON CONFLICT (logical_event_id) DO
+        // NOTHING plus the deterministic logicalEventId enforce this durably.
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        Instant t1 = Instant.parse("2024-01-01T04:00:00Z");
+        List<RollingOptionObservation> observations = List.of(sampleObservation(t1));
+
+        UUID firstAttempt = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                observations, jobId, chunkId, seriesId, 1, 5);
+        UUID retriedAttempt = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                observations, jobId, chunkId, seriesId, 1, 5);
+
+        assertEquals(firstAttempt, retriedAttempt, "retrying the same chunk must preserve its logical identity");
+        Integer outboxRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                Integer.class, firstAttempt);
+        assertEquals(1, outboxRows, "retrying the same chunk must not create a second outbox row");
+
+        Integer observationRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_observations WHERE source_chunk_id = ?", Integer.class, chunkId);
+        assertEquals(1, observationRows, "re-running the same chunk must upsert, not duplicate, the observation row");
+    }
+
+    @Test
+    void duplicateProviderObservationsForTheSameSeriesAndTimeAreIdempotentlyUpserted() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        Instant t1 = Instant.parse("2024-01-01T04:00:00Z");
+
+        ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(t1)), jobId, chunkId, seriesId, 1, 5);
+        ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(t1)), jobId, chunkId, seriesId, 1, 5);
+
+        Integer observationRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_observations WHERE rolling_series_id = ? AND observation_time = ?",
+                Integer.class, seriesId, java.sql.Timestamp.from(t1));
+        assertEquals(1, observationRows, "the (series, time, schema) unique constraint must prevent duplicate rows");
+    }
+
+    @Test
+    void publicationCountsDistinguishAttemptedFromConfirmedAndDoNotMaskFailures() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+
+        UUID chunk1 = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunk1, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID chunk2 = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunk2, jobId, "ATM+1", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId1 = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID seriesId2 = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM+1", OptionType.CE, 5);
+
+        UUID event1 = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(Instant.parse("2024-01-01T04:00:00Z"))), jobId, chunk1, seriesId1, 1, 5);
+        UUID event2 = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(Instant.parse("2024-01-01T04:05:00Z"))), jobId, chunk2, seriesId2, 1, 5);
+
+        outboxRepository.claimByLogicalEventId(event1);
+        outboxRepository.markPublished(event1);
+        outboxRepository.claimByLogicalEventId(event2);
+        outboxRepository.markFailed(event2, "kafka unavailable", 1);
+        // A duplicate ack of the already-published event must not inflate the confirmed count.
+        outboxRepository.markPublished(event1);
+
+        ArchivePublicationCounts counts = ingestionRepository.findArchivePublicationCounts(jobId).orElseThrow();
+        assertEquals(2, counts.attempted());
+        assertEquals(1, counts.confirmed());
+        assertEquals(1, counts.unconfirmed());
+    }
+
+    // --- R1.12/R1.13-style bounded, concurrency-safe outbox claim ---------------------------
+
+    @Test
+    void claimBatchNeverReturnsTheSameRowToTwoConcurrentClaimers() throws InterruptedException {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        int rowCount = 40;
+        for (int i = 0; i < rowCount; i++) {
+            UUID chunkId = UUID.randomUUID();
+            ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                    java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+            UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                    "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0,
+                    "ATM", OptionType.CE, 5);
+            ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                    List.of(sampleObservation(Instant.now().plusSeconds(i))), jobId, chunkId, seriesId, 1, 5);
+        }
+
+        int workerCount = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(workerCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        List<java.util.concurrent.Future<List<UUID>>> futures = new java.util.ArrayList<>();
+        AtomicInteger iterations = new AtomicInteger(0);
+        try {
+            for (int w = 0; w < workerCount; w++) {
+                futures.add(pool.submit(() -> {
+                    startLatch.await();
+                    List<UUID> claimed = new java.util.ArrayList<>();
+                    List<RollingOptionOutboxEntry> batch;
+                    while (!(batch = outboxRepository.claimBatch(5)).isEmpty() && iterations.incrementAndGet() < 100) {
+                        batch.forEach(e -> claimed.add(e.logicalEventId()));
+                    }
+                    return claimed;
+                }));
+            }
+            startLatch.countDown();
+
+            List<UUID> allClaimed = new java.util.ArrayList<>();
+            for (var future : futures) {
+                allClaimed.addAll(future.get(30, TimeUnit.SECONDS));
+            }
+
+            assertEquals(rowCount, allClaimed.size(), "every row must be claimed exactly once in total");
+            assertEquals(rowCount, java.util.Set.copyOf(allClaimed).size(),
+                    "no row may be claimed by more than one worker");
+        } catch (Exception e) {
+            fail("concurrent claim batch test failed", e);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void aStaleDispatchingClaimBecomesReclaimableAfterItsLeaseExpires() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID logicalEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(Instant.now())), jobId, chunkId, seriesId, 1, 5);
+
+        assertTrue(outboxRepository.claimByLogicalEventId(logicalEventId).isPresent());
+        // A second immediate claim attempt must not succeed -- the lease is still fresh.
+        assertTrue(outboxRepository.claimByLogicalEventId(logicalEventId).isEmpty());
+
+        // Simulate an abandoned worker: back-date last_attempt_at beyond the stale-lease window.
+        jdbc.update("UPDATE rolling_option_publication_outbox SET last_attempt_at = now() - INTERVAL '3 minutes' "
+                + "WHERE logical_event_id = ?", logicalEventId);
+
+        assertTrue(outboxRepository.claimByLogicalEventId(logicalEventId).isPresent(),
+                "a stale DISPATCHING claim must become reclaimable once its lease expires");
+    }
+
+    @Test
+    void markFailedRetainsPendingStatusUntilMaxAttemptsThenTransitionsToFailed() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        UUID logicalEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(Instant.now())), jobId, chunkId, seriesId, 1, 5);
+
+        outboxRepository.claimByLogicalEventId(logicalEventId);
+        outboxRepository.markFailed(logicalEventId, "transient broker error", 3);
+        assertEquals("PENDING", jdbc.queryForObject(
+                "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                String.class, logicalEventId), "a retryable failure must return the row to PENDING, not FAILED");
+
+        outboxRepository.claimByLogicalEventId(logicalEventId);
+        outboxRepository.markFailed(logicalEventId, "transient broker error", 3);
+        outboxRepository.claimByLogicalEventId(logicalEventId);
+        outboxRepository.markFailed(logicalEventId, "transient broker error", 3);
+        assertEquals("FAILED", jdbc.queryForObject(
+                "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                String.class, logicalEventId), "exhausting max attempts must mark the row FAILED");
+    }
+}

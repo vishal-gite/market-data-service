@@ -515,7 +515,7 @@ class DhanHistoricalClientTest {
     }
 
     @Configuration
-    @Import({KiteHistoricalClientImpl.class, DhanHistoricalClient.class})
+    @Import({KiteHistoricalClientImpl.class, DhanHistoricalClient.class, DhanRequestRateLimiter.class})
     static class ProviderConditions {
         @Bean KiteAuthService authService() { return mock(KiteAuthService.class); }
         @Bean HistoricalRateLimiter kiteLimiter() { return mock(HistoricalRateLimiter.class); }

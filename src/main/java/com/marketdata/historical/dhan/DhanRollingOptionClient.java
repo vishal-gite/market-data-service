@@ -67,15 +67,32 @@ public class DhanRollingOptionClient {
     private final ApplicationProperties.TimestampUnit timestampUnit;
     private final Instant timestampEpoch;
 
+    /**
+     * Test/legacy convenience constructor: builds its own private rate limiter. Production
+     * wiring uses the {@link #DhanRollingOptionClient(ApplicationProperties,
+     * DhanHistoricalHttpTransport, DhanRequestRateLimiter, MeterRegistry)} overload below so
+     * this client shares the same Dhan request budget with {@link DhanHistoricalClient}
+     * (Batch 4 / Task 2.5).
+     */
     public DhanRollingOptionClient(
             ApplicationProperties properties,
             DhanHistoricalHttpTransport transport,
             MeterRegistry meters
     ) {
+        this(properties, transport, new DhanRequestRateLimiter(properties), meters);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DhanRollingOptionClient(
+            ApplicationProperties properties,
+            DhanHistoricalHttpTransport transport,
+            DhanRequestRateLimiter requestLimiter,
+            MeterRegistry meters
+    ) {
         this.properties = properties;
         this.transport = transport;
         this.meters = meters;
-        this.requestLimiter = new DhanRequestRateLimiter(properties);
+        this.requestLimiter = requestLimiter;
         this.timestampUnit = ApplicationProperties.TimestampUnit.valueOf(
                 properties.provider().dhan().timestampUnit().trim().toUpperCase(Locale.ROOT));
         this.timestampEpoch = switch (ApplicationProperties.TimestampEpoch.valueOf(

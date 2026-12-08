@@ -18,7 +18,8 @@ public record KafkaTopicProperties(
         String historicalArchive,
         String historicalArchiveDlq,
         String datasetManifest,
-        String researchDatasetRevision
+        String researchDatasetRevision,
+        String rollingOptionArchive
 ) {
     @ConstructorBinding
     public KafkaTopicProperties {
@@ -51,6 +52,13 @@ public record KafkaTopicProperties(
         if (researchDatasetRevision == null || researchDatasetRevision.isBlank()) {
             researchDatasetRevision = "marketdata.historical.research-dataset-revision";
         }
+        // Batch 4 (Task 2.2/2.4): dedicated archive topic for Dhan ATM-relative rolling-option
+        // series -- deliberately NOT reusing historicalArchive, since RollingOptionArchiveEvent
+        // is a structurally distinct payload (no canonical instrument identity) that downstream
+        // consumers must be able to route/parse differently from exact-contract candle archives.
+        if (rollingOptionArchive == null || rollingOptionArchive.isBlank()) {
+            rollingOptionArchive = "marketdata.historical.rolling-option-archive";
+        }
     }
 
     public KafkaTopicProperties(
@@ -70,7 +78,8 @@ public record KafkaTopicProperties(
                 "marketdata.historical.archive",
                 "marketdata.historical.archive.dlq",
                 "marketdata.historical.dataset-manifest",
-                "marketdata.historical.research-dataset-revision"
+                "marketdata.historical.research-dataset-revision",
+                "marketdata.historical.rolling-option-archive"
         );
     }
 }

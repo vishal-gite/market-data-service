@@ -5,12 +5,37 @@ import com.marketdata.historical.rateLimit.RateLimitExhaustedException;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.Refill;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-final class DhanRequestRateLimiter {
+/**
+ * Shared Dhan request-rate budget (Batch 4 / Task 2.5).
+ *
+ * <p>Previously, {@link DhanHistoricalClient} and {@link DhanRollingOptionClient} each
+ * constructed their own private {@code DhanRequestRateLimiter} instance -- two independent
+ * token buckets and concurrency semaphores both sized off the same
+ * {@code marketdata.provider.dhan.max-requests-per-second} budget. If both clients happened to
+ * be active and issuing requests concurrently (e.g. a live rolling-options ingestion job
+ * running alongside exact-contract historical backfill), the *aggregate* request rate against
+ * Dhan's actual account-level limit could be up to double the configured budget, since neither
+ * limiter had any visibility into the other's consumption.
+ *
+ * <p>This class is now a single Spring-managed bean, constructed once and injected into both
+ * clients, so all Dhan historical-API request types share one real token bucket and one real
+ * concurrency semaphore. It still fails fast with {@link IllegalStateException} if
+ * {@code maxRequestsPerSecond < 1} (division-by-zero guard), so it is only ever instantiated
+ * when at least one Dhan historical capability is actually enabled.
+ */
+@Component
+@ConditionalOnExpression(
+        "'${marketdata.provider.historical-selection:}'=='dhan'"
+                + " or ${marketdata.provider.dhan.enabled:false}"
+                + " or ${marketdata.provider.dhan.rolling-option-enabled:false}")
+class DhanRequestRateLimiter {
     private final Bucket bucket;
     private final Semaphore concurrency;
 

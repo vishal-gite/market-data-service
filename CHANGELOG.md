@@ -160,6 +160,59 @@ reports rather than retroactively reconstructed here.
   where trailing blank lines in the results file were counted before
   filtering, which could produce a false "incomplete output" failure.
 
+### Service 1 Batch 4 of 8 — Dhan Rolling-Options Historical Ingestion (migration V40)
+- Task 2.1 (API contract correctness): verified/retained `DhanRollingOptionClient`
+  (request schema previously corrected against the official `dhanhq` Python SDK,
+  see KI-37); the actual response shape remains unverified against a live Dhan
+  API call (no credentials available — see KI-51).
+- Task 2.2/2.3 (dedicated ingestion orchestration, durable chunking/
+  checkpointing/recovery): added the `historical.rollingoption` package,
+  mirroring the proven `historical.backfill` job/chunk/coordinator/worker
+  pattern in a parallel, structurally-similar-but-distinct schema (`V40`)
+  since a rolling-option series has no canonical listed-instrument identity.
+  `RollingOptionIdentity.computeRollingSeriesId` is a deterministic
+  (`UUID.nameUUIDFromBytes`) identity over the full series-selection tuple —
+  never random — so retries/restarts always resolve to the same series.
+  `RollingOptionIngestionCoordinator` fans out one `RollingOptionIngestionWorker`
+  (`Callable<Result>`) per strike selection on the bounded
+  `historical.backfill.max-concurrent-requests` executor, and uses a separate
+  unbounded supervisor executor for per-job supervision so a
+  `max-concurrent-requests=1` configuration cannot deadlock the supervisor
+  against its own child workers; only the coordinator — never an individual
+  worker — persists the job's final terminal state.
+- Task 2.4 (persistence/archival/dataset integration): added
+  `rolling_option_ingestion_jobs`, `rolling_option_chunk_executions`,
+  `rolling_option_observations` (idempotency constraint:
+  `UNIQUE (rolling_series_id, observation_time, schema_version)`), and
+  `rolling_option_publication_outbox` (`V40`). `JdbcRollingOptionIngestionRepository
+  .batchUpsertObservationsWithArchiveIntent()` inserts the observation batch
+  and its durable archive-intent outbox row in the same transaction, mirroring
+  Batch 2's R1.10 atomicity pattern. `RollingOptionOutboxDispatcher`/
+  `JdbcRollingOptionOutboxRepository` mirror the exact-contract outbox's
+  `FOR UPDATE SKIP LOCKED` claim/2-minute stale-lease-reclaim pattern.
+  `RollingOptionArchiveEvent` publishes to a new
+  `marketdata.topics.rolling-option-archive` topic with an explicit
+  `datasetCategory=ATM_RELATIVE_ROLLING_OPTION` discriminator. Full Iceberg/
+  Parquet/`ResearchDatasetRevision` dataset-discovery integration for this
+  category is explicitly deferred (KI-50) — only durable archival intent and
+  Kafka publication are implemented in this batch.
+- Task 2.5 (shared provider rate limiting): `DhanRequestRateLimiter` is now a
+  shared `@Component` bean (previously each client could construct its own
+  instance), with `@Autowired` constructors added to `DhanHistoricalClient`
+  and `DhanRollingOptionClient` so both logical callers share one bounded
+  `max-requests-per-second` budget. New `DhanRequestRateLimiterSharingTest`
+  proves concurrency is bounded across both callers together.
+- REST API: `RollingOptionIngestionController` (`POST
+  /api/v1/historical/rolling-options`, `GET/POST .../jobs/{jobId}`,
+  `.../resume`, `.../cancel`).
+- Tests: `RollingOptionIngestionPostgresTest` (11/11 passing against embedded
+  Postgres — identity stability/collision-avoidance, atomic persistence,
+  idempotent retry, concurrent outbox claim safety, stale-lease reclaim,
+  publication-count reconciliation), `DhanRequestRateLimiterSharingTest` (1/1),
+  plus existing `DhanHistoricalClientTest`/`DhanRollingOptionClientTest`
+  updated/re-verified for the shared-bean wiring change. Full main-module
+  regression suite: 808 tests, 0 failures, 0 errors (1 pre-existing skip).
+
 ### Part 1 Residual Acceptance Remediation (migrations V33–V37)
 - Item 4 (Flink output commit correlation): `DerivationJobStatusPoller` now
   confirms a `FINISHED` Flink job against job-specific per-task results-file

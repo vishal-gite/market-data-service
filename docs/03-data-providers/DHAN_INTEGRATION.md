@@ -16,7 +16,7 @@ live feed is enabled. Dhan **can** be selected as the active **historical** data
 | Live binary tick decoding (ticker/quote/full) in Java | **Not implemented** — binary frames are forwarded to the Rust sidecar, not decoded in the JVM | `DhanWebSocketFrameListener.handleCompleteMessage()` |
 | Feed Disconnect (error) decoding | Supported (Java) | `DhanFeedDisconnect.java` |
 | Historical daily/intraday candles | Supported | `DhanHistoricalClient.java` (`POST /v2/charts/historical`, `POST /v2/charts/intraday`) |
-| Historical rolling ATM-relative options (`/v2/charts/rollingoption`) | **Not implemented** | No client/mapping found for this endpoint |
+| Historical rolling ATM-relative options (`/v2/charts/rollingoption`) | Supported (request/response client) + durable ingestion orchestration (Batch 4 / Task 2.1-2.4) | `DhanRollingOptionClient.java`, `historical.rollingoption` package |
 | Exact-contract (expired option) historical data | **Blocked by design** — explicit source guard rejects it | `DhanHistoricalClient.fetchCandles()` expired-contract check |
 | Instrument master (scrip master CSV) | Supported | `DhanInstrumentProvider`, `DhanScripMasterParser` |
 | Auth | Static access token + client ID (no OAuth) | `DhanAuthServiceImpl` |
@@ -129,9 +129,11 @@ Behavior:
   (`HistoricalClientException("Dhan historical continuous-contract requests are unsupported")`).
 - Daily requests must be date-aligned (midnight-to-midnight); intraday boundaries must have
   whole-second precision.
-- Rate limiting via `DhanRequestRateLimiter.acquire()/release()`; retries up to 2 times (100ms,
-  then 200ms delay) for retryable `DhanHttpException`s; HTTP 429 is mapped to a rate-limited
-  `HistoricalClientException`.
+- Rate limiting via `DhanRequestRateLimiter.acquire()/release()` — a single shared `@Component`
+  bean (Batch 4 / Task 2.5) bounding both `DhanHistoricalClient` and `DhanRollingOptionClient`
+  under one `max-requests-per-second` budget, not two independent limiters; retries up to 2 times
+  (100ms, then 200ms delay) for retryable `DhanHttpException`s; HTTP 429 is mapped to a
+  rate-limited `HistoricalClientException`.
 - Response validation (`mapResponse()`): rejects inconsistent array lengths, duplicate/out-of-order
   timestamps, negative prices/volume, and missing OI when `fetchOpenInterest=true`.
 
@@ -153,17 +155,65 @@ distinct historical-options dataset shapes and conclude, for Dhan specifically:
    before ever calling the API.
 2. **ATM-relative rolling options** (`/v2/charts/rollingoption`, selecting expiry by relative
    ordinal + a strike band around ATM rather than an absolute strike): this is Dhan's documented
-   mechanism for retrieving *some* historical options data despite gap #1. **Verified in current
-   source: not implemented** — no client method, request mapping, or endpoint constant for
-   `/v2/charts/rollingoption` exists anywhere in `DhanHistoricalClient` or elsewhere in the
-   `historical.dhan` package.
+   mechanism for retrieving *some* historical options data despite gap #1. **Batch 4 (Task
+   2.1-2.4)**: `DhanRollingOptionClient` (verified against the official `dhanhq` Python SDK's
+   `expired_options_data()`, see `RollingOptionDataField`'s javadoc) now implements the request
+   mapping/response parsing for this endpoint, and a dedicated orchestration/persistence pipeline
+   (`historical.rollingoption` package, below) durably ingests, archives and reconciles its
+   output. This remains a structurally distinct, non-canonical-identity dataset (see
+   `RollingOptionObservation`'s javadoc) — it is never merged into exact-contract candle storage.
 3. **Historical option-chain snapshot** (full strike ladder at a past point in time): not
    implemented; not offered by Dhan per the reviewed documentation either.
 
 **Net effect**: today, this service can fetch ordinary (non-expired, non-continuous) daily/intraday
-candles from Dhan for equities, indices, and *currently active* F&O contracts, but **cannot**
-retrieve either exact-expired-contract history or Dhan's ATM-relative rolling-options history.
+candles from Dhan for equities, indices, and *currently active* F&O contracts, **plus**
+ATM-relative rolling-option series via the dedicated pipeline below, but still **cannot**
+retrieve exact-expired-contract history by absolute strike/contract identity.
 This is a currently-accurate description of source behavior, not merely inherited documentation.
+
+## 4a. ATM-relative rolling-option historical ingestion (Batch 4)
+
+Dedicated package: `historical.rollingoption` (`../../src/main/java/com/marketdata/historical/rollingoption/`).
+Mirrors the proven `historical.backfill` (job/chunk/coordinator/worker) and `historical.archive`
+(transactional outbox) patterns, kept in a **parallel schema and package** rather than merged into
+either, because a rolling-option series has no canonical listed-instrument identity.
+
+- **Identity**: `RollingOptionIdentity.computeRollingSeriesId` — a deterministic
+  (`UUID.nameUUIDFromBytes`) identity over `(provider, underlying, exchange segment, instrument
+  type, expiry flag/code, ATM-relative strike label, option type, interval)`. Never a random UUID;
+  the same request tuple always resolves to the same `rolling_series_id` across retries/restarts.
+- **Schema** (`V40__rolling_option_ingestion.sql`): `rolling_option_ingestion_jobs` (one row per
+  submitted request, may fan out across multiple strike selections),
+  `rolling_option_chunk_executions` (one row per (job, strike, date-chunk) attempt, audit trail),
+  `rolling_option_observations` (durable OHLCV+IV+OI data, `UNIQUE (rolling_series_id,
+  observation_time, schema_version)` idempotency constraint), `rolling_option_publication_outbox`
+  (transactional outbox, inserted in the **same transaction** as the observation batch upsert via
+  `JdbcRollingOptionIngestionRepository.batchUpsertObservationsWithArchiveIntent`).
+- **Orchestration**: `RollingOptionIngestionCoordinator` (submit/resume/cancel, bounded provider
+  concurrency via `historical.backfill.max-concurrent-requests`, reusing `HistoricalDateChunker`)
+  fans out one `RollingOptionIngestionWorker` (`Callable<Result>`) per strike selection; only the
+  coordinator — never an individual worker — persists the job's final terminal state, avoiding a
+  multi-worker race on last-writer-wins job status. A separate unbounded `supervisorExecutor` runs
+  the one per-job supervisory task so that `max-concurrent-requests=1` cannot deadlock the
+  supervisor against its own child workers.
+- **Outbox dispatch**: `RollingOptionOutboxDispatcher` + `JdbcRollingOptionOutboxRepository` mirror
+  `HistoricalArchiveOutboxDispatcher`/`JdbcHistoricalArchiveOutboxRepository` exactly: `FOR UPDATE
+  SKIP LOCKED` batch claim, a 2-minute stale-lease reclaim window, and `ON CONFLICT (logical_event_id)
+  DO NOTHING` insert so a retried chunk never duplicates its archive event.
+- **Kafka contract**: `RollingOptionArchiveEvent`, published to the new
+  `marketdata.topics.rolling-option-archive` topic (default
+  `marketdata.historical.rolling-option-archive`), carries an explicit
+  `datasetCategory=ATM_RELATIVE_ROLLING_OPTION` discriminator so downstream consumers never
+  confuse it with exact-contract candle archive events.
+- **REST API**: `RollingOptionIngestionController` — `POST /api/v1/historical/rolling-options`
+  (submit), `GET /api/v1/historical/rolling-options/jobs/{jobId}` (status),
+  `POST .../resume`, `POST .../cancel`.
+- **Scope limitation (explicitly deferred to a later batch)**: full Iceberg/Parquet commitment,
+  `ResearchDatasetRevision` and dataset-discovery integration for this new data category are
+  **not yet implemented** — the outbox durably records archival intent and a Kafka event is
+  published, but no Flink/Iceberg consumer for `rolling-option-archive` exists yet. Treat archival
+  publication evidence here the same way Batch 2/3 treat the exact-contract outbox: Kafka
+  acknowledgement proves Kafka publication, not Iceberg commitment.
 
 ### Endpoint validation status
 
@@ -210,7 +260,10 @@ configured `max-requests-per-second`, default `0`).
 - `../../src/test/java/com/marketdata/instrument/dhan/DhanInstrumentMappingSyncServiceSnapshotTest.java`
 - `../../src/test/java/com/marketdata/instrument/dhan/DhanScripMasterParserTest.java`
 - `../../src/test/java/com/marketdata/historical/dhan/DhanRequestRateLimiterTest.java`
+- `../../src/test/java/com/marketdata/historical/dhan/DhanRequestRateLimiterSharingTest.java` (Batch 4 / Task 2.5: proves a single shared `DhanRequestRateLimiter` bean bounds concurrency across both `DhanHistoricalClient` and `DhanRollingOptionClient`)
 - `../../src/test/java/com/marketdata/historical/dhan/DhanHistoricalClientTest.java`
+- `../../src/test/java/com/marketdata/historical/dhan/DhanRollingOptionClientTest.java`
+- `../../src/test/java/com/marketdata/historical/rollingoption/RollingOptionIngestionPostgresTest.java` (Batch 4: identity stability/collision-avoidance, atomic persistence + durable archive intent, idempotent retry, concurrency-safe outbox claim, stale-lease reclaim, publication-count reconciliation)
 
 ## 8. Runtime verification status
 
@@ -228,13 +281,22 @@ is simply unverified against a live feed and disabled by default.
   and depend entirely on the Rust sidecar bridge; if the sidecar is disabled
   (`marketdata.rust-sidecar.enabled: false`, the default), Dhan live ticks have no decode path at
   all today.
-- Exact-contract (expired option) historical data and ATM-relative rolling-options historical data
-  are both unavailable; only current/active-contract daily & intraday candles are supported.
-- Dhan's documented 25-minute interval is unsupported by this client.
+- Exact-contract (expired option) historical data by absolute strike/contract identity remains
+  unavailable; ATM-relative rolling-option series are now supported (Batch 4, section 4a).
+- Dhan's documented 25-minute interval is unsupported by `DhanHistoricalClient` (daily/intraday);
+  the rolling-option pipeline's `HistoricalInterval` placeholder passed to the date chunker is
+  cosmetic only (chunk sizing depends solely on `historical.backfill.max-chunk-days`, not this
+  value) and does not functionally constrain the rolling-option interval set `{1,5,15,25,60}`.
 - The 90-day intraday chunking window is an implementation choice, not a confirmed Dhan-imposed
   limit — needs confirmation against live API behavior.
 - All endpoint behavior is `DOCUMENTED_NOT_LIVE_VERIFIED` per `../DHAN_ENDPOINT_VALIDATION_REPORT.md`;
-  no authenticated Dhan API/feed call evidence exists in this repository's history reviewed.
+  no authenticated Dhan API/feed call evidence exists in this repository's history reviewed. This
+  includes the Batch 4 rolling-option client and ingestion pipeline — no live Dhan credentials were
+  available to verify the actual `/v2/charts/rollingoption` response shape against this code's
+  parsing.
 - Secondary-source claims (5-year retention, 5 req/sec + 100,000 req/day) in
   `../archive/service-1-phase4/PHASE_4_PROVIDER_CAPABILITY_MATRIX.md` conflict with the official OpenAPI
   spec's "current day" intraday wording — unresolved.
+- Rolling-option full Iceberg/Parquet dataset-discovery integration is explicitly deferred (see
+  section 4a's scope limitation) — the outbox/Kafka contract exists, but no downstream Flink
+  consumer for `rolling-option-archive` exists yet.
