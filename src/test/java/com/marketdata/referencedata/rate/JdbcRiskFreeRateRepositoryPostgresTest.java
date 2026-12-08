@@ -1,0 +1,143 @@
+package com.marketdata.referencedata.rate;
+
+import com.marketdata.referencedata.common.ReferenceValidationStatus;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Task 2.7 real-Postgres evidence for {@link JdbcRiskFreeRateRepository}: idempotent
+ * same-content re-import, genuine revision-on-change, future-publication exclusion from
+ * point-in-time lookup, and INVALID-row exclusion -- behaviour that cannot be meaningfully
+ * exercised against an in-memory fake (real unique-constraint / row-locking semantics).
+ */
+class JdbcRiskFreeRateRepositoryPostgresTest {
+
+    private static EmbeddedPostgres embeddedPostgres;
+    private static DataSource dataSource;
+    private JdbcRiskFreeRateRepository repository;
+
+    @BeforeAll
+    static void startPostgresAndMigrate() throws IOException {
+        embeddedPostgres = EmbeddedPostgres.builder().start();
+        dataSource = embeddedPostgres.getPostgresDatabase();
+
+        // V41 FK-references canonical_instruments (created by V11); baselining past V1-V40
+        // (which require the real TimescaleDB extension, unavailable in embedded Postgres)
+        // requires manually stubbing just that one referenced table, mirroring the stubbing
+        // technique in UpsertWithArchiveIntentAtomicityPostgresTest.
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE canonical_instruments (
+                    canonical_instrument_id UUID NOT NULL PRIMARY KEY,
+                    instrument_class VARCHAR(16) NOT NULL,
+                    underlying VARCHAR(64),
+                    expiry_date DATE,
+                    strike_price NUMERIC(18, 6),
+                    option_type VARCHAR(2),
+                    exchange VARCHAR(16) NOT NULL,
+                    segment VARCHAR(16) NOT NULL,
+                    lot_size INTEGER NOT NULL,
+                    tick_size NUMERIC(18, 6) NOT NULL,
+                    trading_symbol VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL
+                )
+                """);
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .baselineVersion("40")
+                .baselineDescription("Pre-V41 schema stubbed (canonical_instruments only, see above)")
+                .baselineOnMigrate(true)
+                .load();
+        flyway.baseline();
+        flyway.migrate();
+    }
+
+    @AfterAll
+    static void stopPostgres() throws IOException {
+        if (embeddedPostgres != null) {
+            embeddedPostgres.close();
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        new JdbcTemplate(dataSource).execute("TRUNCATE TABLE risk_free_rate_observations");
+        repository = new JdbcRiskFreeRateRepository(new NamedParameterJdbcTemplate(dataSource));
+    }
+
+    private static RiskFreeRateImportRequest request(LocalDate observationDate, Instant availableAt, BigDecimal rate) {
+        return new RiskFreeRateImportRequest(
+                "INR_TBILL_91D", "RBI", "TBILL_91D", "INR", RateCategory.TBILL_YIELD, "91D",
+                observationDate, observationDate, availableAt, availableAt,
+                rate, "PERCENT_PER_ANNUM", "ANNUALIZED", "https://rbi.org.in/sample", "MANUAL_IMPORT_V1");
+    }
+
+    @Test
+    void repeatedIdenticalImportDoesNotCreateNewRevision() {
+        LocalDate obsDate = LocalDate.parse("2026-01-09");
+        Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");
+        RiskFreeRateObservation first = repository.upsertRevision(
+                request(obsDate, availableAt, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+        RiskFreeRateObservation second = repository.upsertRevision(
+                request(obsDate, availableAt, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+
+        assertThat(first.revision()).isEqualTo(1);
+        assertThat(second.revision()).isEqualTo(1);
+        assertThat(repository.findLatestRevision("INR_TBILL_91D", obsDate)).isEqualTo(1);
+    }
+
+    @Test
+    void differingContentForSameObservationDateCreatesNewRevisionPreservingOriginal() {
+        LocalDate obsDate = LocalDate.parse("2026-01-09");
+        Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");
+        repository.upsertRevision(request(obsDate, availableAt, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+        RiskFreeRateObservation revised = repository.upsertRevision(
+                request(obsDate, availableAt.plusSeconds(3600), new BigDecimal("6.80")), ReferenceValidationStatus.VALID);
+
+        assertThat(revised.revision()).isEqualTo(2);
+        assertThat(repository.findHistory("INR_TBILL_91D", 10)).hasSize(2);
+    }
+
+    @Test
+    void findLatestAsOfNeverReturnsAnObservationPublishedAfterAsOf() {
+        LocalDate obsDate = LocalDate.parse("2026-01-09");
+        Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");
+        repository.upsertRevision(request(obsDate, availableAt, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+
+        Optional<RiskFreeRateObservation> beforeAvailable = repository.findLatestAsOf(
+                "INR_TBILL_91D", availableAt.minusSeconds(1));
+        Optional<RiskFreeRateObservation> afterAvailable = repository.findLatestAsOf(
+                "INR_TBILL_91D", availableAt.plusSeconds(1));
+
+        assertThat(beforeAvailable).isEmpty();
+        assertThat(afterAvailable).isPresent();
+        assertThat(afterAvailable.get().observedRate()).isEqualByComparingTo("6.75");
+    }
+
+    @Test
+    void findLatestAsOfExcludesInvalidRows() {
+        LocalDate obsDate = LocalDate.parse("2026-01-09");
+        Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");
+        repository.upsertRevision(request(obsDate, availableAt, new BigDecimal("6.75")), ReferenceValidationStatus.INVALID);
+
+        Optional<RiskFreeRateObservation> result = repository.findLatestAsOf("INR_TBILL_91D", availableAt.plusSeconds(1));
+
+        assertThat(result).isEmpty();
+    }
+}

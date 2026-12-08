@@ -213,6 +213,78 @@ reports rather than retroactively reconstructed here.
   updated/re-verified for the shared-bean wiring change. Full main-module
   regression suite: 808 tests, 0 failures, 0 errors (1 pre-existing skip).
 
+### Service 1 Batch 5 of 8 — Financial Reference Data Foundation (migration V41)
+- Task 2.6 (reference index catalog): added `reference_index_catalog`
+  (`V41`), `JdbcReferenceIndexCatalogRepository` and
+  `ReferenceIndexCatalogSeeder`, auto-invoked from
+  `KiteInstrumentMappingSyncService.registerOne()` for every successfully
+  registered `InstrumentClass.INDEX` canonical instrument so benchmark
+  indices are registered as a side effect of normal instrument-mapping sync,
+  with no new scheduler required. `registerIfAbsent` is idempotent — a
+  repeated sighting of the same index code never overwrites an existing
+  catalog row.
+- Task 2.7 (risk-free rate curve): added `risk_free_rate_observations`
+  (`V41`), `JdbcRiskFreeRateRepository` and `RiskFreeRateServiceImpl`,
+  effective-dated and revision-tracked. A real bug was found and fixed here:
+  `isIdenticalContent()` originally used `BigDecimal.equals()`, which is
+  scale-sensitive (Postgres `NUMERIC` round-trips `6.75` as `6.750000`,
+  which is `compareTo()==0` but not `.equals()`), causing a spurious new
+  revision on every re-import of unchanged data; fixed with a
+  `compareTo()`-based `numericEquals()` helper.
+- Task 2.8 (effective-dated contract spec history): added
+  `instrument_contract_spec_versions` (`V41`, FK to `canonical_instruments`),
+  `JdbcInstrumentContractSpecHistoryRepository` and
+  `InstrumentContractSpecHistoryRecorder`, auto-invoked from the same
+  `KiteInstrumentMappingSyncService.registerOne()` hook for every VALID
+  registration. A genuine lot-size/tick-size/segment change appends a new
+  version and closes the prior one's validity window; an identical
+  reobservation and a stale/out-of-order reobservation are both safely
+  no-ops.
+- Task 2.11 (corporate actions): added `corporate_actions` (`V41`),
+  `JdbcCorporateActionRepository` and `CorporateActionServiceImpl` —
+  idempotent re-import, revision bump + prior-revision `REVISED` marking on a
+  genuine amount change, `NULL ex_date` idempotency, explicit cancellation
+  (excluded from active lookups), and structural validation rejecting
+  malformed dividend records.
+- Task 2.12 (index constituents/weights): added `index_constituents`
+  (`V41`), `JdbcIndexConstituentRepository` and
+  `IndexConstituentServiceImpl` — idempotent membership registration,
+  `closeMembership` exclusion from active lookups, survivorship-bias-safe
+  as-of lookup (a delisted/removed constituent remains visible for a
+  historical as-of date before its removal), and weight-change revision
+  bumping (identical weight is a no-op).
+- REST API: `RiskFreeRateController`, `ReferenceIndexCatalogController`,
+  `CorporateActionController`, `IndexConstituentController` — all expose
+  idempotent JSON batch-import `POST` endpoints, since no automated external
+  data-source integration (RBI rates, NSE index constituents/corporate
+  actions) was available in this sandbox (KI-52).
+- Production code fix (regression from this batch): guarded the two new
+  `KiteInstrumentMappingSyncService.registerOne()` hook calls with
+  `result.canonicalInstrument() != null` — pre-existing tests mock
+  `MappingRegistrationResult` with a null `canonicalInstrument`, which the
+  new unconditional hook calls would otherwise NPE against.
+- Repo-wide test-infrastructure note: `V41` has a hard FK dependency on
+  `canonical_instruments` (`V11`), unlike V38/V39/V40 which were
+  self-contained. Five pre-existing Postgres integration tests
+  (`CandleCorrectionOutboxPostgresTest`,
+  `UpsertWithArchiveIntentAtomicityPostgresTest`,
+  `HistoricalArchiveOutboxPostgresTest`,
+  `DatasetProcessingFoundationPostgresTest`,
+  `RollingOptionIngestionPostgresTest`) required a `canonical_instruments`
+  stub table added to their Flyway `@BeforeAll` setup to keep passing once
+  V41 was on the classpath — this is a one-time consequence of V41's
+  existence, not a defect in those migrations.
+- Tests: 21 new Postgres integration tests across
+  `JdbcRiskFreeRateRepositoryPostgresTest` (4),
+  `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest` (4),
+  `JdbcReferenceIndexCatalogRepositoryPostgresTest` (3),
+  `JdbcCorporateActionRepositoryPostgresTest` (5),
+  `JdbcIndexConstituentRepositoryPostgresTest` (5), all passing against a
+  real embedded-Postgres instance; plus
+  `KiteInstrumentMappingSyncServiceReferenceDataHooksTest` (4, Mockito-based
+  unit test for the new sync hooks). Full main-module regression suite:
+  839 tests, 0 failures, 0 errors (1 pre-existing skip).
+
 ### Part 1 Residual Acceptance Remediation (migrations V33–V37)
 - Item 4 (Flink output commit correlation): `DerivationJobStatusPoller` now
   confirms a `FINISHED` Flink job against job-specific per-task results-file

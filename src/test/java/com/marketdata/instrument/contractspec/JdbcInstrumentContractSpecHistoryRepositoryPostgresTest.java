@@ -1,0 +1,152 @@
+package com.marketdata.instrument.contractspec;
+
+import com.marketdata.instrument.canonical.ProviderName;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Task 2.8 real-Postgres evidence for {@link JdbcInstrumentContractSpecHistoryRepository}:
+ * append-on-genuine-change, no-op on identical re-observation, stale/out-of-order
+ * observation rejection, and point-in-time {@code resolveAsOf} lookup.
+ */
+class JdbcInstrumentContractSpecHistoryRepositoryPostgresTest {
+
+    private static EmbeddedPostgres embeddedPostgres;
+    private static DataSource dataSource;
+    private JdbcInstrumentContractSpecHistoryRepository repository;
+    private UUID canonicalInstrumentId;
+
+    @BeforeAll
+    static void startPostgresAndMigrate() throws IOException {
+        embeddedPostgres = EmbeddedPostgres.builder().start();
+        dataSource = embeddedPostgres.getPostgresDatabase();
+
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE canonical_instruments (
+                    canonical_instrument_id UUID NOT NULL PRIMARY KEY,
+                    instrument_class VARCHAR(16) NOT NULL,
+                    underlying VARCHAR(64),
+                    expiry_date DATE,
+                    strike_price NUMERIC(18, 6),
+                    option_type VARCHAR(2),
+                    exchange VARCHAR(16) NOT NULL,
+                    segment VARCHAR(16) NOT NULL,
+                    lot_size INTEGER NOT NULL,
+                    tick_size NUMERIC(18, 6) NOT NULL,
+                    trading_symbol VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL
+                )
+                """);
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .baselineVersion("40")
+                .baselineDescription("Pre-V41 schema stubbed (canonical_instruments only, see above)")
+                .baselineOnMigrate(true)
+                .load();
+        flyway.baseline();
+        flyway.migrate();
+    }
+
+    @AfterAll
+    static void stopPostgres() throws IOException {
+        if (embeddedPostgres != null) {
+            embeddedPostgres.close();
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        JdbcTemplate plain = new JdbcTemplate(dataSource);
+        plain.execute("TRUNCATE TABLE instrument_contract_spec_versions");
+        plain.execute("TRUNCATE TABLE canonical_instruments CASCADE");
+        canonicalInstrumentId = UUID.randomUUID();
+        plain.update("""
+                INSERT INTO canonical_instruments (
+                    canonical_instrument_id, instrument_class, exchange, segment, lot_size, tick_size,
+                    trading_symbol, status
+                ) VALUES (?, 'EQUITY', 'NSE', 'EQ', 1, 0.05, 'RELIANCE', 'ACTIVE')
+                """, canonicalInstrumentId);
+        repository = new JdbcInstrumentContractSpecHistoryRepository(new NamedParameterJdbcTemplate(dataSource));
+    }
+
+    @Test
+    void firstObservationCreatesVersionOne() {
+        Instant observedAt = Instant.parse("2026-01-01T00:00:00Z");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                250, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", observedAt, "SYNC_1");
+
+        Optional<InstrumentContractSpecVersion> current = repository.resolveAsOf(
+                canonicalInstrumentId, ProviderName.KITE, observedAt.plusSeconds(1));
+        assertThat(current).isPresent();
+        assertThat(current.get().recordVersion()).isEqualTo(1);
+        assertThat(current.get().isCurrent()).isTrue();
+    }
+
+    @Test
+    void identicalReobservationDoesNotAppendNewVersion() {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        Instant second = Instant.parse("2026-01-02T00:00:00Z");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                250, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", first, "SYNC_1");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                250, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", second, "SYNC_2");
+
+        assertThat(repository.history(canonicalInstrumentId, ProviderName.KITE)).hasSize(1);
+    }
+
+    @Test
+    void genuineChangeClosesPreviousVersionAndAppendsNewOne() {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        Instant second = Instant.parse("2026-01-02T00:00:00Z");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                250, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", first, "SYNC_1");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                500, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", second, "SYNC_2");
+
+        var history = repository.history(canonicalInstrumentId, ProviderName.KITE);
+        assertThat(history).hasSize(2);
+        InstrumentContractSpecVersion newest = history.get(0);
+        InstrumentContractSpecVersion oldest = history.get(1);
+        assertThat(newest.lotSize()).isEqualTo(500);
+        assertThat(newest.isCurrent()).isTrue();
+        assertThat(oldest.lotSize()).isEqualTo(250);
+        assertThat(oldest.isCurrent()).isFalse();
+        assertThat(oldest.effectiveTo()).isEqualTo(second);
+
+        assertThat(repository.resolveAsOf(canonicalInstrumentId, ProviderName.KITE, first.plusSeconds(1)))
+                .get().extracting(InstrumentContractSpecVersion::lotSize).isEqualTo(250);
+        assertThat(repository.resolveAsOf(canonicalInstrumentId, ProviderName.KITE, second.plusSeconds(1)))
+                .get().extracting(InstrumentContractSpecVersion::lotSize).isEqualTo(500);
+    }
+
+    @Test
+    void staleOutOfOrderObservationIsIgnored() {
+        Instant first = Instant.parse("2026-01-02T00:00:00Z");
+        Instant staleEarlier = Instant.parse("2026-01-01T00:00:00Z");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                250, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", first, "SYNC_1");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "128031238",
+                999, new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", staleEarlier, "SYNC_STALE");
+
+        assertThat(repository.history(canonicalInstrumentId, ProviderName.KITE)).hasSize(1);
+        assertThat(repository.resolveAsOf(canonicalInstrumentId, ProviderName.KITE, first.plusSeconds(1)))
+                .get().extracting(InstrumentContractSpecVersion::lotSize).isEqualTo(250);
+    }
+}

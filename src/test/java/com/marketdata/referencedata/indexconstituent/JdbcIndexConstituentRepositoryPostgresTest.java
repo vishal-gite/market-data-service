@@ -1,0 +1,154 @@
+package com.marketdata.referencedata.indexconstituent;
+
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Task 2.12 real-Postgres evidence for {@link JdbcIndexConstituentRepository}: idempotent
+ * membership registration (no reopening of an already-open row), departure closing,
+ * survivorship-bias-safe point-in-time membership lookup, and weight revision bump.
+ */
+class JdbcIndexConstituentRepositoryPostgresTest {
+
+    private static EmbeddedPostgres embeddedPostgres;
+    private static DataSource dataSource;
+    private JdbcIndexConstituentRepository repository;
+    private UUID constituentId;
+
+    @BeforeAll
+    static void startPostgresAndMigrate() throws IOException {
+        embeddedPostgres = EmbeddedPostgres.builder().start();
+        dataSource = embeddedPostgres.getPostgresDatabase();
+
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE canonical_instruments (
+                    canonical_instrument_id UUID NOT NULL PRIMARY KEY,
+                    instrument_class VARCHAR(16) NOT NULL,
+                    underlying VARCHAR(64),
+                    expiry_date DATE,
+                    strike_price NUMERIC(18, 6),
+                    option_type VARCHAR(2),
+                    exchange VARCHAR(16) NOT NULL,
+                    segment VARCHAR(16) NOT NULL,
+                    lot_size INTEGER NOT NULL,
+                    tick_size NUMERIC(18, 6) NOT NULL,
+                    trading_symbol VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL
+                )
+                """);
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .baselineVersion("40")
+                .baselineDescription("Pre-V41 schema stubbed (canonical_instruments only, see above)")
+                .baselineOnMigrate(true)
+                .load();
+        flyway.baseline();
+        flyway.migrate();
+    }
+
+    @AfterAll
+    static void stopPostgres() throws IOException {
+        if (embeddedPostgres != null) {
+            embeddedPostgres.close();
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        JdbcTemplate plain = new JdbcTemplate(dataSource);
+        plain.execute("TRUNCATE TABLE index_constituent_weights");
+        plain.execute("TRUNCATE TABLE index_constituent_membership");
+        plain.execute("TRUNCATE TABLE canonical_instruments CASCADE");
+        constituentId = UUID.randomUUID();
+        plain.update("""
+                INSERT INTO canonical_instruments (
+                    canonical_instrument_id, instrument_class, exchange, segment, lot_size, tick_size,
+                    trading_symbol, status
+                ) VALUES (?, 'EQUITY', 'NSE', 'EQ', 1, 0.05, 'RELIANCE', 'ACTIVE')
+                """, constituentId);
+        repository = new JdbcIndexConstituentRepository(new NamedParameterJdbcTemplate(dataSource));
+    }
+
+    @Test
+    void repeatedMembershipImportDoesNotReopenOrDuplicate() {
+        LocalDate effFrom = LocalDate.parse("2026-01-01");
+        Instant observedAt = Instant.parse("2026-01-01T00:00:00Z");
+        IndexConstituentMembership first = repository.upsertMembership(
+                "NIFTY_50", constituentId, "RELIANCE", effFrom, null, observedAt, "NSE", "https://nse.in/idx");
+        IndexConstituentMembership second = repository.upsertMembership(
+                "NIFTY_50", constituentId, "RELIANCE", effFrom.plusDays(5), null, observedAt.plusSeconds(10), "NSE", "https://nse.in/idx");
+
+        assertThat(second.id()).isEqualTo(first.id());
+        assertThat(repository.findMembershipAsOf("NIFTY_50", effFrom.plusDays(100))).hasSize(1);
+    }
+
+    @Test
+    void closeMembershipExcludesFromSubsequentPointInTimeLookup() {
+        LocalDate effFrom = LocalDate.parse("2026-01-01");
+        LocalDate effTo = LocalDate.parse("2026-06-01");
+        repository.upsertMembership("NIFTY_50", constituentId, "RELIANCE", effFrom, null,
+                Instant.parse("2026-01-01T00:00:00Z"), "NSE", "https://nse.in/idx");
+        repository.closeMembership("NIFTY_50", constituentId, effTo);
+
+        List<IndexConstituentMembership> beforeDeparture = repository.findMembershipAsOf("NIFTY_50", effTo.minusDays(1));
+        List<IndexConstituentMembership> afterDeparture = repository.findMembershipAsOf("NIFTY_50", effTo.plusDays(1));
+
+        assertThat(beforeDeparture).hasSize(1);
+        assertThat(afterDeparture).isEmpty();
+    }
+
+    @Test
+    void survivorshipBiasSafeLookupExcludesMembersNotYetJoinedAtAsOfDate() {
+        LocalDate effFrom = LocalDate.parse("2026-06-01");
+        repository.upsertMembership("NIFTY_50", constituentId, "RELIANCE", effFrom, null,
+                Instant.parse("2026-06-01T00:00:00Z"), "NSE", "https://nse.in/idx");
+
+        assertThat(repository.findMembershipAsOf("NIFTY_50", effFrom.minusDays(1))).isEmpty();
+        assertThat(repository.findMembershipAsOf("NIFTY_50", effFrom)).hasSize(1);
+    }
+
+    @Test
+    void identicalWeightReobservationDoesNotBumpRevision() {
+        LocalDate obsDate = LocalDate.parse("2026-01-05");
+        IndexConstituentWeight first = repository.upsertWeight(
+                "NIFTY_50", constituentId, obsDate, new BigDecimal("9.25"), "NSE", "https://nse.in/idx-weights");
+        IndexConstituentWeight second = repository.upsertWeight(
+                "NIFTY_50", constituentId, obsDate, new BigDecimal("9.25"), "NSE", "https://nse.in/idx-weights");
+
+        assertThat(first.revision()).isEqualTo(1);
+        assertThat(second.revision()).isEqualTo(1);
+        assertThat(second.id()).isEqualTo(first.id());
+    }
+
+    @Test
+    void changedWeightBumpsRevision() {
+        LocalDate obsDate = LocalDate.parse("2026-01-05");
+        repository.upsertWeight("NIFTY_50", constituentId, obsDate, new BigDecimal("9.25"), "NSE", "https://nse.in/idx-weights");
+        IndexConstituentWeight revised = repository.upsertWeight(
+                "NIFTY_50", constituentId, obsDate, new BigDecimal("9.40"), "NSE", "https://nse.in/idx-weights");
+
+        assertThat(revised.revision()).isEqualTo(2);
+        Optional<IndexConstituentWeight> latest = repository.findLatestWeightAsOf("NIFTY_50", constituentId, obsDate);
+        assertThat(latest).isPresent();
+        assertThat(latest.get().weightPercent()).isEqualByComparingTo("9.40");
+    }
+}

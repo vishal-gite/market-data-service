@@ -55,6 +55,26 @@ class RollingOptionIngestionPostgresTest {
         embeddedPostgres = EmbeddedPostgres.builder().start();
         dataSource = embeddedPostgres.getPostgresDatabase();
 
+        // V41 (Batch 5, Task 2.8) FK-references canonical_instruments (created by V11, which
+        // is skipped by this baseline like all pre-V40 migrations); stub matches V11's real
+        // schema closely enough to satisfy the FK constraint. V40 itself remains self-contained.
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE canonical_instruments (
+                    canonical_instrument_id UUID NOT NULL PRIMARY KEY,
+                    instrument_class VARCHAR(16) NOT NULL,
+                    underlying VARCHAR(64),
+                    expiry_date DATE,
+                    strike_price NUMERIC(18, 6),
+                    option_type VARCHAR(2),
+                    exchange VARCHAR(16) NOT NULL,
+                    segment VARCHAR(16) NOT NULL,
+                    lot_size INTEGER NOT NULL,
+                    tick_size NUMERIC(18, 6) NOT NULL,
+                    trading_symbol VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL
+                )
+                """);
+
         Flyway flyway = Flyway.configure()
                 .dataSource(dataSource)
                 .locations("classpath:db/migration")

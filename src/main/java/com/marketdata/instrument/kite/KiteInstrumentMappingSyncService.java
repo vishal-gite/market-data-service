@@ -8,6 +8,11 @@ import com.marketdata.instrument.canonical.MappingRegistrationResult;
 import com.marketdata.instrument.canonical.MappingSource;
 import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.instrument.canonical.ValidationStatus;
+import com.marketdata.instrument.contractspec.ContractTradingStatus;
+import com.marketdata.instrument.contractspec.InstrumentContractSpecHistoryRecorder;
+import com.marketdata.instrument.contractspec.NoOpInstrumentContractSpecHistoryRecorder;
+import com.marketdata.referencedata.indexcatalog.NoOpReferenceIndexCatalogSeeder;
+import com.marketdata.referencedata.indexcatalog.ReferenceIndexCatalogSeeder;
 import com.marketdata.instrument.model.DerivativeContract;
 import com.marketdata.instrument.model.Instrument;
 import com.marketdata.instrument.model.InstrumentType;
@@ -19,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -59,6 +65,8 @@ public class KiteInstrumentMappingSyncService {
 
     private final CanonicalInstrumentMappingService mappingService;
     private final InstrumentMasterSnapshotRecorder snapshotRecorder;
+    private final InstrumentContractSpecHistoryRecorder contractSpecRecorder;
+    private final ReferenceIndexCatalogSeeder referenceIndexCatalogSeeder;
     private final AtomicBoolean syncInProgress = new AtomicBoolean(false);
 
     public KiteInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService) {
@@ -73,8 +81,39 @@ public class KiteInstrumentMappingSyncService {
      */
     public KiteInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
                                              InstrumentMasterSnapshotRecorder snapshotRecorder) {
+        this(mappingService, snapshotRecorder, new NoOpInstrumentContractSpecHistoryRecorder());
+    }
+
+    /**
+     * Batch 5 Task 2.8: overload adding effective-dated contract specification history
+     * recording, hooked directly into {@link #registerOne} (not a separate event listener)
+     * so it always runs after the canonical instrument id for this observation is already
+     * known -- avoiding any race with the async virtual-thread sync this service itself
+     * triggers from {@link #onInstrumentMasterSynced}. Both existing constructors above are
+     * preserved unchanged (delegating to a no-op recorder) so no existing caller or test is
+     * affected.
+     */
+    public KiteInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
+                                             InstrumentMasterSnapshotRecorder snapshotRecorder,
+                                             InstrumentContractSpecHistoryRecorder contractSpecRecorder) {
+        this(mappingService, snapshotRecorder, contractSpecRecorder, NoOpReferenceIndexCatalogSeeder.INSTANCE);
+    }
+
+    /**
+     * Batch 5 Task 2.6: overload adding reference-index catalog seeding for already-wired
+     * benchmark/volatility index instruments (e.g. India VIX, NIFTY 50), hooked at the same
+     * point as the contract-spec recorder above for the same race-avoidance reason. All
+     * three existing constructors above are preserved unchanged (delegating to a no-op
+     * seeder) so no existing caller or test is affected.
+     */
+    public KiteInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
+                                             InstrumentMasterSnapshotRecorder snapshotRecorder,
+                                             InstrumentContractSpecHistoryRecorder contractSpecRecorder,
+                                             ReferenceIndexCatalogSeeder referenceIndexCatalogSeeder) {
         this.mappingService = mappingService;
         this.snapshotRecorder = snapshotRecorder;
+        this.contractSpecRecorder = contractSpecRecorder;
+        this.referenceIndexCatalogSeeder = referenceIndexCatalogSeeder;
     }
 
     @EventListener
@@ -113,12 +152,17 @@ public class KiteInstrumentMappingSyncService {
         InstrumentMasterSnapshotRecorder.SnapshotRecordingSession snapshotSession =
                 beginSnapshotSafely(ProviderName.KITE);
 
+        // One observation instant for the whole sync run: every contract-spec-history row
+        // produced by this run shares the same effective_from, so a run is attributable as a
+        // single logical observation rather than many micro-versions with distinct timestamps.
+        Instant observedAt = Instant.now();
+
         Set<Long> derivativeTokens = new HashSet<>();
         for (DerivativeContract contract : derivatives) {
             derivativeTokens.add(contract.instrumentToken());
             String providerInstrumentId = String.valueOf(contract.instrumentToken());
             CanonicalInstrumentAttributes attributes = toAttributes(contract);
-            registerOne(providerInstrumentId, attributes, registered, invalid, failed);
+            registerOne(providerInstrumentId, attributes, registered, invalid, failed, observedAt);
             recordSnapshotEntrySafely(snapshotSession, providerInstrumentId, attributes);
             snapshotted.incrementAndGet();
         }
@@ -128,7 +172,7 @@ public class KiteInstrumentMappingSyncService {
             }
             String providerInstrumentId = String.valueOf(instrument.instrumentToken());
             CanonicalInstrumentAttributes attributes = toAttributes(instrument);
-            registerOne(providerInstrumentId, attributes, registered, invalid, failed);
+            registerOne(providerInstrumentId, attributes, registered, invalid, failed, observedAt);
             recordSnapshotEntrySafely(snapshotSession, providerInstrumentId, attributes);
             snapshotted.incrementAndGet();
         }
@@ -166,12 +210,20 @@ public class KiteInstrumentMappingSyncService {
     }
 
     private void registerOne(String providerInstrumentId, CanonicalInstrumentAttributes attributes,
-                              AtomicInteger registered, AtomicInteger invalid, AtomicInteger failed) {
+                              AtomicInteger registered, AtomicInteger invalid, AtomicInteger failed, Instant observedAt) {
         try {
             MappingRegistrationResult result = mappingService.registerMapping(new MappingRegistrationRequest(
                     ProviderName.KITE, providerInstrumentId, attributes, MappingSource.INSTRUMENT_MASTER_SYNC));
             if (result.mapping().validationStatus() == ValidationStatus.VALID) {
                 registered.incrementAndGet();
+                if (result.canonicalInstrument() != null) {
+                    // Defensive guard: a real registerMapping() call always returns a
+                    // non-null canonicalInstrument alongside a VALID mapping, but this keeps
+                    // a successful registration from ever being miscounted as "failed" if
+                    // that contract is ever violated (e.g. by a future caller/mocked result).
+                    recordContractSpecSafely(result, providerInstrumentId, attributes, observedAt);
+                    seedReferenceIndexSafely(result, attributes);
+                }
             } else {
                 invalid.incrementAndGet();
             }
@@ -180,6 +232,39 @@ public class KiteInstrumentMappingSyncService {
                 log.warn("Failed registering Kite mapping for token {}: {}", providerInstrumentId, e.getMessage());
             }
         }
+    }
+
+    /**
+     * Contract-spec history is recorded only for validly-registered mappings, since an
+     * invalid/quarantined mapping has no resolvable canonical instrument id to key history
+     * against. Recording itself is delegated to {@link #contractSpecRecorder}, which is
+     * responsible for never propagating a recording failure back into this hot sync loop.
+     */
+    private void recordContractSpecSafely(MappingRegistrationResult result, String providerInstrumentId,
+                                           CanonicalInstrumentAttributes attributes, Instant observedAt) {
+        contractSpecRecorder.recordObservation(
+                result.canonicalInstrument().canonicalInstrumentId(),
+                ProviderName.KITE,
+                providerInstrumentId,
+                attributes.lotSize(),
+                attributes.tickSize(),
+                ContractTradingStatus.ACTIVE,
+                "INR",
+                observedAt,
+                "KITE_INSTRUMENT_MASTER_SYNC");
+    }
+
+    /**
+     * Only an INDEX-class instrument can ever be a reference index; the seeder itself
+     * further filters against the configured benchmark universe, so a non-benchmark index
+     * (if one is ever registered) is correctly left untagged.
+     */
+    private void seedReferenceIndexSafely(MappingRegistrationResult result, CanonicalInstrumentAttributes attributes) {
+        if (attributes.instrumentClass() != InstrumentClass.INDEX) {
+            return;
+        }
+        referenceIndexCatalogSeeder.seedIfBenchmark(
+                result.canonicalInstrument().canonicalInstrumentId(), attributes.tradingSymbol());
     }
 
     private static CanonicalInstrumentAttributes toAttributes(Instrument instrument) {
