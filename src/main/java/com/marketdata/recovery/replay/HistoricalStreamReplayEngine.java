@@ -95,7 +95,8 @@ public class HistoricalStreamReplayEngine implements ReplayEngine {
                         inferredSource,
                         t.marketDepth(),
                         t.totalBuyQuantity(),
-                        t.totalSellQuantity()
+                        t.totalSellQuantity(),
+                        t.lastTradedTimestamp()
                 );
                 publishingService.publishNormalizedTick(normTick, traceId);
                 ticksReplayed++;

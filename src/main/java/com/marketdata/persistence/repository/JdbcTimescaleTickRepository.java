@@ -59,6 +59,12 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
         Instant systemIngressTime = ingressTs != null ? ingressTs.toInstant() : time;
         Timestamp exchTs = rs.getTimestamp("exchange_timestamp");
         Instant exchangeTime = exchTs != null ? exchTs.toInstant() : null;
+        Timestamp lastTradedTs = null;
+        try {
+            lastTradedTs = rs.getTimestamp("last_traded_timestamp");
+        } catch (SQLException ignored) {
+        }
+        Instant lastTradedTime = lastTradedTs != null ? lastTradedTs.toInstant() : null;
 
         UUID tickId = null;
         try {
@@ -88,6 +94,7 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                 rs.getObject("total_buy_quantity", Integer.class),
                 rs.getObject("total_sell_quantity", Integer.class),
                 exchangeTime,
+                lastTradedTime,
                 deserializeDepth(rs),
                 canonicalInstrumentId
         );
@@ -147,8 +154,8 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                 last_traded_quantity, volume_traded, average_traded_price,
                 open_interest, open_interest_day_high, open_interest_day_low,
                 total_buy_quantity, total_sell_quantity, exchange_timestamp, market_depth,
-                canonical_instrument_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
+                canonical_instrument_id, last_traded_timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
             ON CONFLICT (time, instrument_token, tick_id) DO NOTHING
         """;
 
@@ -179,6 +186,7 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                     }
                     UUID canonicalId = parseCanonicalId(t.canonicalInstrumentId());
                     ps.setObject(16, canonicalId, Types.OTHER);
+                    ps.setTimestamp(17, t.lastTradedTimestamp() != null ? Timestamp.from(t.lastTradedTimestamp()) : null);
                 }
         );
 

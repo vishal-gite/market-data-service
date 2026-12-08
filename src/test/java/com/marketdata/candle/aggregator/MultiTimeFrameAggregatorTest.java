@@ -26,7 +26,7 @@ class MultiTimeFrameAggregatorTest {
                 published.set(bar);
             }
         };
-        MultiTimeFrameAggregator aggregator = new MultiTimeFrameAggregator(new TimeFrameBucketResolver(), publisher);
+        MultiTimeFrameAggregator aggregator = new MultiTimeFrameAggregator(new TimeFrameBucketResolver(), publisher, "5m,15m");
 
         Instant frameStart = Instant.parse("2026-11-11T07:10:00Z");
         BigDecimal[] opens = {
@@ -69,7 +69,7 @@ class MultiTimeFrameAggregatorTest {
                 published.set(bar);
             }
         };
-        MultiTimeFrameAggregator aggregator = new MultiTimeFrameAggregator(new TimeFrameBucketResolver(), publisher);
+        MultiTimeFrameAggregator aggregator = new MultiTimeFrameAggregator(new TimeFrameBucketResolver(), publisher, "5m,15m");
 
         Instant frameStart = Instant.parse("2026-11-11T07:15:00Z");
         // Only 4 of 5 expected 1m bars arrive; minute index 3 is skipped (gap). The 5th
@@ -85,6 +85,33 @@ class MultiTimeFrameAggregatorTest {
 
         CandleBar fiveMinBar = published.get();
         assertTrue(fiveMinBar.isSynthetic(), "missing a constituent 1m bar must mark the rollup as partial/synthetic");
+    }
+
+    @Test
+    void liveRollupTimeFramesAreConfigurableNotHardcoded() {
+        // Task 2.10: the set of live-rolled-up higher timeframes must be driven by configuration,
+        // not a fixed pair of hardcoded calls. Configuring only "3m" must roll up 3m and must NOT
+        // produce a 5m/15m candle.
+        AtomicReference<CandleBar> threeMinBar = new AtomicReference<>();
+        AtomicReference<CandleBar> fiveMinBar = new AtomicReference<>();
+        ApplicationEventPublisher publisher = event -> {
+            if (event instanceof CandleBar bar) {
+                if (bar.timeFrame() == TimeFrame.THREE_MINUTE) threeMinBar.set(bar);
+                if (bar.timeFrame() == TimeFrame.FIVE_MINUTE) fiveMinBar.set(bar);
+            }
+        };
+        MultiTimeFrameAggregator aggregator = new MultiTimeFrameAggregator(new TimeFrameBucketResolver(), publisher, "3m");
+
+        Instant frameStart = Instant.parse("2026-11-11T07:09:00Z");
+        for (int i = 0; i < 3; i++) {
+            Instant minuteStart = frameStart.plusSeconds(i * 60L);
+            aggregator.onClosedOneMinuteBar(oneMinuteBar(minuteStart,
+                    new BigDecimal("100.00"), new BigDecimal("100.00"),
+                    new BigDecimal("100.00"), new BigDecimal("100.00"), 1L));
+        }
+
+        assertTrue(threeMinBar.get() != null, "configured 3m timeframe must be rolled up");
+        assertEquals(null, fiveMinBar.get(), "unconfigured 5m timeframe must not be rolled up");
     }
 
     private CandleBar oneMinuteBar(Instant start, BigDecimal open, BigDecimal high, BigDecimal low,

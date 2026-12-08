@@ -38,9 +38,17 @@ public class MarketSessionResolver {
         Optional<SpecialTradingSession> specialOpt = repository.findSpecialSession(date);
         if (specialOpt.isPresent() && specialOpt.get().segments().contains(segment)) {
             SpecialTradingSession spec = specialOpt.get();
-            if (time.isBefore(spec.preOpenStart())) return MarketSessionState.CLOSED;
+            LocalTime effectivePreOpenStart = spec.preOpenStart() != null ? spec.preOpenStart() : spec.regularTradingStart();
+            if (time.isBefore(effectivePreOpenStart)) return MarketSessionState.CLOSED;
             if (time.isBefore(spec.regularTradingStart())) return MarketSessionState.PRE_OPEN;
-            if (!time.isAfter(spec.regularTradingEnd())) return MarketSessionState.SPECIAL_SESSION;
+            if (!time.isAfter(spec.regularTradingEnd())) {
+                // An EARLY_CLOSURE session is still a standard daytime trading session, merely
+                // shortened -- it must report REGULAR_TRADING (KI-17), not the SPECIAL_SESSION
+                // state reserved for genuinely non-standard sessions such as Muhurat trading.
+                return spec.sessionType() == SpecialSessionType.EARLY_CLOSURE
+                        ? MarketSessionState.REGULAR_TRADING
+                        : MarketSessionState.SPECIAL_SESSION;
+            }
             return MarketSessionState.CLOSED;
         }
 

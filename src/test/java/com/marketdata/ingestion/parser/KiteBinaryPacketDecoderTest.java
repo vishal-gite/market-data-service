@@ -53,10 +53,25 @@ class KiteBinaryPacketDecoderTest {
         assertEquals(750L, decoded.volumeTraded());
         assertEquals(900L, decoded.openInterest());
         assertEquals(Instant.ofEpochSecond(exchangeSeconds), decoded.exchangeTimestamp());
+        // Task 2.17: the wire's distinct last-traded timestamp (embedded as 1_766_999_900 in
+        // fullPacket(), earlier than exchangeSeconds) must be preserved separately, not discarded
+        // in favour of the exchange timestamp when both are present on the wire.
+        assertEquals(Instant.ofEpochSecond(1_766_999_900L), decoded.lastTradedTimestamp());
         assertEquals(5, decoded.depth().buyLevels().length);
         assertEquals(12, decoded.depth().buyLevels()[0].quantity());
         assertEquals(12300L, decoded.depth().buyLevels()[0].priceInPaise());
         assertEquals(2, decoded.depth().buyLevels()[0].orders());
+    }
+
+    @Test
+    void fallsBackToLastTradedTimestampAsExchangeTimestampWhenExchangeTimestampIsAbsent() {
+        RawQuotePacket decoded = decode(singlePacket(fullPacket(0L))).getFirst();
+
+        // exchangeSeconds=0 (absent on the wire) -> exchangeTimestamp falls back to the
+        // last-traded timestamp, preserving pre-existing fallback parity, while lastTradedTimestamp
+        // itself remains populated rather than being nulled out as a side effect of the fallback.
+        assertEquals(Instant.ofEpochSecond(1_766_999_900L), decoded.exchangeTimestamp());
+        assertEquals(Instant.ofEpochSecond(1_766_999_900L), decoded.lastTradedTimestamp());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.marketdata.calendar.repository;
 
 import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.model.SpecialSessionType;
 import com.marketdata.calendar.model.SpecialTradingSession;
 import com.marketdata.calendar.model.TradingHoliday;
 import org.springframework.jdbc.core.RowMapper;
@@ -51,10 +52,14 @@ public class JdbcTradingCalendarRepository implements TradingCalendarRepository 
         @Override
         public SpecialTradingSession mapRow(ResultSet rs, int rowNum) throws SQLException {
             LocalDate date = rs.getDate("session_date").toLocalDate();
-            LocalTime preOpen = rs.getTime("pre_open_start").toLocalTime();
+            java.sql.Time preOpenTime = rs.getTime("pre_open_start");
+            LocalTime preOpen = preOpenTime != null ? preOpenTime.toLocalTime() : null;
             LocalTime start = rs.getTime("trading_start").toLocalTime();
             LocalTime end = rs.getTime("trading_end").toLocalTime();
             String reason = rs.getString("reason");
+            String sessionTypeStr = rs.getString("session_type");
+            SpecialSessionType sessionType = sessionTypeStr != null
+                    ? SpecialSessionType.valueOf(sessionTypeStr) : SpecialSessionType.MUHURAT;
 
             Array array = rs.getArray("affected_segments");
             Set<MarketSegment> segments = new HashSet<>();
@@ -65,7 +70,7 @@ public class JdbcTradingCalendarRepository implements TradingCalendarRepository 
                 }
             }
 
-            return new SpecialTradingSession(date, preOpen, start, end, reason, segments);
+            return new SpecialTradingSession(date, preOpen, start, end, reason, segments, sessionType);
         }
     };
 
@@ -120,26 +125,30 @@ public class JdbcTradingCalendarRepository implements TradingCalendarRepository 
         if (sessions == null || sessions.isEmpty()) return;
 
         String sql = """
-            INSERT INTO special_trading_sessions (session_date, pre_open_start, trading_start, trading_end, reason, affected_segments)
-            VALUES (:date, :preOpen, :start, :end, :reason, :segments)
+            INSERT INTO special_trading_sessions (session_date, pre_open_start, trading_start, trading_end, reason, affected_segments, session_type)
+            VALUES (:date, :preOpen, :start, :end, :reason, :segments, :sessionType)
             ON CONFLICT (session_date) DO UPDATE SET
                 pre_open_start = EXCLUDED.pre_open_start,
                 trading_start = EXCLUDED.trading_start,
                 trading_end = EXCLUDED.trading_end,
                 reason = EXCLUDED.reason,
-                affected_segments = EXCLUDED.affected_segments
+                affected_segments = EXCLUDED.affected_segments,
+                session_type = EXCLUDED.session_type
         """;
 
         List<MapSqlParameterSource> batch = new ArrayList<>(sessions.size());
         for (SpecialTradingSession s : sessions) {
             String[] segStrings = s.segments().stream().map(Enum::name).toArray(String[]::new);
+            // preOpenStart is nullable (e.g. an EARLY_CLOSURE session may only curate a shortened
+            // close, relying on the standard morning open) -- must not NPE on null here.
             MapSqlParameterSource params = new MapSqlParameterSource()
                     .addValue("date", Date.valueOf(s.sessionDate()))
-                    .addValue("preOpen", java.sql.Time.valueOf(s.preOpenStart()))
+                    .addValue("preOpen", s.preOpenStart() != null ? java.sql.Time.valueOf(s.preOpenStart()) : null, java.sql.Types.TIME)
                     .addValue("start", java.sql.Time.valueOf(s.regularTradingStart()))
                     .addValue("end", java.sql.Time.valueOf(s.regularTradingEnd()))
                     .addValue("reason", s.sessionReason())
-                    .addValue("segments", segStrings);
+                    .addValue("segments", segStrings)
+                    .addValue("sessionType", s.sessionType().name());
             batch.add(params);
         }
 

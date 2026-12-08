@@ -1,7 +1,11 @@
 package com.marketdata.historical.coverage;
 
 import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.model.MarketSessionState;
+import com.marketdata.calendar.model.MarketTimingConfig;
+import com.marketdata.calendar.model.TradingSessionWindow;
 import com.marketdata.calendar.resolver.TradingDayCalculator;
+import com.marketdata.calendar.service.TradingCalendarService;
 import com.marketdata.candle.model.TimeFrame;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,14 +32,32 @@ class HistoricalCoverageGapDetectionServiceTest {
     private static final double THRESHOLD_RATIO = 0.9;
 
     private TradingDayCalculator tradingDayCalculator;
+    private TradingCalendarService tradingCalendarService;
     private CoverageLedgerRepository ledgerRepository;
     private HistoricalCoverageGapDetectionService service;
 
     @BeforeEach
     void setUp() {
         tradingDayCalculator = mock(TradingDayCalculator.class);
+        tradingCalendarService = mock(TradingCalendarService.class);
         ledgerRepository = mock(CoverageLedgerRepository.class);
-        service = new HistoricalCoverageGapDetectionService(tradingDayCalculator, ledgerRepository, THRESHOLD_RATIO);
+        service = new HistoricalCoverageGapDetectionService(
+                tradingDayCalculator, tradingCalendarService, ledgerRepository, THRESHOLD_RATIO);
+
+        // Replicates the pre-existing standard-hours expectation (375 one-minute candles) for both
+        // segments unless a test explicitly overrides it with a special (e.g. shortened) session window.
+        when(tradingCalendarService.getSessionWindow(org.mockito.ArgumentMatchers.any(), eq(MarketSegment.NSE_EQUITY)))
+                .thenReturn(standardWindow(MarketSegment.NSE_EQUITY));
+        when(tradingCalendarService.getSessionWindow(org.mockito.ArgumentMatchers.any(), eq(MarketSegment.NSE_FNO)))
+                .thenReturn(standardWindow(MarketSegment.NSE_FNO));
+    }
+
+    private static TradingSessionWindow standardWindow(MarketSegment segment) {
+        MarketTimingConfig cfg = segment == MarketSegment.NSE_FNO
+                ? MarketTimingConfig.defaultNseFno() : MarketTimingConfig.defaultNseEquity();
+        return new TradingSessionWindow(TRADING_DAY, segment, MarketSessionState.REGULAR_TRADING,
+                cfg.standardPreOpenStart(), cfg.standardPreOpenEnd(), cfg.standardTradingStart(),
+                cfg.standardTradingEnd(), cfg.standardPostCloseEnd(), true);
     }
 
     @Test
@@ -58,6 +80,25 @@ class HistoricalCoverageGapDetectionServiceTest {
 
         assertEquals(CoverageStatus.MISSING, entry.status());
         verify(ledgerRepository).upsert(entry);
+    }
+
+    @Test
+    void muhuratSessionUsesActualSessionWindowNotStandardHoursForExpectedCount() {
+        // Muhurat window is 18:15-19:15 (60 one-minute candles), not the standard 375.
+        when(tradingDayCalculator.isTradingDay(TRADING_DAY, MarketSegment.NSE_EQUITY)).thenReturn(true);
+        TradingSessionWindow muhuratWindow = new TradingSessionWindow(
+                TRADING_DAY, MarketSegment.NSE_EQUITY, MarketSessionState.SPECIAL_SESSION,
+                java.time.LocalTime.of(18, 0), java.time.LocalTime.of(18, 15),
+                java.time.LocalTime.of(18, 15), java.time.LocalTime.of(19, 15),
+                java.time.LocalTime.of(19, 15), true);
+        when(tradingCalendarService.getSessionWindow(TRADING_DAY, MarketSegment.NSE_EQUITY)).thenReturn(muhuratWindow);
+        when(ledgerRepository.countCandlesForDay(TOKEN, TimeFrame.ONE_MINUTE, TRADING_DAY))
+                .thenReturn(new CandleDayCount(60, Instant.now(), Instant.now()));
+
+        CoverageLedgerEntry entry = service.reconcileDay(TOKEN, SYMBOL, false, TimeFrame.ONE_MINUTE, TRADING_DAY);
+
+        assertEquals(60, entry.expectedCandleCount());
+        assertEquals(CoverageStatus.COMPLETE, entry.status());
     }
 
     @Test

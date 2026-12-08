@@ -6,6 +6,63 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Part 2, Batch 6 — Trading Calendar/Session Correctness and Timestamp Fidelity (migration V42)
+- Task 2.9 (trading calendar/session correctness): `SpecialSessionType` now
+  distinguishes `MUHURAT` (an isolated extended-hours window, independent of
+  the standard session) from `EARLY_CLOSURE` (the standard morning open is
+  preserved; only the close is shortened), carried via the additive
+  `session_type` column (`V42`, `special_trading_sessions`).
+  `MarketSessionResolver` and `TradingCalendarServiceImpl.getSessionWindow()`
+  resolve each type's window correctly instead of always substituting the
+  special session's own (Muhurat-shaped) window. No new `MarketSessionState`
+  value was introduced — an `EARLY_CLOSURE` session during its active window
+  still reports `REGULAR_TRADING`, now correctly bounded by its own shortened
+  close rather than the standard end-of-day time. Closes KI-17.
+- Task 2.9 bug fix: `JdbcTradingCalendarRepository.saveSpecialSessions()` and
+  its row mapper unconditionally called `java.sql.Time.valueOf(...)`/
+  `ResultSet.getTime(...).toLocalTime()` on `pre_open_start`, which throws a
+  `NullPointerException` for any session with a null `preOpenStart` (a
+  legitimate state for an `EARLY_CLOSURE` session that relies on the
+  standard morning open). Fixed to null-check on both the write and read
+  paths. Closes KI-56.
+- Task 2.17 (provider timestamp fidelity): `KiteBinaryPacketDecoder
+  .parseFullPacket()` previously collapsed the provider's exchange timestamp
+  and last-traded timestamp into a single value whenever both were present,
+  discarding the genuinely distinct last-traded timestamp. Both are now
+  decoded and preserved independently end-to-end: `RawQuotePacket` gained a
+  `lastTradedTimestamp` field; `NormalizedTick` and `TickEntity` carry it
+  through normalization and persistence into the new, nullable, additive
+  `market_ticks.last_traded_timestamp` column (`V42`). The pre-existing
+  exchange-timestamp fallback-to-last-traded-time behavior (used only when
+  no exchange timestamp is present) is unchanged. The deterministic tick-ID
+  fingerprint now includes this field for newly computed ids only; legacy
+  constructor/fingerprint overloads are preserved for all pre-existing call
+  sites. Closes KI-55.
+- Migration `V42` guards both `ALTER TABLE` statements with
+  `to_regclass(...) IS NOT NULL` checks so the migration is a no-op against
+  any Postgres-backed test harness that baselines Flyway past the version
+  that originally created `special_trading_sessions`/`market_ticks` (both
+  pre-V19) — a real deployment schema (always starting from V1) is
+  unaffected and both `ALTER TABLE` statements execute exactly as a plain
+  additive migration.
+- Tests: new `MarketSessionResolverTest` (3) and
+  `TradingCalendarServiceImplTest` (4) — first-ever unit coverage for these
+  two central Task 2.9 components; new
+  `JdbcTradingCalendarRepositoryIntegrationTest` (2, embedded-Postgres via
+  Testcontainers) covering `session_type` round-trip and the null
+  `preOpenStart` fix; `KiteBinaryPacketDecoderTest` extended with a
+  timestamp-distinctness assertion and a new fallback-preservation test;
+  `DefaultTickNormalizationMapperTest` and
+  `JdbcTimescaleTickRepositoryIntegrationTest` extended for the new field.
+  Full main-module regression suite: 849 tests, 0 failures, 0 errors (1
+  pre-existing skip). The two Testcontainers-based integration tests
+  (new `JdbcTradingCalendarRepositoryIntegrationTest` and pre-existing
+  `JdbcTimescaleTickRepositoryIntegrationTest`) aborted gracefully (0 tests
+  run, no failure) in this session due to a Docker-Desktop/Testcontainers
+  Java-client npipe connectivity issue — the Docker CLI itself was
+  functional throughout; this is an environment limitation, not a code
+  defect, and affects a pre-existing test identically.
+
 ### Service 1 Batch 1 of 8 — Canonical Instrument Identity, Provider Provenance and Historical Mapping Correctness
 - R1.03 (complete point-in-time canonical mapping validation): added
   `CanonicalInstrumentMappingService.resolveMappingCoverage(provider,

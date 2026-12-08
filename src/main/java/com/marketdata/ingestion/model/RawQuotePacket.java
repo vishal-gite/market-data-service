@@ -19,6 +19,11 @@ public record RawQuotePacket(
         long openInterestDayHigh,
         long openInterestDayLow,
         Instant exchangeTimestamp,
+        // Task 2.17: the wire-supplied last-traded timestamp, preserved distinctly from
+        // exchangeTimestamp. Only FULL-mode packets carry this field; null for LTP/QUOTE/INDEX
+        // modes and whenever the provider sends a zero/absent value. Never backfilled from
+        // exchangeTimestamp or vice versa -- see KiteBinaryPacketDecoder#parseFullPacket.
+        Instant lastTradedTimestamp,
         RawMarketDepth depth,
         long ingressNanos
 ) {}

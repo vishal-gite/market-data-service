@@ -120,7 +120,8 @@ public class DefaultTickNormalizationMapper implements TickNormalizationMapper {
                 resolvedTs.source(),
                 orderBookDepth,
                 totalBuyQty,
-                totalSellQty
+                totalSellQty,
+                rawPacket.lastTradedTimestamp()
         );
 
         return new EnrichedNormalizedEvent(

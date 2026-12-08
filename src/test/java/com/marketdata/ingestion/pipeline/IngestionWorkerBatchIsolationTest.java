@@ -218,7 +218,7 @@ class IngestionWorkerBatchIsolationTest {
         return new RawQuotePacket(
                 index, RawTickType.LTP, 10000, 1, 10000, 500,
                 0, 0, 9900, 10100, 9800, 9950, 0, 0, 0,
-                Instant.now(), null, System.nanoTime()
+                Instant.now(), null, null, System.nanoTime()
         );
     }
 

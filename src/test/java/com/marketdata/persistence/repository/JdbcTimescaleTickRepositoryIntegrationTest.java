@@ -65,7 +65,9 @@ class JdbcTimescaleTickRepositoryIntegrationTest {
                     total_buy_quantity INTEGER,
                     total_sell_quantity INTEGER,
                     exchange_timestamp TIMESTAMPTZ,
+                    last_traded_timestamp TIMESTAMPTZ,
                     market_depth JSONB,
+                    canonical_instrument_id UUID,
                     PRIMARY KEY (time, instrument_token, tick_id)
                 )
                 """);
@@ -85,10 +87,11 @@ class JdbcTimescaleTickRepositoryIntegrationTest {
     void batchPersistsNormalizedTickAndCanReadItBack() {
         Instant eventTime = Instant.parse("2026-11-08T10:00:00Z");
         Instant ingressTime = eventTime.plusMillis(3);
+        Instant lastTradedTime = eventTime.minusMillis(2);
         TickEntity tick = new TickEntity(
                 null, eventTime, ingressTime, 7654321L, new BigDecimal("123.45"),
                 5, 1200L, new BigDecimal("122.98"), 300L, 400L, 250L, 40, 50,
-                eventTime.minusMillis(1), null
+                eventTime.minusMillis(1), lastTradedTime, null, null
         );
 
         int inserted = repository.batchInsertTicks(List.of(tick));
@@ -104,5 +107,7 @@ class JdbcTimescaleTickRepositoryIntegrationTest {
         assertEquals(40, persisted.getFirst().totalBuyQuantity());
         assertEquals(50, persisted.getFirst().totalSellQuantity());
         assertEquals(eventTime.minusMillis(1), persisted.getFirst().exchangeTimestamp());
+        // Task 2.17: last-traded timestamp must round-trip distinctly from exchange timestamp.
+        assertEquals(lastTradedTime, persisted.getFirst().lastTradedTimestamp());
     }
 }

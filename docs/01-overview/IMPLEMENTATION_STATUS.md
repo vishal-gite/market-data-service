@@ -41,6 +41,16 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 | Asynchronous Parquet export + Garage upload + presigned URL | CODE-LEVEL VERIFIED (Garage presigned-URL mechanism independently RUNTIME VERIFIED via direct boto3 test) | App's own `ParquetExportClient` Java code path not yet exercised live end-to-end. |
 | Lineage API + Micrometer observability (Batch 5.7) | CODE-LEVEL VERIFIED | Consumer-lag wiring is code-complete; no live lag value sampled yet (no Docker Kafka traffic in that pass). |
 
+## Part 2, Batch 6 — Trading calendar/session correctness and timestamp fidelity (migration V42)
+
+| Capability | Status | Notes |
+|---|---|---|
+| `EARLY_CLOSURE` vs. `MUHURAT` special-session-type-aware window resolution (Task 2.9) | CODE-LEVEL VERIFIED | `SpecialSessionType`, `MarketSessionResolver`, `TradingCalendarServiceImpl.getSessionWindow()`; first-ever unit coverage added this batch (`MarketSessionResolverTest`, `TradingCalendarServiceImplTest`). Closes KI-17. |
+| `JdbcTradingCalendarRepository` `session_type` persistence, null-`preOpenStart` handling | CODE-LEVEL VERIFIED | New `JdbcTradingCalendarRepositoryIntegrationTest` (Testcontainers-based); did not execute at runtime this session (Docker-Desktop/Testcontainers Java-client npipe connectivity issue — Docker CLI itself functional). Closes KI-56 (a genuine `NullPointerException` found and fixed on both the save and read paths). |
+| Distinct exchange vs. last-traded timestamp preservation (Task 2.17) | CODE-LEVEL VERIFIED | `KiteBinaryPacketDecoder.parseFullPacket()` no longer collapses the two wire fields; `NormalizedTick`/`TickEntity`/`JdbcTimescaleTickRepository` carry `lastTradedTimestamp` through to `market_ticks.last_traded_timestamp` (`V42`, additive, nullable). Pre-existing fallback behavior (missing exchange timestamp → last-traded time) unchanged. Closes KI-55. |
+| Full main-module regression suite | RUNTIME VERIFIED | 849 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS`. |
+| Flink-datalake module | NOT APPLICABLE | No references to the changed tables/fields found in `flink-datalake`; module is independent of this batch's changes and was not re-run. |
+
 ## Known gaps / not yet runtime-proven
 
 - A **populated-data** runtime pass of the bounded derivation job (real archived

@@ -24,6 +24,11 @@ public record TickEntity(
         Integer totalBuyQuantity,
         Integer totalSellQuantity,
         Instant exchangeTimestamp,
+        // Task 2.17: the exchange's own last-traded timestamp, distinct from exchangeTimestamp
+        // (which may itself fall back to this value when the exchange timestamp proper is
+        // absent on the wire -- see KiteBinaryPacketDecoder#parseFullPacket). Nullable: not every
+        // packet type carries it.
+        Instant lastTradedTimestamp,
         OrderBookDepth marketDepth,
         // Phase 4: canonical instrument identity (Phase 1 mapping), nullable on a resolver
         // cache miss. Deliberately excluded from the tick_id fingerprint below -- dedup
@@ -55,9 +60,34 @@ public record TickEntity(
                     totalBuyQuantity,
                     totalSellQuantity,
                     exchangeTimestamp,
+                    lastTradedTimestamp,
                     marketDepth
             );
         }
+    }
+
+    /** Legacy 16-arg overload (pre-Task-2.17) retained for callers that do not yet supply lastTradedTimestamp. */
+    public TickEntity(
+            UUID tickId,
+            Instant time,
+            Instant systemIngressTimestamp,
+            long instrumentToken,
+            BigDecimal lastPrice,
+            Integer lastTradedQuantity,
+            Long volumeTraded,
+            BigDecimal averageTradedPrice,
+            Long openInterest,
+            Long openInterestDayHigh,
+            Long openInterestDayLow,
+            Integer totalBuyQuantity,
+            Integer totalSellQuantity,
+            Instant exchangeTimestamp,
+            OrderBookDepth marketDepth,
+            String canonicalInstrumentId
+    ) {
+        this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
+                volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
+                totalBuyQuantity, totalSellQuantity, exchangeTimestamp, null, marketDepth, canonicalInstrumentId);
     }
 
     public TickEntity(
@@ -79,7 +109,7 @@ public record TickEntity(
     ) {
         this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
                 volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
-                totalBuyQuantity, totalSellQuantity, exchangeTimestamp, marketDepth, null);
+                totalBuyQuantity, totalSellQuantity, exchangeTimestamp, null, marketDepth, null);
     }
 
     public TickEntity(
@@ -99,7 +129,7 @@ public record TickEntity(
     ) {
         this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
                 volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
-                null, null, exchangeTimestamp, marketDepth, null);
+                null, null, exchangeTimestamp, null, marketDepth, null);
     }
 
     public TickEntity(
@@ -130,6 +160,7 @@ public record TickEntity(
                 null,
                 null,
                 exchangeTimestamp,
+                null,
                 marketDepth,
                 null
         );
@@ -163,6 +194,7 @@ public record TickEntity(
                 null,
                 exchangeTimestamp,
                 null,
+                null,
                 null
         );
     }
@@ -171,8 +203,8 @@ public record TickEntity(
     public TickEntity withCanonicalInstrumentId(String canonicalInstrumentId) {
         return new TickEntity(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice,
                 lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
-                openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, marketDepth,
-                canonicalInstrumentId);
+                openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, lastTradedTimestamp,
+                marketDepth, canonicalInstrumentId);
     }
 
     public static UUID computeDeterministicTickId(
@@ -189,6 +221,7 @@ public record TickEntity(
             Integer totalBuyQuantity,
             Integer totalSellQuantity,
             Instant exchangeTimestamp,
+            Instant lastTradedTimestamp,
             OrderBookDepth marketDepth
     ) {
         String fingerprint = instrumentToken
@@ -204,8 +237,31 @@ public record TickEntity(
                 + "|" + totalBuyQuantity
                 + "|" + totalSellQuantity
                 + "|" + (exchangeTimestamp != null ? exchangeTimestamp.toEpochMilli() : "null")
+                + "|" + (lastTradedTimestamp != null ? lastTradedTimestamp.toEpochMilli() : "null")
                 + "|" + (marketDepth != null ? extractDepthFingerprint(marketDepth) : "null");
         return UUID.nameUUIDFromBytes(fingerprint.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Legacy overload (pre-Task-2.17) that omits lastTradedTimestamp from the fingerprint. */
+    public static UUID computeDeterministicTickId(
+            long instrumentToken,
+            Instant time,
+            Instant systemIngressTimestamp,
+            BigDecimal lastPrice,
+            Integer lastTradedQuantity,
+            Long volumeTraded,
+            BigDecimal averageTradedPrice,
+            Long openInterest,
+            Long openInterestDayHigh,
+            Long openInterestDayLow,
+            Integer totalBuyQuantity,
+            Integer totalSellQuantity,
+            Instant exchangeTimestamp,
+            OrderBookDepth marketDepth
+    ) {
+        return computeDeterministicTickId(instrumentToken, time, systemIngressTimestamp, lastPrice,
+                lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
+                openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, null, marketDepth);
     }
 
     public static UUID computeDeterministicTickId(
@@ -224,7 +280,7 @@ public record TickEntity(
     ) {
         return computeDeterministicTickId(instrumentToken, time, systemIngressTimestamp, lastPrice,
                 lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
-                openInterestDayLow, null, null, exchangeTimestamp, marketDepth);
+                openInterestDayLow, null, null, exchangeTimestamp, null, marketDepth);
     }
 
     private static String extractDepthFingerprint(OrderBookDepth depth) {

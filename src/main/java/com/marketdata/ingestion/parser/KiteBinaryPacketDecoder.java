@@ -110,7 +110,7 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
         long ltpPaise = buf.getInt() & 0xFFFFFFFFL;
         return new RawQuotePacket(
                 token, RawTickType.LTP, ltpPaise, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, null, null, ingressNanos
+                0, 0, 0, 0, 0, 0, 0, null, null, null, ingressNanos
         );
     }
 
@@ -134,7 +134,7 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
 
         return new RawQuotePacket(
                 token, RawTickType.INDEX_QUOTE, ltpPaise, 0, 0, 0, 0, 0,
-                openPaise, highPaise, lowPaise, closePaise, 0, 0, 0, exchangeTime, null, ingressNanos
+                openPaise, highPaise, lowPaise, closePaise, 0, 0, 0, exchangeTime, null, null, ingressNanos
         );
     }
 
@@ -153,7 +153,7 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
         return new RawQuotePacket(
                 token, RawTickType.QUOTE, ltpPaise, lastQty, avgPricePaise, volume,
                 totalBuyQty, totalSellQty, openPaise, highPaise, lowPaise, closePaise,
-                0, 0, 0, null, null, ingressNanos
+                0, 0, 0, null, null, null, ingressNanos
         );
     }
 
@@ -207,8 +207,15 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
 
         // 4. Read exchangeTimestamp (Bytes 60..63)
         long exchangeSecs = buf.getInt() & 0xFFFFFFFFL;
-        long effectiveSecs = exchangeSecs > 0 ? exchangeSecs : lastTradedSecs;
-        Instant exchangeTime = effectiveSecs > 0 ? Instant.ofEpochSecond(effectiveSecs) : null;
+        // Task 2.17 fix: previously the last-traded timestamp was discarded whenever a genuine
+        // exchange timestamp was also present (effectiveSecs = exchangeSecs > 0 ? exchangeSecs :
+        // lastTradedSecs), silently losing a distinct, independently useful observation. Both wire
+        // fields are now preserved as separate values; lastTradedTimestamp is still used as the
+        // exchangeTimestamp fallback (exchangeSecs absent) since that parity behaviour is relied on
+        // downstream, but it is never again dropped once an exchange timestamp is also present.
+        Instant exchangeTime = exchangeSecs > 0 ? Instant.ofEpochSecond(exchangeSecs)
+                : (lastTradedSecs > 0 ? Instant.ofEpochSecond(lastTradedSecs) : null);
+        Instant lastTradedTime = lastTradedSecs > 0 ? Instant.ofEpochSecond(lastTradedSecs) : null;
 
         // 5. Read 120 bytes of Market Depth (Bytes 64..183)
         RawMarketDepth depth = parseMarketDepth(buf);
@@ -227,7 +234,7 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
                 token, effectiveType,
                 ltpPaise, lastQty, avgPricePaise, volume, totalBuyQty, totalSellQty,
                 openPaise, highPaise, lowPaise, closePaise, oi, oiHigh, oiLow,
-                exchangeTime, depth, ingressNanos
+                exchangeTime, lastTradedTime, depth, ingressNanos
         );
     }
 

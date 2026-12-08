@@ -44,16 +44,19 @@
 
 ### `special_trading_sessions`
 *Added in V1; `pre_open_start`/`reason` relaxed to nullable in
-[V4](../../src/main/resources/db/migration/V4__auth_subscriptions_and_calendar.sql).*
+[V4](../../src/main/resources/db/migration/V4__auth_subscriptions_and_calendar.sql); `session_type` added
+(additive) in
+[V42](../../src/main/resources/db/migration/V42__session_type_and_last_traded_timestamp.sql).*
 
 | Column | Type | Nullable | Default | Notes |
 |---|---|---|---|---|
 | `session_date` | DATE | NOT NULL | — | **PK** |
-| `pre_open_start` | TIME | NULL (relaxed in V4) | — | originally NOT NULL |
+| `pre_open_start` | TIME | NULL (relaxed in V4) | — | originally NOT NULL; legitimately null for an `EARLY_CLOSURE` session that relies on the standard morning open |
 | `trading_start` | TIME | NOT NULL | — | |
 | `trading_end` | TIME | NOT NULL | — | |
 | `reason` | VARCHAR(256) | NULL (relaxed in V4) | — | originally NOT NULL |
 | `affected_segments` | TEXT[] | NOT NULL | — | |
+| `session_type` | VARCHAR(16) | NOT NULL | `'MUHURAT'` | added V42 (Task 2.9); distinguishes isolated Muhurat-style sessions from standard-open/shortened-close `EARLY_CLOSURE` sessions — the default is correct for every pre-existing row |
 
 **PK:** `(session_date)`. No FKs, no secondary indexes.
 
@@ -66,7 +69,9 @@
 [V2](../../src/main/resources/db/migration/V2__market_candles.sql) (price precision, compression settings),
 [V9](../../src/main/resources/db/migration/V9__persist_aggregate_order_quantities.sql) (order quantities),
 [V12](../../src/main/resources/db/migration/V12__tick_canonical_identity_and_retention.sql) (canonical id,
-retention policy).*
+retention policy),
+[V42](../../src/main/resources/db/migration/V42__session_type_and_last_traded_timestamp.sql) (last-traded
+timestamp).*
 
 | Column | Type | Nullable | Default | Notes |
 |---|---|---|---|---|
@@ -82,6 +87,7 @@ retention policy).*
 | `open_interest_day_high` | BIGINT | NULL | — | |
 | `open_interest_day_low` | BIGINT | NULL | — | |
 | `exchange_timestamp` | TIMESTAMPTZ | NULL | — | |
+| `last_traded_timestamp` | TIMESTAMPTZ | NULL | — | added V42 (Task 2.17); the provider's own last-traded-timestamp wire field, preserved distinctly from `exchange_timestamp` instead of being collapsed into it; populated only when the provider actually supplies it, never fabricated |
 | `market_depth` | JSONB | NULL | — | order-book depth snapshot |
 | `total_buy_quantity` | INTEGER | NULL | — | added in V9 |
 | `total_sell_quantity` | INTEGER | NULL | — | added in V9 |

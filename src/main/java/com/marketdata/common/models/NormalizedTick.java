@@ -20,12 +20,38 @@ public record NormalizedTick(
         TimestampSource timestampSource,
         OrderBookDepth marketDepth,
         Integer totalBuyQuantity,
-        Integer totalSellQuantity
+        Integer totalSellQuantity,
+        Instant lastTradedTimestamp
 ) {
     public NormalizedTick {
         Objects.requireNonNull(systemIngressTimestamp, "systemIngressTimestamp cannot be null");
         Objects.requireNonNull(lastPrice, "lastPrice cannot be null");
         Objects.requireNonNull(timestampSource, "timestampSource cannot be null");
+    }
+
+    /**
+     * Legacy 14-arg overload retained for callers that predate the Task 2.17 distinct
+     * last-traded-timestamp field; defaults it to null (unknown/not supplied).
+     */
+    public NormalizedTick(
+            long instrumentToken,
+            Instant systemIngressTimestamp,
+            BigDecimal lastPrice,
+            Integer lastTradedQuantity,
+            Long totalVolume,
+            BigDecimal averagePrice,
+            Long openInterest,
+            Long oiDayHigh,
+            Long oiDayLow,
+            Instant exchangeTimestamp,
+            TimestampSource timestampSource,
+            OrderBookDepth marketDepth,
+            Integer totalBuyQuantity,
+            Integer totalSellQuantity
+    ) {
+        this(instrumentToken, systemIngressTimestamp, lastPrice, lastTradedQuantity, totalVolume,
+                averagePrice, openInterest, oiDayHigh, oiDayLow, exchangeTimestamp, timestampSource,
+                marketDepth, totalBuyQuantity, totalSellQuantity, null);
     }
 
     public NormalizedTick(
@@ -44,7 +70,7 @@ public record NormalizedTick(
     ) {
         this(instrumentToken, systemIngressTimestamp, lastPrice, lastTradedQuantity, totalVolume,
                 averagePrice, openInterest, oiDayHigh, oiDayLow, exchangeTimestamp, timestampSource,
-                marketDepth, null, null);
+                marketDepth, null, null, null);
     }
 
     public static NormalizedTick withoutDepth(
@@ -72,6 +98,7 @@ public record NormalizedTick(
                 oiLow,
                 exchangeTime,
                 source,
+                null,
                 null,
                 null,
                 null

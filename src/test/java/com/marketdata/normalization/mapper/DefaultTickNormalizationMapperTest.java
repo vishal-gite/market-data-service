@@ -29,10 +29,11 @@ class DefaultTickNormalizationMapperTest {
     void normalizesPricesQuantitiesDepthAndExchangeTimestamp() {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
         Instant exchange = Instant.parse("2026-11-08T09:59:59Z");
+        Instant lastTraded = Instant.parse("2026-11-08T09:59:58Z");
         RawQuotePacket raw = new RawQuotePacket(
                 123L, RawTickType.FULL_OI, 12345L, 10, 12000L, 500L,
                 100, 80, 11000L, 13000L, 10000L, 10500L,
-                900L, 1000L, 800L, exchange,
+                900L, 1000L, 800L, exchange, lastTraded,
                 new RawMarketDepth(
                         new RawDepthLevel[]{new RawDepthLevel(12, 12300, 2)},
                         new RawDepthLevel[]{new RawDepthLevel(8, 12400, 1)}
@@ -48,6 +49,9 @@ class DefaultTickNormalizationMapperTest {
         assertEquals(500L, event.tick().totalVolume());
         assertEquals(900L, event.tick().openInterest());
         assertEquals(exchange, event.tick().exchangeTimestamp());
+        // Task 2.17: the last-traded timestamp must remain distinct from (not overwritten/dropped
+        // in favour of) the exchange timestamp when both are present on the wire.
+        assertEquals(lastTraded, event.tick().lastTradedTimestamp());
         assertEquals(TimestampSource.EXCHANGE_WIRE, event.tick().timestampSource());
         assertEquals(ingress, event.tick().systemIngressTimestamp());
         assertEquals("123.00", event.tick().marketDepth().bids()[0].price().toPlainString());
@@ -59,12 +63,13 @@ class DefaultTickNormalizationMapperTest {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
         RawQuotePacket raw = new RawQuotePacket(
                 321L, RawTickType.LTP, 12345L, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, null, null, 1L
+                0, 0, 0, 0, 0, 0, 0, null, null, null, 1L
         );
 
         var event = mapper.mapToNormalizedEvent(raw, null, ingress);
 
         assertNull(event.tick().exchangeTimestamp());
+        assertNull(event.tick().lastTradedTimestamp());
         assertEquals(TimestampSource.MISSING, event.tick().timestampSource());
         assertEquals("123.45", event.tick().lastPrice().toPlainString());
         assertNull(event.tick().totalVolume());
@@ -86,7 +91,7 @@ class DefaultTickNormalizationMapperTest {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
         RawQuotePacket raw = new RawQuotePacket(
                 789L, RawTickType.INDEX_QUOTE, 12345L, 0, 0, 0, 0, 0,
-                11000L, 13000L, 10000L, 10500L, 0, 0, 0, null, null, 1L
+                11000L, 13000L, 10000L, 10500L, 0, 0, 0, null, null, null, 1L
         );
 
         var event = mapper.mapToNormalizedEvent(raw, null, ingress);
@@ -104,7 +109,7 @@ class DefaultTickNormalizationMapperTest {
         RawQuotePacket raw = new RawQuotePacket(
                 123L, RawTickType.FULL_OI, 12345L, 10, 12000L, 500L,
                 100, 80, 11000L, 13000L, 10000L, 10500L,
-                900L, 1000L, 800L, null, null, 1L
+                900L, 1000L, 800L, null, null, null, 1L
         );
 
         var event = mapper.mapToNormalizedEvent(raw, null, ingress);
@@ -123,7 +128,7 @@ class DefaultTickNormalizationMapperTest {
         RawQuotePacket raw = new RawQuotePacket(
                 456L, RawTickType.FULL_OI, 12345L, 10, 12000L, 500L,
                 100, 80, 11000L, 13000L, 10000L, 10500L,
-                900L, 1000L, 800L, futureExchange, null, 1L
+                900L, 1000L, 800L, futureExchange, null, null, 1L
         );
 
         var event = mapper.mapToNormalizedEvent(raw, null, ingress);

@@ -1,8 +1,9 @@
 package com.marketdata.historical.coverage;
 
 import com.marketdata.calendar.model.MarketSegment;
-import com.marketdata.calendar.model.MarketTimingConfig;
+import com.marketdata.calendar.model.TradingSessionWindow;
 import com.marketdata.calendar.resolver.TradingDayCalculator;
+import com.marketdata.calendar.service.TradingCalendarService;
 import com.marketdata.candle.model.TimeFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,15 +29,18 @@ public class HistoricalCoverageGapDetectionService {
     private static final Logger log = LoggerFactory.getLogger(HistoricalCoverageGapDetectionService.class);
 
     private final TradingDayCalculator tradingDayCalculator;
+    private final TradingCalendarService tradingCalendarService;
     private final CoverageLedgerRepository ledgerRepository;
     private final double completenessThresholdRatio;
 
     public HistoricalCoverageGapDetectionService(
             TradingDayCalculator tradingDayCalculator,
+            TradingCalendarService tradingCalendarService,
             CoverageLedgerRepository ledgerRepository,
             @Value("${marketdata.historical.coverage.completeness-threshold-ratio:0.9}") double completenessThresholdRatio
     ) {
         this.tradingDayCalculator = tradingDayCalculator;
+        this.tradingCalendarService = tradingCalendarService;
         this.ledgerRepository = ledgerRepository;
         this.completenessThresholdRatio = completenessThresholdRatio;
     }
@@ -67,7 +71,7 @@ public class HistoricalCoverageGapDetectionService {
             return null;
         }
 
-        int expectedCandleCount = expectedCandleCount(isDerivative, timeframe);
+        int expectedCandleCount = expectedCandleCount(segment, timeframe, tradingDate);
         CandleDayCount dayCount = ledgerRepository.countCandlesForDay(instrumentToken, timeframe, tradingDate);
 
         CoverageStatus status;
@@ -146,9 +150,15 @@ public class HistoricalCoverageGapDetectionService {
         return ledgerRepository.findDistinctBackfilledInstruments();
     }
 
-    private static int expectedCandleCount(boolean isDerivative, TimeFrame timeframe) {
-        MarketTimingConfig cfg = isDerivative ? MarketTimingConfig.defaultNseFno() : MarketTimingConfig.defaultNseEquity();
-        long sessionSeconds = Duration.between(cfg.standardTradingStart(), cfg.standardTradingEnd()).getSeconds();
+    /**
+     * Resolves the expected 1-minute (or other timeframe) candle count from the actual resolved
+     * session window for this date/segment (Task 2.9) -- not a static standard-hours constant --
+     * so Muhurat/early-closure/other special-session days are reconciled against their real,
+     * shorter trading window instead of being perpetually misreported as PARTIAL/MISSING.
+     */
+    private int expectedCandleCount(MarketSegment segment, TimeFrame timeframe, LocalDate tradingDate) {
+        TradingSessionWindow window = tradingCalendarService.getSessionWindow(tradingDate, segment);
+        long sessionSeconds = Duration.between(window.tradingStart(), window.tradingEnd()).getSeconds();
         return Math.max(1, (int) (sessionSeconds / timeframe.getSeconds()));
     }
 }

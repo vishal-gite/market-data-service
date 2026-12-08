@@ -68,7 +68,7 @@ class MarketDataNormalizationServiceImplTest {
         when(traceIds.nextId()).thenReturn("1234567890");
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
         RawQuotePacket raw = new RawQuotePacket(token, RawTickType.LTP, 12345L, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, null, null, 0);
+                0, 0, 0, 0, 0, 0, 0, null, null, null, 0);
         NormalizedTick tick = NormalizedTick.withoutDepth(token, ingress, BigDecimal.TEN, null, null,
                 null, null, null, null, null, TimestampSource.MISSING);
         EnrichedNormalizedEvent enriched = new EnrichedNormalizedEvent(tick, RawTickType.LTP,
@@ -114,7 +114,7 @@ class MarketDataNormalizationServiceImplTest {
                 InstrumentType.INDEX, "INDICES", "NSE", true);
         RawQuotePacket raw = new RawQuotePacket(
                 ExchangeConstants.TOKEN_NIFTY_50, RawTickType.LTP, 12345L, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, null, null, ingressNanos
+                0, 0, 0, 0, 0, 0, 0, null, null, null, ingressNanos
         );
         NormalizedTick tick = NormalizedTick.withoutDepth(
                 ExchangeConstants.TOKEN_NIFTY_50, ingress, new BigDecimal("123.45"), null, null, null,

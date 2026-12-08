@@ -41,10 +41,17 @@ public class CandleWatermarkScheduler {
     }
 
     /**
-     * Executes exactly at 1 second past every minute during Indian market hours (09:00 to 15:59 IST)
+     * Executes exactly at 1 second past every minute, every hour, every day (Task 2.10). The
+     * schedule previously ran only weekdays 09:00-15:59 IST, which never swept buckets
+     * accumulated during special trading sessions outside that window (e.g. Diwali Muhurat
+     * trading ~18:00-19:15 IST, or a weekend DR/contingency drill) -- those buckets sat unflushed
+     * in memory until the next weekday's first sweep, up to a full day late. finalizeClosedBuckets
+     * is already time/session-agnostic (it only acts on buckets whose end has actually passed), so
+     * broadening the trigger window is sufficient; outside trading hours the active-bucket map is
+     * empty and the sweep is a no-op.
      * Fixed Cron format: second minute hour day-of-month month day-of-week
      */
-    @Scheduled(cron = "1 * 9-15 * * MON-FRI", zone = "Asia/Kolkata")
+    @Scheduled(cron = "1 * * * * *", zone = "Asia/Kolkata")
     public void runOneMinuteWatermarkSweep() {
         Instant now = clock.instant();
         Instant currentFloor = bucketResolver.resolveFloorBucket(now, TimeFrame.ONE_MINUTE);

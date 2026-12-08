@@ -39,7 +39,9 @@ public class DefaultPersistenceEntityMapper implements PersistenceEntityMapper {
                 tick.totalBuyQuantity(),
                 tick.totalSellQuantity(),
                 tick.exchangeTimestamp(),
-                tick.marketDepth()
+                tick.lastTradedTimestamp(),
+                tick.marketDepth(),
+                null
         );
     }
 

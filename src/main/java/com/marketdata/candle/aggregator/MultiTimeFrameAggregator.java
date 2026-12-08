@@ -5,6 +5,7 @@ import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.TimeFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -13,6 +14,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -27,13 +29,30 @@ public class MultiTimeFrameAggregator {
 
     private final TimeFrameBucketResolver bucketResolver;
     private final ApplicationEventPublisher eventPublisher;
+    private final List<TimeFrame> liveRollupTimeFrames;
 
     // Tracks unique constituent 1-minute bars keyed by their exact bucketStartTime
     private final Map<String, NavigableMap<Instant, CandleBar>> rollingSubBars = new ConcurrentHashMap<>();
 
-    public MultiTimeFrameAggregator(TimeFrameBucketResolver bucketResolver, ApplicationEventPublisher eventPublisher) {
+    public MultiTimeFrameAggregator(
+            TimeFrameBucketResolver bucketResolver,
+            ApplicationEventPublisher eventPublisher,
+            // Extensible model (Task 2.10): the set of higher timeframes rolled up live from 1m bars
+            // is configuration-driven rather than a fixed set of hardcoded rollUpToHigherFrame() calls,
+            // so adding/removing a live-supported intraday timeframe never requires a code change.
+            // ONE_MINUTE and ONE_DAY are intentionally excluded: 1m is the source frame itself, and
+            // live 1d aggregation is deliberately not attempted here -- daily candles are derived by
+            // the session-anchored historical/Flink path (SessionAwareTimeframeDerivationEngine).
+            @Value("${marketdata.candle.live-rollup-timeframes:5m,15m}") String liveRollupTimeFrameCodes
+    ) {
         this.bucketResolver = bucketResolver;
         this.eventPublisher = eventPublisher;
+        this.liveRollupTimeFrames = Arrays.stream(liveRollupTimeFrameCodes.split(","))
+                .map(String::trim)
+                .filter(code -> !code.isEmpty())
+                .map(TimeFrame::fromCode)
+                .filter(tf -> tf != TimeFrame.ONE_MINUTE && tf != TimeFrame.ONE_DAY)
+                .toList();
     }
 
     @EventListener
@@ -42,8 +61,9 @@ public class MultiTimeFrameAggregator {
             return;
         }
 
-        rollUpToHigherFrame(bar1m, TimeFrame.FIVE_MINUTE);
-        rollUpToHigherFrame(bar1m, TimeFrame.FIFTEEN_MINUTE);
+        for (TimeFrame targetFrame : liveRollupTimeFrames) {
+            rollUpToHigherFrame(bar1m, targetFrame);
+        }
     }
 
     private synchronized void rollUpToHigherFrame(CandleBar bar1m, TimeFrame targetFrame) {
