@@ -6,6 +6,76 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Part 5 (Prompt 5 of 5) — Independent-Review Finding Remediation
+Thirteen findings from an independent review, grouped A-E, were triaged and
+closed in this pass (fixed where a genuine defect existed, documented where
+the reviewed behavior was already correct or the fix was judged out of this
+pass's approved scope). No unrelated refactoring was performed.
+
+- **Group A (rolling-option ingestion correctness)**: A1 — pre-create the
+  parent `rolling_option_chunk_executions` row with a `RUNNING` placeholder
+  before the batch-upsert retry loop, fixing a foreign-key violation that
+  previously failed every fresh job's first non-empty chunk. A2 — made
+  chunk/logical-event identity stable across jobs re-processing the same
+  logical `(rolling_series_id, window)`, and the observation upsert now bumps
+  `revision` only when stored values genuinely differ, with `logicalEventId`
+  folding in `MAX(revision)` so a true retry is a no-op while a genuine
+  correction is republished as a new archive event.
+- **Group B (archival durability/retention)**: B1 — retention gating now
+  requires every distinct trading date with expired data to have a `VERIFIED`
+  remote-archived manifest (`findDistinctTradingDatesWithDataOlderThan`),
+  closing a gap where one verified manifest could mask other unverified
+  dates. B2 — `ArchiveManifestRepository.save()` now persists `storage_uri`
+  on every upsert, fixing silent loss of a promoted `s3://` URI. B3 — new
+  migration **V43** adds `archive_manifests.promotion_attempts`/
+  `last_attempt_at`, replacing `findPendingRemotePromotion` with an atomic
+  `claimPendingRemotePromotions` (`FOR UPDATE SKIP LOCKED`) so transiently
+  `FAILED` manifests become retryable within an attempt budget/backoff
+  window. B4 — `HypertableLifecycleScheduler` now consults
+  `TradingCalendarService` and skips its EOD run on non-trading days or
+  before the session's actual post-close boundary.
+- **Group C (archival schema/read correctness)**: C1 — `IcebergHistoricalQueryReader`
+  reuses `IcebergRowDeltaWriter.selectAuthoritativeCandidates(...)` on the
+  read path as defense-in-depth against duplicate/conflicting committed rows.
+  C2 — `RollingOptionArchiveEvent` (and Flink-side mirrors) now carry the
+  series' `intervalMinutes` explicitly, previously only recoverable from the
+  `rollingSeriesId` hash.
+- **Group D (historical access gaps)**: D1 — new bounded, non-revision-pinned
+  rolling-option historical query/export path (`IcebergRollingOptionHistoricalQueryReader`,
+  `RollingOptionHistoricalQueryClient`/`Service`, new `GET
+  /api/v1/historical/rolling-options/data` endpoint), closing **KI-59**. D2 —
+  Iceberg readers/export writer now push the requested date range down as a
+  genuine Iceberg `Expression` for partition/manifest-level pruning instead of
+  materializing a whole history before in-memory filtering, closing **KI-60**
+  (also fixed an unrelated test-fixture partition-spec bug discovered while
+  implementing this). D3 — confirmed the `truncated` flag already reaches
+  REST callers correctly (no fix needed); confirmed market-depth is already
+  captured in the existing cold tick-archival pipeline but has **no
+  retrieval/restore path** — documented as a dormant, currently out-of-scope
+  gap (**KI-61**) rather than remediated with new infrastructure.
+- **Group E (provenance/robustness/documentation)**: E1 — `KiteBinaryPacketDecoder`
+  no longer bakes a last-traded-timestamp fallback into the decoded
+  `exchangeTimestamp`; `ExchangeTimestampNormalizer` now labels
+  fallback-derived values with the new `TimestampSource.LAST_TRADED_FALLBACK`
+  instead of misrepresenting them as `EXCHANGE_WIRE`, closing **KI-62** (the
+  underlying timestamp value delivered to consumers is unchanged — only the
+  provenance label differs). E2 — `RollingOptionArchiveRecordDeserializationSchema`
+  no longer throws an uncaught `NullPointerException` for a literal JSON
+  `null` envelope or a `null` entry inside the `observations` array; both now
+  route to the existing DLQ mechanism, closing **KI-63**. E3 — added the
+  missing `marketdata.historical.rolling-option-archive` topic and its DLQ to
+  `KAFKA_TOPICS_REFERENCE.md` (documentation only).
+- Full main-module regression: **826 tests, 1 failure + 9 errors, all
+  confirmed pre-existing** (Testcontainers/Postgres `archive_manifests`
+  migration-chain issues and a date-arithmetic-flaky assertion, verified
+  unrelated to this pass's changes via `git stash` baseline comparison).
+- Full `flink-datalake` regression: **101/101 passing, `BUILD SUCCESS`** (up
+  from 99 before this pass's E2 tests).
+
+Docs updated: `KNOWN_ISSUES.md` (KI-60 through KI-63), `KAFKA_TOPICS_REFERENCE.md`
+(Topics 12-13), `MIGRATION_HISTORY.md` (V43), `IMPLEMENTATION_STATUS.md` (new
+Part 5 section), `REQUIREMENTS_TRACEABILITY.md`.
+
 ### Service 1 Part 3 (Prompt 4 of 5) — Residual Correctness and Architecture Reconciliation
 Bounded reconciliation pass, not a rewrite: mandatory Batch 7/8 residual checks
 (deployment wiring, duplicate protection, historical access, archive
