@@ -1,0 +1,362 @@
+# Downstream Integration Contract (S1 → S2/S3)
+
+**Purpose:** a single, concise onboarding document for Codex or any other independent
+coding assistant beginning Service 2 (Analytics) or Service 3 (Feature Engineering)
+development against Service 1 (Market Data Service / "Market Broker Data Cluster",
+this repository). It summarizes every consumer-facing contract Service 1 actually
+exposes today, with links to the authoritative deep-dive documents for full detail.
+Every fact below is sourced from this repository's current code and documentation —
+nothing here is aspirational or proposed-but-unimplemented unless explicitly marked.
+
+---
+
+## 1. Service 1 architecture summary
+
+Service 1 ingests, normalizes, validates, aggregates, corrects, persists and
+distributes Indian-equity/derivatives market data. Two parallel paths exist:
+
+- **Live path:** broker WebSocket → binary decode → normalize → canonical-instrument
+  resolve → quality-validate/dedup → candle aggregate → persist (TimescaleDB/Redis)
+  → publish (Kafka).
+- **Historical path:** broker REST backfill (candles) / ATM-relative rolling-option
+  REST backfill (Dhan) → chunking/checkpointing → normalize/validate → persist →
+  Kafka archive event → Flink streaming archival (`flink-datalake` module) →
+  Iceberg/Parquet tables in Garage (S3-compatible object storage) → bounded REST
+  query/export/lineage APIs.
+
+Full detail: [`../13-ai-enablement/PROJECT_CONTEXT.md`](../13-ai-enablement/PROJECT_CONTEXT.md),
+[`../02-architecture/`](../02-architecture/).
+
+## 2. Supported live data categories
+
+Published via Kafka only (no REST pull for live data):
+
+- Normalized ticks (`marketdata.ticks.normalized`) — LTP, volume, OI, up to 5
+  bid/ask depth levels (provider-dependent — see §20), exchange/last-traded/local
+  receipt timestamps.
+- Live candles at 1m/5m/15m (`marketdata.candles.{1m,5m,15m}`).
+- Candle corrections (`marketdata.candles.corrected`) — see §12.
+
+Full topic list/schemas: [`KAFKA_TOPICS_REFERENCE.md`](./KAFKA_TOPICS_REFERENCE.md).
+
+## 3. Supported historical data categories
+
+Two independent bulk-data categories, each with its own Iceberg table and access
+path (not interchangeable — see §14):
+
+- **Candles (OHLCV + OI)** — `historical.candles` Iceberg table, snapshot-pinned via
+  `ResearchDatasetRevision` publication.
+- **Rolling-option observations (Dhan ATM-relative)** — `historical.rolling_option_observations`
+  Iceberg table (deliberately namespace-distinct from the live/short-retention
+  Postgres table of the same base name). **Not** snapshot-pinned — no
+  `ResearchDatasetRevision`-equivalent exists for this category yet (Part 5 D1).
+- **Market depth is not available historically to S2/S3** — see §21.
+
+## 4. Kafka topic names and event contracts
+
+Authoritative source: [`KAFKA_TOPICS_REFERENCE.md`](./KAFKA_TOPICS_REFERENCE.md) (13
+topics total, each with purpose/producer/consumer/payload/partition-key/retention
+documented). Key topics for downstream consumption:
+
+| Topic | Carries |
+|---|---|
+| `marketdata.ticks.normalized` | Live normalized ticks |
+| `marketdata.candles.{1m,5m,15m}` | Live candles |
+| `marketdata.candles.corrected` | Live candle corrections (internal-facing today, see §12) |
+| `marketdata.historical.archive` | Candle archive events → consumed by Flink only, not an S2/S3-facing topic |
+| `marketdata.historical.dataset-manifest` | Per-backfill-job dataset readiness |
+| `marketdata.historical.research-dataset-revision` | Per-revision dataset readiness (the recommended "new data ready" signal) |
+| `marketdata.historical.rolling-option-archive` + `.dlq` | Rolling-option archive events → consumed by Flink only |
+
+## 5. Event keys and partitioning semantics
+
+- Live ticks/candles are keyed by `canonicalInstrumentId` (stable per-instrument
+  ordering within a partition).
+- `RollingOptionOutboxDispatcher` keys by `rollingSeriesId` (preserves per-series
+  ordering for archival).
+- Dataset-manifest/research-dataset-revision events are keyed by dataset/revision
+  identity, not instrument — no per-instrument ordering guarantee across these topics.
+
+## 6. Message ordering guarantees and limitations
+
+- Per-partition ordering only (standard Kafka guarantee); no cross-partition/
+  cross-topic ordering guarantee.
+- Delivery is **at-least-once everywhere** — no transactional producer, no
+  `read_committed` consumer isolation level anywhere in this module. Both Kafka
+  producer factories set `acks=all` + `enable.idempotence=true` (broker-level
+  dedup of producer retries), but this does not make application-level delivery
+  exactly-once. See §22 for consumer-side idempotency obligations.
+
+## 7. Schema versions
+
+Plain JSON (Jackson-serialized Java `record`s) everywhere — **no Avro/Protobuf, no
+schema registry**. Compatibility is maintained by an explicit numeric
+`schemaVersion` field on each payload, additive-only evolution, and a discriminator
+`eventType` field where one topic carries multiple logical event kinds:
+
+- `HistoricalArchiveRecord.schemaVersion` — currently `2`.
+- `DatasetManifest.schemaVersion` — currently `2`.
+- `EventMetadata.schemaVersion` (live events) — currently `1`.
+- No MAJOR/MINOR compatibility policy is enforced in code (no producer/consumer
+  contract test exists) — consumers must defensively tolerate unknown additional
+  fields and check `schemaVersion` before assuming field semantics.
+
+Full detail: [`S2_S3_DOWNSTREAM_INTEGRATION.md`](./S2_S3_DOWNSTREAM_INTEGRATION.md) §3.
+
+## 8. Canonical instrument identity
+
+Every live/historical record carries a stable `canonicalInstrumentId`
+(cross-broker, point-in-time identity resolution — see
+[`CODEBASE_NAVIGATION.md`](../13-ai-enablement/CODEBASE_NAVIGATION.md) for the
+resolver). This is the join key S2/S3 should use, not any single provider's own
+instrument token, since provider tokens can be remapped over time.
+
+## 9. Provider-specific provenance
+
+Every record also carries `provider` (enum: `KITE`/`DHAN`/`ANGEL_ONE`) and the
+originating `providerInstrumentToken`/`providerInstrumentId`, preserved
+end-to-end from decode through archival, so a consumer can always trace a
+canonical record back to its literal upstream source. See
+[`PROVIDER_CAPABILITY_MATRIX.md`](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md)
+for exactly which provider is active for live vs. historical data today (Kite is
+the fixed active live broker; historical provider selection is independently
+configurable, default Kite, Dhan also supported).
+
+## 10. Timestamp definitions
+
+Three distinct timestamps are preserved, never conflated:
+
+- **Exchange timestamp** — the provider's wire-supplied exchange timestamp, when
+  actually present on the wire.
+- **Last-traded timestamp** — the provider's last-trade timestamp field.
+- **Local receipt timestamp** — when S1's own process received the packet.
+
+**Provenance labeling (Part 5 E1, closes KI-62):** when a provider omits the
+dedicated exchange-timestamp field, S1 substitutes the last-traded timestamp as a
+best-effort fallback, but now labels it `TimestampSource.LAST_TRADED_FALLBACK`
+rather than misrepresenting it as `TimestampSource.EXCHANGE_WIRE`. Consumers that
+filter or weight observations **by provenance** (e.g., preferring genuine wire
+timestamps for latency-sensitive calculations) must check this label; consumers
+that only need the `Instant` value itself are unaffected, since the value is
+unchanged by this fix.
+
+## 11. Candle and rolling-option semantics
+
+- **Candles:** standard OHLCV + OI, 1m/5m/15m live plus Flink-derived additional
+  timeframes (30m/1h/1d), session-aware (trading-calendar/special-session
+  resolution — see `TradingCalendarService`).
+- **Rolling-option observations:** Dhan ATM-relative option series, identified by a
+  deterministic `rollingSeriesId` (stable across ingestion job retries — Part 5
+  A2) carrying explicit `intervalMinutes` (Part 5 C2, previously only recoverable
+  from the series-id hash). Observation upsert bumps the stored `revision` only
+  when values genuinely differ; `logicalEventId` folds in `MAX(revision)` so a
+  true retry is a no-op while a genuine correction republishes as a new archive
+  event (Part 5 A2).
+
+## 12. Correction and revision behavior
+
+- Live candle corrections originate on S1's live path (`CandleCorrectionEngine`)
+  and reach two parallel channels: `marketdata.candles.corrected` (internal
+  reconciliation only — **no evidence of an established external S2/S3 consumer
+  group**, not yet a documented S1 commitment for sub-minute correction
+  notification) and an archive re-publish (`sourceSystem: "S1-LIVE-CORRECTION"`)
+  that eventually flows through to the Iceberg table via the same Flink pipeline.
+- **Known gap:** there is no dedicated "a previously published revision has since
+  been corrected, re-consume it" push notification distinct from publishing an
+  entirely new revision — see
+  [`S2_S3_DOWNSTREAM_INTEGRATION.md`](./S2_S3_DOWNSTREAM_INTEGRATION.md) §2 for
+  the exact mechanism and its limitation.
+- A `ResearchDatasetRevision` is immutable once published; reprocessing always
+  produces a new revision number. The rolling-option category has **no**
+  equivalent revision/pinning concept (§3 above).
+
+## 13. Dataset readiness requirements
+
+Wait for `DATASET_READY` (dataset-manifest topic) or `REVISION_PUBLISHED`
+(research-dataset-revision topic) before treating a dataset as safe to fully
+consume — `JOB_COMPLETED` may correspond to a `PARTIAL` `completenessStatus`.
+Dedupe guidance differs per topic — see §22.
+
+## 14. Historical query APIs
+
+- `GET /api/v1/historical/research-datasets/{datasetId}/revisions/{revisionId}/data`
+  — bounded (≤10,000 rows/request, paginated), snapshot-pinned OHLCV/OI query.
+- `GET /api/v1/historical/rolling-options/data` — bounded, paginated
+  (`truncated`-flagged) rolling-option query (Part 5 D1, closes KI-59); **not**
+  snapshot-pinned (§3, §12).
+- `GET /api/v1/historical/research-datasets/{datasetId}/revisions/{revisionId}/coverage`,
+  `/quality`, `/constituents` — coverage/quality/constituent metadata for a
+  published revision.
+
+Full detail with example requests:
+[`REST_API_REFERENCE.md`](./REST_API_REFERENCE.md) §6.
+
+## 15. Parquet export interfaces
+
+- `POST /api/v1/historical/research-datasets/{datasetId}/revisions/{revisionId}/exports`
+  — asynchronous Parquet export job, scoped to one canonical instrument/timeframe/
+  date-range, only from a `PUBLISHED` revision; poll
+  `GET .../exports/{exportJobId}` for a `downloadUrl`/`downloadUrlExpiresAt` once
+  `COMPLETED`.
+- **No equivalent export job exists for rolling-option data** — only the bounded
+  query endpoint (§14) is available for that category.
+
+Full detail: [`REST_API_REFERENCE.md`](./REST_API_REFERENCE.md) §7.
+
+## 16. Reference-data interfaces
+
+REST-only (JSON batch-import style — no automated external data-source
+integration for RBI rates / NSE corporate actions / index constituents in this
+sandbox, see KI-52):
+
+- `GET/POST /api/v1/reference-data/index-catalog`
+- `GET/POST /api/v1/reference-data/index-constituents`
+- `GET/POST /api/v1/reference-data/risk-free-rate`
+- `GET/POST /api/v1/reference-data/corporate-actions`
+
+Instrument contract-spec history (effective-dated contract specs) is recorded
+internally (`InstrumentContractSpecHistoryRecorder`) but has **no REST endpoint**
+exposing it today — not yet an S2/S3-facing interface.
+
+## 17. Authentication
+
+Every endpoint except Spring Boot Actuator health/info requires
+`Authorization: Bearer <token>`, enforced by `ServiceApiTokenFilter` — a static,
+constant-time bearer-token comparison (no JWT/OAuth2, no per-route scoping). See
+[`REST_API_REFERENCE.md`](./REST_API_REFERENCE.md) "Global conventions" for the
+exact mechanism and the Actuator caveat.
+
+## 18. Missing-value semantics
+
+- Market depth: an absent depth level must never be interpreted as an empty
+  order book, and an observed zero quantity must be distinguished from an
+  unavailable quantity — see
+  [`KAFKA_TOPICS_REFERENCE.md`](./KAFKA_TOPICS_REFERENCE.md) and the quality
+  validation rules under `src/main/java/com/marketdata/quality/**` for the
+  exact validators applied.
+- Reference data (OI, corporate actions, etc.): absence is represented as a
+  genuinely missing/null field, never a fabricated default — see
+  `CRITICAL_INVARIANTS.md` invariants 1-2 (never fabricate or silently alter
+  data).
+
+## 19. Data-quality and availability semantics
+
+Dedup/quality validators (`src/main/java/com/marketdata/quality/**`) reject or
+flag duplicate, out-of-order, crossed/locked, and otherwise invalid observations
+per provider/session semantics before publication; rejected observations are
+preserved (DLQ/quarantine), not silently dropped, where existing recovery
+infrastructure requires it. See `REQUIREMENTS_TRACEABILITY.md` FR-03 and the
+dataset `/quality` endpoint (§14) for a published revision's own completeness
+status (`FULL`/`PARTIAL`).
+
+## 20. Known provider limitations
+
+Full matrix: [`PROVIDER_CAPABILITY_MATRIX.md`](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md).
+Headline points:
+
+- Kite is the fixed active live broker (hardcoded, not Dhan/Angel One) regardless
+  of which providers are registered.
+- Max decoded depth levels: Kite 5, Dhan 0 (not decoded in Java), Angel One 5
+  (Snap Quote mode; 20-level mode not decoded).
+- Dhan explicitly rejects continuous-contract and expired-option history
+  requests; Angel One has no historical client at all.
+- ATM-relative rolling-option history is Dhan-only; `/v2/charts/rollingoption`
+  response shape has **not** been verified against a live Dhan API call (no
+  credentials available, KI-51).
+- Public broker depth/quote data never provides: exact queue position,
+  individual institutional orders, hidden liquidity, actual dealer inventory,
+  exact cancellation intensity, complete exchange trade-aggressor identity, or
+  private stop-loss clusters. Do not assume otherwise in downstream analytics.
+
+## 21. Retention and archive availability
+
+- TimescaleDB retention (live `market_ticks`/`market_depth`/candle tables):
+  bounded, chunk-drop gated on independently-verified (SHA-256 readback) remote
+  archive promotion for **every** distinct trading date with expired data (Part
+  5 B1); chunk drop is **disabled by default**
+  (`marketdata.archive.remote.enabled=false`).
+- Candle cold archive: Iceberg/Parquet in Garage, queryable via §14/§15.
+- Rolling-option cold archive: Iceberg/Parquet in Garage, queryable via §14 only
+  (no export).
+- **Market-depth cold archive has no retrieval path at all** (Part 5 D3, KI-61):
+  depth observations are already captured in the existing GZIP-JSONL cold
+  tick-archival pipeline once a chunk ages out, but there is currently no code
+  path to read that archive back. S2/S3 must not assume historical market-depth
+  is accessible beyond TimescaleDB's live retention window.
+
+## 22. Consumer idempotency obligations
+
+- `marketdata.historical.dataset-manifest`: safe to dedupe on `eventId` alone —
+  deterministic hash of `(datasetId, datasetVersion, eventType)`.
+- `marketdata.historical.research-dataset-revision`: **not** safe to dedupe on
+  `eventId` (random UUID per publish attempt) — dedupe on
+  `(researchDatasetId, revisionNumber, eventType)` instead.
+- Rolling-option archive events: dedupe on `logicalEventId`, which is stable
+  across retries and only changes on a genuine revision bump (Part 5 A2).
+- General rule: S1 guarantees it will eventually *attempt* delivery (durable
+  outbox + recovery scheduler), not that a consumer will receive exactly one
+  copy — all consumers must be idempotent on the identity fields above, not on
+  "I received this topic message exactly once."
+
+## 23. Snapshot reproducibility
+
+- Candle data: `resolvedSnapshotId` (REST query response) / `icebergSnapshotId`
+  (manifest) let a consumer deterministically re-read the exact same bytes —
+  this is the real mechanism for safe replay/reprocessing, independent of Kafka
+  delivery semantics.
+- Rolling-option data: **no equivalent snapshot-pin exists** (§3, §12) — repeated
+  queries may observe newly appended data; already-returned rows will not be
+  silently mutated (revision-gated upsert, Part 5 A2), but there is no pinning
+  guarantee across repeated calls.
+
+## 24. Responsibilities explicitly assigned to Service 2 and Service 3
+
+Per [`ADR-008`](../12-decisions/ADR-008-service-boundaries.md):
+
+- **S2** owns pricing, implied volatility, Greeks, options/futures/volatility/
+  liquidity analytics.
+- **S3** owns feature engineering, feature serving, dataset/label generation for
+  ML training.
+- S1 must never implement pricing, Greeks, feature computation, or forecasting
+  logic — any apparent instance inside S1 is a mislabeled/legacy artifact, not
+  an intentional capability.
+- S1's "dataset" (versioned OHLCV/OI slice) and S3's "dataset" (ML feature/label
+  training set) are different concepts sharing a name — do not conflate them.
+
+## 25. Pending cross-service runtime validation
+
+No live, end-to-end S1→S2/S3 integration has been executed (S2/S3 do not yet
+exist as running services in this environment). Specifically not yet exercised:
+
+- A live consumer actually subscribing to `marketdata.historical.rolling-option-archive`,
+  `marketdata.historical.dataset-manifest`, or
+  `marketdata.historical.research-dataset-revision` from outside this repository.
+- A live Kafka+Flink+Iceberg-JDBC-catalog+Garage end-to-end run for either the
+  candle or rolling-option archival pipeline (both are only unit/H2-Iceberg
+  tested as of this pass — see `IMPLEMENTATION_STATUS.md`).
+- Live Dhan rolling-option API response-shape verification (no credentials
+  available, KI-51).
+
+## 26. Relevant implementation references and example payloads
+
+- Kafka topic schemas, partition/retention config, and example JSON payloads for
+  every topic: [`KAFKA_TOPICS_REFERENCE.md`](./KAFKA_TOPICS_REFERENCE.md).
+- REST endpoint catalog with example `curl`/PowerShell requests:
+  [`REST_API_REFERENCE.md`](./REST_API_REFERENCE.md).
+- Deep-dive S1→S2/S3 integration narrative (corrections, schema-compatibility
+  gaps vs. the proposed design, idempotency rationale):
+  [`S2_S3_DOWNSTREAM_INTEGRATION.md`](./S2_S3_DOWNSTREAM_INTEGRATION.md).
+- Field-level provider→canonical mapping: [`FIELD_MAPPING_REFERENCE.md`](../03-data-providers/FIELD_MAPPING_REFERENCE.md).
+- Requirement-to-implementation traceability (status, tests, limitations per
+  FR): [`REQUIREMENTS_TRACEABILITY.md`](../01-overview/REQUIREMENTS_TRACEABILITY.md).
+- Known defects/limitations register: [`KNOWN_ISSUES.md`](../11-knowledge-base/KNOWN_ISSUES.md),
+  [`KNOWN_LIMITATIONS.md`](../11-knowledge-base/KNOWN_LIMITATIONS.md).
+
+---
+
+This document reflects repository state as of Part 5 (Prompt 5 of 5) of the
+Service 1 final development-closure effort. It intentionally defers to the
+documents linked above for exhaustive field-by-field detail rather than
+duplicating them — update those documents first when implementation changes,
+then update the relevant section reference here if the summary above becomes
+stale.
