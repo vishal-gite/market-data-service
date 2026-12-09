@@ -177,6 +177,17 @@ marketdata:
       # them. Mirrors the existing live-tick fallback-spool-dir/replay pattern.
       fallback-spool-dir: ${HISTORICAL_ARCHIVE_SPOOL_DIR:./var/spool/historical-archive}
       spool-replay-interval-ms: 60000
+      # Batch 7: durable off-box promotion of locally-staged market_ticks (incl. market
+      # depth) cold-storage archives, via the existing Garage/S3-compatible object store
+      # (same instance flink-datalake already writes to -- see docker-compose.yml). Off by
+      # default: a developer without Garage running pays no cost and needs no credentials.
+      remote:
+        enabled: ${ARCHIVE_REMOTE_PROMOTION_ENABLED:false}
+        endpoint: ${DATALAKE_S3_ENDPOINT:http://localhost:3900}
+        bucket: ${DATALAKE_S3_BUCKET:market-data-lake}
+        access-key: ${DATALAKE_S3_ACCESS_KEY_ID:}
+        secret-key: ${DATALAKE_S3_SECRET_ACCESS_KEY:}
+        object-key-prefix: ticks-archive
   subscription:
     options:
       atm-wing-count: 10

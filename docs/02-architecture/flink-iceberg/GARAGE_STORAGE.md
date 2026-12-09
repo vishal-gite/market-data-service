@@ -166,7 +166,35 @@ Key behaviors from `ParquetExportWriter.main()`:
   (no internal catalog/provenance fields like `source_job_id`/`archive_sequence` are
   exposed in exports).
 
-## 7. Verified vs. not independently re-verified
+## 7. Batch 7: main Spring module writer (`GarageRemoteArchivePromoter`)
+
+Until Batch 7, every writer to Garage described above ran inside `flink-datalake`
+(Iceberg's `S3FileIO`) or the `ParquetExportWriter` subprocess it launches — the main
+Spring module (this repository's primary `src/main` application) never wrote to Garage
+directly. Batch 7 added one: `com.marketdata.persistence.archive.GarageRemoteArchivePromoter`
+(`src/main/java/com/marketdata/persistence/archive/GarageRemoteArchivePromoter.java`),
+which uploads locally-staged, GZIP-compressed JSONL tick/depth archives (produced by the
+pre-existing `GzipJsonlLocalArchiver`) to the **same physical Garage instance**, then reads
+the object back and recomputes its SHA-256 digest before promoting the owning
+`archive_manifests` row (V6) to `VERIFIED` — see `KNOWN_ISSUES.md` KI-57 and
+`DATABASE_ARCHITECTURE.md` §2.3 for the retention-gate rationale.
+
+This is a **separate, independent `S3Client`** (`GarageS3ClientConfig`, `@ConditionalOnProperty`
+on `marketdata.archive.remote.enabled`, default `false`) from `flink-datalake`'s Iceberg
+`S3FileIO`/`ParquetExportWriter` clients — deliberately so, to preserve the documented
+classpath-isolation rationale between the two Maven modules (only the lightweight
+`software.amazon.awssdk:s3` artifact was added to the main module, not Hadoop/Iceberg).
+Configuration (`application.yml`, `marketdata.archive.remote.*`) defaults
+`endpoint`/`bucket`/`access-key`/`secret-key` to the existing `DATALAKE_S3_*` env vars, so
+by default both writers target the same bucket; `object-key-prefix` (default
+`ticks-archive`) keeps this writer's objects namespaced separately from the Iceberg
+warehouse and Parquet export paths described in §3.
+
+**Not yet independently runtime-verified against a live Garage container** (unit-tested
+with a mocked `S3Client`, and the manifest-state transitions are embedded-Postgres
+verified — see `GarageRemoteArchivePromoterTest`, `ArchiveManifestRepositoryPostgresTest`).
+
+## 8. Verified vs. not independently re-verified
 
 **Verified via real runtime evidence this session**: Garage container health/internal
 table sync confirmed; a real presigned-URL round-trip (`PutObject` → presigned `GET` →

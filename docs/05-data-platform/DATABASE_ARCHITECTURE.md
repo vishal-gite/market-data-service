@@ -76,6 +76,17 @@ older than 30 days after confirming a `VERIFIED` remote `archive_manifests` entr
 and the whole drop step is off by default behind `marketdata.archive.enable-chunk-drop` until explicitly
 authorized per environment.
 
+**Batch 7 (KI-57):** prior to this batch, no manifest could ever actually reach `VERIFIED` -- the existing
+`GzipJsonlLocalArchiver` only ever wrote `LOCAL_STAGED` manifests, and nothing promoted them further (the
+`ArchiveStatus.IN_PROGRESS`/`UPLOADED` states existed in the enum but were unreferenced dead code). This was
+fail-safe for the retention gate (it simply never fired), but meant `market_ticks`/`market_depth` had no
+actual off-box durability beyond local disk. `HypertableLifecycleScheduler` now runs a step 2a,
+`promotePendingRemoteArchives()`, once daily: the new `GarageRemoteArchivePromoter`
+(`marketdata.archive.remote.enabled`, off by default) uploads each pending manifest's locally-staged GZIP
+JSONL archive to the existing Garage (S3-compatible) object store, re-downloads it, and independently
+recomputes its SHA-256 digest before promoting to `VERIFIED` -- only then can the 30-day drop above ever be
+satisfied for that trading date. The local staged file is never deleted or mutated regardless of outcome.
+
 - `market_candles_1m` has **no retention policy** in any migration — 1-minute candles are retained indefinitely
   in Postgres (the durable long-term OHLCV record), independent of the Iceberg lake copy.
 - No other table (hypertable or plain) has a TimescaleDB-native retention policy configured in the migrations,

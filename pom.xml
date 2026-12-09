@@ -23,6 +23,12 @@
 		<kiteconnect.version>3.1.14</kiteconnect.version>
 		<flyway.version>10.10.0</flyway.version>
 		<bucket4j.version>8.10.1</bucket4j.version>
+		<!-- Batch 7: standalone AWS SDK v2 S3 module only (no Hadoop/Iceberg transitive
+		     graph), deliberately independent of flink-datalake/pom.xml's `iceberg-aws-bundle`
+		     per that module's documented isolation rationale. Used solely to promote
+		     locally-staged tick/depth archives to the existing Garage (S3-compatible)
+		     object store that flink-datalake already writes to; no new infrastructure. -->
+		<aws-sdk-s3.version>2.29.29</aws-sdk-s3.version>
 	</properties>
 
 	<dependencies>
@@ -81,6 +87,16 @@
 			<groupId>com.bucket4j</groupId>
 			<artifactId>bucket4j-core</artifactId>
 			<version>${bucket4j.version}</version>
+		</dependency>
+
+		<!-- Batch 7: Garage (S3-compatible) client for promoting locally-staged tick/depth
+		     cold-storage archives to durable off-box object storage. Reuses the existing
+		     Garage instance already provisioned for flink-datalake's Iceberg/Parquet writes
+		     (docker-compose.yml); no new infrastructure introduced. -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>s3</artifactId>
+			<version>${aws-sdk-s3.version}</version>
 		</dependency>
 
 		<!-- Metrics & JSON Utilities -->

@@ -100,6 +100,13 @@
   — **CODE-LEVEL + embedded-Postgres VERIFIED** via the full 849-test main-module regression suite; the
   dedicated `session_type`/null-`preOpenStart` Testcontainers integration test did not execute at runtime this
   session due to a Docker client connectivity issue unrelated to this migration's correctness.
+- **Batch 7 note (no new migration)**: `archive_manifests.status` (created by **V6**, `VARCHAR(32)`
+  unconstrained) already accommodates every `ArchiveStatus` enum value, including the previously-dead
+  `IN_PROGRESS`/`UPLOADED` states now actually used by the new `GarageRemoteArchivePromoter` remote-promotion
+  feature (KI-57) — no Flyway migration was required or added for Batch 7. Verified by direct inspection of
+  `V6__historical_backfill_and_archive.sql` and by `ArchiveManifestRepositoryPostgresTest` exercising
+  `IN_PROGRESS`/`LOCAL_STAGED`/`FAILED`/`VERIFIED` rows against the real column through the full V19-V42
+  migration chain in embedded Postgres.
 - No migration has been re-run or re-verified as part of producing this documentation; all status claims above
   are sourced from the pre-existing `EXECUTION_TRACKER.md`.
 - **42 migrations total**, V1 through V42, all present under `src/main/resources/db/migration`.

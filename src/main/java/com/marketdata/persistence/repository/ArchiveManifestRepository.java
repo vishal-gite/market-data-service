@@ -88,4 +88,23 @@ public class ArchiveManifestRepository {
         List<ArchiveManifestEntity> list = jdbcTemplate.query(sql, params, ROW_MAPPER);
         return list.isEmpty() ? Optional.empty() : Optional.of(list.getFirst());
     }
+
+    /**
+     * Batch 7: manifests that are locally staged (or were interrupted mid-upload by a prior
+     * crash/restart, {@link ArchiveStatus#IN_PROGRESS}) and have not yet been durably promoted
+     * to a verified remote object. Ordered oldest-first so promotion keeps pace with the
+     * 30-day retention cutoff in {@code HypertableLifecycleScheduler} rather than always
+     * racing to promote the newest day first. {@code FAILED} manifests are deliberately
+     * excluded here -- a failed promotion is surfaced via logs/metrics for operator
+     * investigation rather than silently retried forever on every scheduled run.
+     */
+    public List<ArchiveManifestEntity> findPendingRemotePromotion(String targetTable) {
+        String sql = """
+            SELECT * FROM archive_manifests
+            WHERE target_table = :table AND status IN ('LOCAL_STAGED', 'IN_PROGRESS')
+            ORDER BY trading_date ASC
+        """;
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("table", targetTable);
+        return jdbcTemplate.query(sql, params, ROW_MAPPER);
+    }
 }

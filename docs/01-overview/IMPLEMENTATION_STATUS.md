@@ -51,7 +51,18 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 | Full main-module regression suite | RUNTIME VERIFIED | 849 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS`. |
 | Flink-datalake module | NOT APPLICABLE | No references to the changed tables/fields found in `flink-datalake`; module is independent of this batch's changes and was not re-run. |
 
-## Known gaps / not yet runtime-proven
+## Part 2, Batch 7 — Market-depth archival durability and provider-capability documentation
+
+| Capability | Status | Notes |
+|---|---|---|
+| Market-depth provider/normalization/persistence/Kafka/validation pipeline (Kite only) | RETAIN (pre-existing, verified sound this batch) | `KiteBinaryPacketDecoder.parseFullPacket()` → `DepthNormalizationMapper` → `NormalizedTick.marketDepth` (nullable `OrderBookDepth`) → `market_ticks.market_depth` (JSONB) → `marketdata.ticks.normalized`; `MarketDepthIntegrityRule` validates. No genuine gap found; see `FIELD_MAPPING_REFERENCE.md`/`PROVIDER_CAPABILITY_MATRIX.md`, which already correctly document 5-level Kite depth, zero Angel One/Dhan Java-side depth decoding, and that depth levels never carry individual order identity. |
+| Configurable depth capture scope (instrument/strike/expiry selection, subscription-mode tiers) | RETAIN (pre-existing, verified sufficient this batch) | `marketdata.subscription.rust-sidecar.selection.*` (`application.yml`) already implements adaptive, bounded, anti-churn-protected per-tier subscription-mode selection (including `FULL`/depth-capturing tiers) — fully satisfies the mandate's capture/retention-policy requirement without further changes. |
+| Remote archive promotion for `market_ticks` (incl. `market_depth`) cold-storage archives | IMPLEMENTED, CODE-LEVEL VERIFIED | New `GarageRemoteArchivePromoter`/`GarageS3ClientConfig` (off by default, `marketdata.archive.remote.enabled`), new `ArchiveManifestRepository.findPendingRemotePromotion()`, new `HypertableLifecycleScheduler` step 2a. Closes KI-57 — previously, no manifest could ever reach `VERIFIED`, so the 30-day TimescaleDB retention-drop gate could never fire (fail-safe, but no actual off-box durability existed). Verified via `GarageRemoteArchivePromoterTest` (mocked `S3Client`), `HypertableLifecycleSchedulerTest`, and `ArchiveManifestRepositoryPostgresTest` (real embedded-Postgres, full V19-V42 migration chain). Not runtime-verified against a live Garage container this session. |
+| Historical depth access for Service 2/Service 3 | RETAIN (pre-existing, no new gap found) | Existing bounded Iceberg historical query API, `HistoricalStreamReplayEngine`, and `InMemoryMarketObservationProvider` already expose persisted ticks (including `market_depth` where captured) through the existing historical-access mechanisms; this batch introduces no new general-purpose research API (per mandate section 10) since none was found to be missing. |
+| Full main-module regression suite | RUNTIME VERIFIED | 859 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS` (up from 849 — 10 new tests added this batch). |
+| Flink-datalake module | NOT APPLICABLE | No tick/depth archival exists in `flink-datalake` (candle-only Iceberg archival, unaffected by this batch); module not re-run. |
+
+
 
 - A **populated-data** runtime pass of the bounded derivation job (real archived
   ticks producing real multi-timeframe OHLCV output on a live cluster) has not
@@ -65,6 +76,9 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 - Rust sidecar market-data decoder: library verified, **sidecar integration not
   built** (see `docs/archive/S1_RUST_DATA_PLANE.md`) — the live pipeline runs
   entirely in the JVM today; no Rust process is part of the production path.
+- `GarageRemoteArchivePromoter` (Batch 7) has not been exercised against a live
+  Garage/S3-compatible container — only unit-tested against a mocked `S3Client`.
+  No live Garage credentials/container were available in this session.
 
 See [`../11-knowledge-base/KNOWN_ISSUES.md`](../11-knowledge-base/KNOWN_ISSUES.md)
 and [`../11-knowledge-base/KNOWN_LIMITATIONS.md`](../11-knowledge-base/KNOWN_LIMITATIONS.md)

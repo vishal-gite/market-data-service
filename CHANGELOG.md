@@ -63,6 +63,66 @@ reports rather than retroactively reconstructed here.
   functional throughout; this is an environment limitation, not a code
   defect, and affects a pre-existing test identically.
 
+### Service 1 Part 2, Batch 7 — Market-Depth Archival Durability
+- Discovered and fixed KI-57: `archive_manifests` (`V6`) declared
+  `ArchiveStatus.IN_PROGRESS`/`UPLOADED` states for a remote-archive-upload
+  lifecycle step that was never actually implemented anywhere — manifests
+  could only ever reach `LOCAL_STAGED` (written by the existing
+  `GzipJsonlLocalArchiver`), so `HypertableLifecycleScheduler`'s 30-day
+  TimescaleDB chunk-drop retention gate (which requires a `VERIFIED`
+  manifest) could never fire. This was fail-safe (no data loss) but left
+  `market_ticks`/`market_depth` with no actual off-box durability beyond
+  local disk.
+- New `GarageRemoteArchivePromoter` (`@Component`, off by default via
+  `marketdata.archive.remote.enabled`) uploads the locally-staged GZIP JSONL
+  archive to the existing Garage (S3-compatible) object store — the same
+  physical instance `flink-datalake`'s `ParquetExportWriter` already writes
+  to — then independently re-downloads the uploaded object and recomputes
+  its SHA-256 digest, comparing it against the manifest's own checksum
+  before promoting the manifest to `VERIFIED`. On any failure the manifest
+  is marked `FAILED` with a populated `errorMessage`; the local staged file
+  is never deleted or modified regardless of outcome. New
+  `GarageS3ClientConfig` provides a conditional `S3Client` bean; new
+  `RemoteArchivePromoter` interface decouples the scheduler from the
+  concrete Garage implementation.
+- `ArchiveManifestRepository` gained `findPendingRemotePromotion(targetTable)`
+  (manifests in `LOCAL_STAGED`/`IN_PROGRESS`, oldest first; `FAILED`
+  manifests are excluded from automatic retry and surfaced via logs for
+  operator investigation instead).
+- `HypertableLifecycleScheduler` gained step 2a, `promotePendingRemoteArchives()`,
+  run once daily as part of the existing EOD lifecycle job; each pending
+  manifest is promoted independently so one bad day's failure never blocks
+  the rest. No-op (and does not throw) when remote promotion isn't
+  configured — `Optional<RemoteArchivePromoter>` is empty.
+- Added `software.amazon.awssdk:s3:2.29.29` to the main module's dependencies
+  (previously only `flink-datalake`, a deliberately separate Maven module,
+  had any AWS SDK/S3 client). This lightweight, non-Hadoop/Iceberg-pulling
+  module was chosen specifically to preserve `flink-datalake`'s documented
+  classpath-isolation rationale.
+- New configuration: `marketdata.archive.remote.enabled` (default `false`),
+  `.endpoint`/`.bucket`/`.access-key`/`.secret-key` (defaulted to the
+  existing `DATALAKE_S3_*` env vars for the same physical Garage instance),
+  `.object-key-prefix` (default `ticks-archive`).
+- No Flyway migration required: `archive_manifests.status` (`V6`) is an
+  unconstrained `VARCHAR(32)`, already accommodating every `ArchiveStatus`
+  enum value.
+- Reviewed and found no genuine gaps (RETAIN, documented as such in
+  `IMPLEMENTATION_STATUS.md`): the existing Kite depth
+  decode/normalize/persist/Kafka/validate pipeline, the existing adaptive
+  subscription-mode capture-scope configuration, and the existing bounded
+  historical-query access mechanisms already satisfy the remaining Batch 7
+  mandate sections.
+- Fixed a stale documentation gap found during Batch 6 residual
+  verification: `KAFKA_TOPICS_REFERENCE.md`'s `marketdata.ticks.normalized`
+  sample payload predated Batch 6's `lastTradedTimestamp` field; the sample
+  is now current, and a populated-depth sample plus provider-capability
+  notes were added alongside it.
+- Tests: new `GarageRemoteArchivePromoterTest` (4, mocked `S3Client`),
+  `HypertableLifecycleSchedulerTest` (3), `ArchiveManifestRepositoryPostgresTest`
+  (3, real embedded-Postgres against the full V19-V42 migration chain). Full
+  main-module regression suite: 859 tests, 0 failures, 0 errors (1
+  pre-existing skip).
+
 ### Service 1 Batch 1 of 8 — Canonical Instrument Identity, Provider Provenance and Historical Mapping Correctness
 - R1.03 (complete point-in-time canonical mapping validation): added
   `CanonicalInstrumentMappingService.resolveMappingCoverage(provider,

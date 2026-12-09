@@ -120,12 +120,61 @@ Example payload (`MarketEventEnvelope<NormalizedTick>`):
     "oiDayLow": null,
     "exchangeTimestamp": "2025-06-26T09:15:01.100Z",
     "timestampSource": "EXCHANGE",
+    "lastTradedTimestamp": "2025-06-26T09:15:01.100Z",
     "marketDepth": null,
     "totalBuyQuantity": 42000,
     "totalSellQuantity": 39500
   }
 }
 ```
+
+**`marketDepth` is `null` whenever the subscription mode for this instrument did not
+request depth** (`MODE_LTP`/`MODE_QUOTE`), or when the provider's packet type carries no
+depth (see `FIELD_MAPPING_REFERENCE.md`'s depth-capability matrix) — this is never
+interpreted downstream as "observed empty order book". When depth **is** captured
+(`MODE_FULL`/`FULL` subscription), the same field looks like this (`OrderBookDepth`,
+`DepthEntry[]`, up to 5 levels per side as actually supplied by the provider; a level
+genuinely absent from the provider packet is represented by `DepthEntry.EMPTY`
+(`price=0`, `quantity=0`, `orders=0`), which is **not** the same claim as "observed zero
+liquidity at a real price level" — see Batch 7 provider capability notes below):
+```json
+"marketDepth": {
+  "bids": [
+    { "price": 23499.95, "quantity": 150, "orders": 3 },
+    { "price": 23499.90, "quantity": 225, "orders": 5 },
+    { "price": 23499.85, "quantity": 80,  "orders": 2 },
+    { "price": 23499.80, "quantity": 310, "orders": 7 },
+    { "price": 23499.75, "quantity": 60,  "orders": 1 }
+  ],
+  "asks": [
+    { "price": 23500.20, "quantity": 120, "orders": 2 },
+    { "price": 23500.25, "quantity": 200, "orders": 4 },
+    { "price": 23500.30, "quantity": 95,  "orders": 3 },
+    { "price": 23500.35, "quantity": 180, "orders": 6 },
+    { "price": 23500.40, "quantity": 50,  "orders": 1 }
+  ]
+}
+```
+
+Batch 7 provider capability notes (depth):
+- Kite Connect `FULL` mode packets supply exactly 5 bid + 5 ask levels per
+  update, always as a **complete replacement snapshot** of those 5 levels (never an
+  incremental delta against a prior snapshot) — see `KiteBinaryPacketDecoder.parseFullPacket`.
+  There is no sequence number on the depth sub-block itself; ordering/staleness
+  relies on the tick's own `exchangeTimestamp`/`systemIngressTimestamp`.
+  Kite does **not** expose individual order identities, queue position within a
+  price level, or a complete exchange order-event stream — `orders` is an
+  aggregate order *count* at that price level only.
+- Angel One/Dhan have no Java-side binary tick decoder at all (KI-18) — their live
+  ticks depend entirely on the Rust sidecar (off by default), and whether
+  sidecar-decoded packets for these providers re-enter this same
+  `DefaultTickNormalizationMapper`/`DepthNormalizationMapper` pipeline — and therefore
+  whether `marketDepth` is ever populated for them — is itself unresolved and
+  explicitly tracked as **not yet traced** (KI-25). Only `KiteBinaryPacketDecoder`
+  is confirmed, in this Java codebase, to construct `RawMarketDepth`/populate
+  `marketDepth`. Do not infer provider depth capability from this document alone;
+  see `docs/03-data-providers/PROVIDER_CAPABILITY_MATRIX.md` and `KNOWN_ISSUES.md`
+  for the verified, current status per provider.
 
 ---
 
