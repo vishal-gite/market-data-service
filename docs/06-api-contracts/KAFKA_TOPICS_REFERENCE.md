@@ -530,6 +530,73 @@ Example payload (`ResearchDatasetRevisionEvent`, `REVISION_PUBLISHED`):
 
 ---
 
+## Topic 12 — `marketdata.historical.rolling-option-archive`
+
+| Property | Value |
+|---|---|
+| Purpose | Archive events for Dhan ATM-relative rolling-option observation chunks (Batch 4 / Task 2.3-2.4), feeding the separate `RollingOptionArchiveJob` Flink → Iceberg (`historical.rolling_option_observations` table) pipeline — deliberately a distinct topic from Topic 8, since `RollingOptionArchiveEvent` carries a batch (`observations: List<RollingOptionObservation>`) per message rather than one record per message, and its `datasetCategory` discriminator (`ATM_RELATIVE_ROLLING_OPTION`) must never be conflated with exact-contract candle history |
+| Producer | [`RollingOptionOutboxDispatcher`](../../src/main/java/com/marketdata/historical/rollingoption/RollingOptionOutboxDispatcher.java) (via `durableKafkaTemplate`) |
+| Consumer | `RollingOptionArchiveJob` (Flink, `flink-datalake` module) — [`RollingOptionArchiveJob.java`](../../flink-datalake/src/main/java/com/marketdata/datalake/job/RollingOptionArchiveJob.java), deserialized via [`RollingOptionArchiveRecordDeserializationSchema`](../../flink-datalake/src/main/java/com/marketdata/datalake/serde/RollingOptionArchiveRecordDeserializationSchema.java) |
+| Payload | `RollingOptionArchiveEvent` (plain versioned JSON; parsed on the Flink side by a Jackson-only mirror class, `RollingOptionArchiveEventJson`, never a shared binary class with the main module) |
+| Partition key | `rollingSeriesId` (UUID, as string) — keeps one series' chunks ordered relative to each other within a partition |
+| Partitions (configured) | `4` |
+| Replication factor (configured) | `1` — **recommended production value: 3** |
+| Retention (configured) | `1,209,600,000 ms` (14 days) |
+| Compression | `snappy` |
+| Delivery semantics | At-least-once; tracked in a durable outbox table (`rolling_option_publication_outbox`) mirroring `HistoricalArchiveOutboxDispatcher`'s dual-path design (fast-path `dispatchNow` nudge + scheduled `sweepPending` recovery sweep with stale-claim reclaim) — a crash between DB commit and Kafka ack always leaves a recoverable row; `logicalEventId` is deterministic (derived from source chunk + schema version, not random), so retried/replayed publishes are idempotent for any consumer that dedupes by it. On the consuming side, each Kafka message is flattened into one envelope per observation (closes KI-50), each independently validated and independently routable to the Iceberg sink or the DLQ topic below — a single bad observation in an otherwise-valid chunk never discards its valid siblings; a `null` envelope or a `null` individual observation entry (a distinct malformed-JSON shape from a parse failure) is also routed to DLQ rather than crashing the job (Part 5 / E2, closes KI-63) |
+| Serialization | JSON, `schemaVersion` field for consumer-side forward compatibility (currently `1`) |
+
+Example payload (`RollingOptionArchiveEvent`, schema v1):
+```json
+{
+  "logicalEventId": "8888888a-0000-0000-0000-000000000001",
+  "rollingSeriesId": "99999999-9999-9999-9999-999999999999",
+  "datasetCategory": "ATM_RELATIVE_ROLLING_OPTION",
+  "sourceJobId": "11111111-1111-1111-1111-111111111111",
+  "sourceChunkId": "66666666-6666-6666-6666-666666666666",
+  "schemaVersion": 1,
+  "intervalMinutes": 5,
+  "observations": [
+    {
+      "underlyingSecurityId": "13",
+      "exchangeSegment": "NSE_FNO",
+      "instrumentType": "OPTIDX",
+      "expiryFlag": "CURRENT",
+      "expiryCode": 0,
+      "strike": "ATM",
+      "optionType": "CE",
+      "observationTime": "2025-06-26T09:15:00Z",
+      "open": 100.00, "high": 110.00, "low": 95.00, "close": 105.00,
+      "volume": 5000, "openInterest": 1200,
+      "actualStrike": 22000.00, "underlyingSpot": 21980.50,
+      "impliedVolatility": 0.1852,
+      "sourceProvider": "DHAN"
+    }
+  ],
+  "publishedIntentAt": "2025-06-26T09:00:00Z"
+}
+```
+
+---
+
+## Topic 13 — `marketdata.historical.rolling-option-archive.dlq`
+
+| Property | Value |
+|---|---|
+| Purpose | Dead-letter queue for the rolling-option archive pipeline (consumed by the same `RollingOptionArchiveJob` Flink job for individual observations/envelopes it cannot process) |
+| Producer | `RollingOptionArchiveJob` (Flink) routes unprocessable `RollingOptionParsedEnvelope` entries here; S1 itself does not publish to this topic directly |
+| Consumer(s) in this repo | None (no S1 Spring consumer) |
+| Payload | `DlqEvent` — raw original record bytes plus a specific failure reason (e.g. `"parse error: ..."`, `"unsupported event schemaVersion ..."`, `"missing rollingSeriesId/sourceJobId/sourceChunkId at event level"`, `"observation rejected: ..."`, `"null rolling-option archive event envelope"`, `"null observation entry (series=..., chunk=...)"`) |
+| Partition key | n/a (not produced by this module's Spring code) |
+| Partitions (configured) | `3` |
+| Replication factor (configured) | `1` — **recommended production value: 3** |
+| Retention (configured) | `2,592,000,000 ms` (30 days) |
+| Compression | none configured explicitly |
+| Delivery semantics | At-least-once |
+| Serialization | JSON |
+
+---
+
 ## Event-flow diagram
 
 ```mermaid
@@ -543,6 +610,7 @@ flowchart LR
         ArchivePub["HistoricalArchiveEventPublisher"]
         ManifestPub["KafkaDatasetManifestEventPublisher"]
         RevisionPub["KafkaResearchDatasetRevisionEventPublisher"]
+        RollingOptionPub["RollingOptionOutboxDispatcher"]
         CorrConsumer["CandleCorrectionReconciliationConsumer\n(group: s1-correction-reconciliation)"]
     end
 
@@ -558,11 +626,15 @@ flowchart LR
         T9["marketdata.historical.archive.dlq"]
         T10["marketdata.historical.dataset-manifest"]
         T11["marketdata.historical.research-dataset-revision"]
+        T12["marketdata.historical.rolling-option-archive"]
+        T13["marketdata.historical.rolling-option-archive.dlq"]
     end
 
     subgraph FlinkModule["flink-datalake (same repo, separate Flink runtime)"]
         FlinkJob["DataLakeArchiveJob"]
+        RollingOptionJob["RollingOptionArchiveJob"]
         Iceberg[("Iceberg historical.candles table\n(Garage/S3-compatible storage)")]
+        RollingOptionIceberg[("Iceberg historical.rolling_option_observations table\n(Garage/S3-compatible storage)")]
     end
 
     subgraph External["External consumers (other repos)"]
@@ -580,11 +652,15 @@ flowchart LR
     ArchivePub --> T8
     ManifestPub --> T10
     RevisionPub --> T11
+    RollingOptionPub --> T12
 
     T5 --> CorrConsumer
     T8 --> FlinkJob
     FlinkJob --> Iceberg
     FlinkJob -. unprocessable records .-> T9
+    T12 --> RollingOptionJob
+    RollingOptionJob --> RollingOptionIceberg
+    RollingOptionJob -. unprocessable records .-> T13
 
     T2 -. not yet consumed in-repo .-> S2
     T10 --> S2
@@ -593,6 +669,8 @@ flowchart LR
     T11 --> S3
     Iceberg --> S2
     Iceberg --> S3
+    RollingOptionIceberg --> S2
+    RollingOptionIceberg --> S3
 ```
 
 ---
@@ -605,9 +683,9 @@ flowchart LR
 
 This is the **only** `@KafkaListener` consumer in the main Spring Boot application.
 Every other topic above is either producer-only from this module's perspective, or
-consumed exclusively by the separate `flink-datalake` Flink job (`DataLakeArchiveJob`,
-plain `KafkaSource`, not a Spring `@KafkaListener` — no Spring consumer-group registry
-entry applies to it).
+consumed exclusively by the separate `flink-datalake` Flink job (`DataLakeArchiveJob`
+or `RollingOptionArchiveJob`, plain `KafkaSource`, not a Spring `@KafkaListener` — no
+Spring consumer-group registry entry applies to either).
 
 ## Relevant configuration properties
 
@@ -624,6 +702,8 @@ entry applies to it).
 | `marketdata.topics.historical-archive` (code default only) | `marketdata.historical.archive` | `KafkaTopicProperties` constructor default |
 | `marketdata.topics.historical-archive-dlq` (code default only) | `marketdata.historical.archive.dlq` | `KafkaTopicProperties` constructor default |
 | `marketdata.topics.research-dataset-revision` (code default only) | `marketdata.historical.research-dataset-revision` | `KafkaTopicProperties` constructor default |
+| `marketdata.topics.rolling-option-archive` (code default only) | `marketdata.historical.rolling-option-archive` | `KafkaTopicProperties` constructor default |
+| `marketdata.topics.rolling-option-archive-dlq` (code default only) | `marketdata.historical.rolling-option-archive.dlq` | `KafkaTopicProperties` constructor default |
 | `spring.kafka.bootstrap-servers` | `localhost:9092` | `application.yml` |
 | `spring.kafka.producer.acks` | `1` (**overridden to `all` in Java**, see above) | `application.yml` / `KafkaProducerConfig` |
 | `marketdata.rust-sidecar.default-topic` | `marketdata.rust.sidecar.live` | `application.yml` — a separate Rust-sidecar-only live topic, not provisioned by `KafkaTopicConfig` and out of scope for this Java-side reference; see the Rust sidecar's own `kafka_publisher.rs` for its contract |
@@ -637,4 +717,5 @@ entry applies to it).
 | System events | 1 (`system.events`) |
 | Historical/data-lake | 2 (`historical.archive`, `historical.archive.dlq`) |
 | S2/S3-facing dataset lifecycle | 2 (`historical.dataset-manifest`, `historical.research-dataset-revision`) |
-| **Total** | **11** |
+| Rolling-option archive/data-lake | 2 (`historical.rolling-option-archive`, `historical.rolling-option-archive.dlq`) |
+| **Total** | **13** |
