@@ -1,4 +1,4 @@
-# Class Catalog — Market Data Service
+# Class Catalog — Market Broker Data Cluster (MBDC)
 
 This catalog documents the **architecturally significant classes** of the main Spring Boot application and the `flink-datalake` module, organized by subsystem. It intentionally omits trivial DTOs, pure getters/setters, plain enums, and simple exception classes — the goal is to let a reader or AI agent quickly find the class responsible for a given concern, not to exhaustively list all ~648 files.
 

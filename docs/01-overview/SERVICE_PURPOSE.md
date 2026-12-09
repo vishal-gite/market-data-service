@@ -2,7 +2,7 @@
 
 ## What this service is
 
-**Service 1 (Market Data Service)** is the market-data acquisition, normalization,
+**Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)** is the market-data acquisition, normalization,
 validation, processing, persistence, reconciliation, and distribution layer of a
 three-service Indian-equity/derivatives market-data and forecasting platform
 (`vishalsgite/market-data-service`). It is a Java 21 / Spring Boot 3 application
@@ -29,7 +29,7 @@ handling independently. Centralizing this in one service means:
 
 | Service | Owns | Technology |
 |---|---|---|
-| **S1 — Market Data Service** (this repo) | Ingestion, normalization, quality, ordering, candle aggregation, corrections, historical ingestion, Kafka publication, operational (TimescaleDB) + lake (Iceberg/Garage) persistence, dataset assembly/export/lineage | Java 21, Spring Boot, Flink, Iceberg |
+| **S1 — Market Broker Data Cluster (MBDC)** (this repo) | Ingestion, normalization, quality, ordering, candle aggregation, corrections, historical ingestion, Kafka publication, operational (TimescaleDB) + lake (Iceberg/Garage) persistence, dataset assembly/export/lineage | Java 21, Spring Boot, Flink, Iceberg |
 | **S2 — Market Analytics Service** | Pricing, implied volatility, Greeks, options/futures/volatility/liquidity analytics | Java 21, Spring Boot |
 | **S3 — Feature Engineering Service** | Feature catalogue, computation, datasets, labels, feature serving | Python 3.12 |
 

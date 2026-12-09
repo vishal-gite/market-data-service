@@ -1,11 +1,13 @@
-# Market Data Service (Service 1)
+# Market Broker Data Cluster (MBDC) — Service 1
 
-Service 1 of the Zerored Market Data Platform. Ingests live and historical
-market data from Indian-equity/derivatives brokers (Kite, Dhan, Angel One),
-normalizes and validates it, aggregates OHLCV candles with correction
-support, persists to TimescaleDB, publishes to Kafka, and maintains a
-historical Iceberg/Parquet data lake (via the `flink-datalake` module) with
-dataset versioning, bounded query, and export capabilities.
+Service 1 of the Zerored Market Data Platform (formerly named "Market Data
+Service"; renamed to Market Broker Data Cluster upon Part 5/final
+development-closure acceptance — see `CHANGELOG.md`). Ingests live and
+historical market data from Indian-equity/derivatives brokers (Kite, Dhan,
+Angel One), normalizes and validates it, aggregates OHLCV candles with
+correction support, persists to TimescaleDB, publishes to Kafka, and
+maintains a historical Iceberg/Parquet data lake (via the `flink-datalake`
+module) with dataset versioning, bounded query, and export capabilities.
 
 This service **does not** implement pricing, implied volatility, Greeks,
 forecasting, or feature engineering — those are owned by Service 2 (Market

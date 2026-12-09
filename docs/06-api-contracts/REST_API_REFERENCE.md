@@ -1,4 +1,4 @@
-# Service 1 (Market Data Service) — REST API Reference
+# Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service) — REST API Reference
 
 This document enumerates every `@RestController` HTTP endpoint actually defined in
 `src/main/java` as of this writing. It does not describe proposed/future endpoints.

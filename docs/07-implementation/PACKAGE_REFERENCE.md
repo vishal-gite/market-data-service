@@ -1,4 +1,4 @@
-# Package Reference — Market Data Service
+# Package Reference — Market Broker Data Cluster (MBDC)
 
 All packages below live under `src/main/java/com/marketdata/` in the main application module unless marked otherwise. Package names and file counts were enumerated directly from the repository (648 files across 17 top-level packages, plus the application root class).
 

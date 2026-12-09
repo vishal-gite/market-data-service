@@ -1,4 +1,4 @@
-# Database Architecture — Service 1 (Market Data Service)
+# Database Architecture — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
 > Grounded in the actual Flyway migrations under
 > [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration) (V1–V29, inspected in

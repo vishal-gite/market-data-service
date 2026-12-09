@@ -1,4 +1,4 @@
-# Service 1 (Market Data Service) — Kafka Topics Reference
+# Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service) — Kafka Topics Reference
 
 Every topic below is grounded in:
 - Topic name constants/defaults: [`KafkaTopicProperties`](../../src/main/java/com/marketdata/config/kafka/KafkaTopicProperties.java) + [`application.yml`](../../src/main/resources/application.yml) `marketdata.topics.*`

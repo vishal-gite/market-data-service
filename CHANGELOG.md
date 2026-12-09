@@ -6,6 +6,36 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Part 5 (Prompt 5 of 5) — Product Rename to Market Broker Data Cluster (MBDC)
+Cosmetic product-identity rename only, performed after all Part 5 remediation,
+regression and documentation sync was complete, per the mandate's explicit
+ordering and preservation rules.
+
+- Public product identity changed from "Market Data Service" to **Market
+  Broker Data Cluster (MBDC)** across `README.md`, `pom.xml`/`flink-datalake/pom.xml`
+  (`<description>`), `AGENTS.md`, top-level docs entry points
+  (`PROJECT_CONTEXT.md`, `SERVICE_PURPOSE.md`, `SYSTEM_CONTEXT.md`), and the
+  primary reference docs under `docs/04-data-processing`,
+  `docs/05-data-platform`, `docs/06-api-contracts`, `docs/07-implementation`.
+  `docs/archive/` (superseded historical phase reports) was deliberately left
+  untouched, consistent with "preserve historical records."
+- Added a Spring Boot `info.app.*` block (and enabled
+  `management.info.env.enabled`) so `/actuator/info` now reports the new
+  product identity — a purely additive, non-breaking configuration change.
+- **Explicitly preserved and unchanged** (persistent infrastructure/integration
+  contracts, not cosmetic names): Java package hierarchy (`com.marketdata`),
+  Maven `artifactId`s, PostgreSQL database/schema/table names, Kafka topic
+  names and consumer groups, Redis keys, object-storage buckets, Iceberg
+  namespaces/tables, REST API paths, persisted event identities, Docker
+  volume names, Flyway migration filenames, and the GitHub repository name
+  (`vishal-gite/market-data-service`).
+- Full main-module and `flink-datalake` regression re-run after the rename to
+  confirm no functional regression — see the Part 5 final report for exact
+  counts.
+
+Docs updated: `README.md`, `AGENTS.md`, `pom.xml`, `flink-datalake/pom.xml`,
+`application.yml`, and the docs files listed above.
+
 ### Service 1 Part 5 (Prompt 5 of 5) — Independent-Review Finding Remediation
 Thirteen findings from an independent review, grouped A-E, were triaged and
 closed in this pass (fixed where a genuine defect existed, documented where

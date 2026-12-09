@@ -2,9 +2,10 @@
 
 **Purpose:** a single, concise onboarding document for Codex or any other independent
 coding assistant beginning Service 2 (Analytics) or Service 3 (Feature Engineering)
-development against Service 1 (Market Data Service / "Market Broker Data Cluster",
-this repository). It summarizes every consumer-facing contract Service 1 actually
-exposes today, with links to the authoritative deep-dive documents for full detail.
+development against Service 1 (Market Broker Data Cluster, MBDC; formerly Market
+Data Service, this repository). It summarizes every consumer-facing contract
+Service 1 actually exposes today, with links to the authoritative deep-dive
+documents for full detail.
 Every fact below is sourced from this repository's current code and documentation —
 nothing here is aspirational or proposed-but-unimplemented unless explicitly marked.
 

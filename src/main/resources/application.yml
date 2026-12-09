@@ -274,7 +274,16 @@ marketdata:
     system-events: marketdata.system.events
     dataset-manifest: marketdata.historical.dataset-manifest
 
+info:
+  app:
+    name: Market Broker Data Cluster (MBDC)
+    service: Service 1 (formerly "Market Data Service")
+    description: Market data acquisition, normalization, validation, persistence, archival and distribution
+
 management:
+  info:
+    env:
+      enabled: true
   endpoints:
     web:
       exposure:

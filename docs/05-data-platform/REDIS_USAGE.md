@@ -1,4 +1,4 @@
-# Redis Usage — Service 1 (Market Data Service)
+# Redis Usage — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
 > Grounded in the only three source files that reference Redis in this codebase (confirmed by grepping for
 > `RedisTemplate`, `StringRedisTemplate`, `@RedisHash`, and `RedisRepository` across

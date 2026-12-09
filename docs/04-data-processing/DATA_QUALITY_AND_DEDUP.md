@@ -1,4 +1,4 @@
-# Data Quality, Deduplication, Out-of-Order Handling, and Quarantine/DLQ (Service 1 — Market Data Service)
+# Data Quality, Deduplication, Out-of-Order Handling, and Quarantine/DLQ (Service 1 — Market Broker Data Cluster, MBDC)
 
 This document describes how Service 1 (the real-time market-data ingestion/normalization
 service, `src\main\java\com\marketdata\...`) detects duplicate ticks, handles out-of-order /

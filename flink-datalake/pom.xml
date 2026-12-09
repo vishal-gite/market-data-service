@@ -20,7 +20,8 @@
     <packaging>jar</packaging>
     <name>flink-datalake-job</name>
     <description>
-        Phase 7: Kafka historical/archive topic -&gt; Flink -&gt; validation/transform
+        Market Broker Data Cluster (MBDC) data-lake job (Batch 7/8 onward):
+        Kafka historical/archive topic -&gt; Flink -&gt; validation/transform
         -&gt; Parquet (via Iceberg writer) -&gt; Iceberg table -&gt; Garage (S3-compatible)
         object storage. Independent of the live S1 ingestion hot path.
     </description>

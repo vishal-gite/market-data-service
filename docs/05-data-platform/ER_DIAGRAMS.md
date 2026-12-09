@@ -1,4 +1,4 @@
-# ER Diagrams — Service 1 (Market Data Service)
+# ER Diagrams — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
 > Mermaid ER diagrams grounded strictly in the `FOREIGN KEY`/`REFERENCES` constraints found in the actual
 > migration SQL under [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration). Columns

@@ -8,8 +8,8 @@ graph TB
         ANGEL[Angel One API]
     end
 
-    subgraph "Service 1 — Market Data Service"
-        S1[Market Data Service<br/>Java 21 / Spring Boot]
+    subgraph "Service 1 — Market Broker Data Cluster (MBDC)"
+        S1[Market Broker Data Cluster (MBDC)<br/>Java 21 / Spring Boot]
     end
 
     subgraph "Service 2 — Market Analytics Service"

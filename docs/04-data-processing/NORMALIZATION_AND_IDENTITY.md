@@ -1,4 +1,4 @@
-# Normalization & Canonical Identity (Service 1 — Market Data Service)
+# Normalization & Canonical Identity (Service 1 — Market Broker Data Cluster, MBDC)
 
 > Scope: the tick normalization pipeline (`com.marketdata.normalization.*`) and the
 > canonical instrument identity / provider-mapping subsystem

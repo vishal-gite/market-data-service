@@ -1,4 +1,4 @@
-# Migration History — Service 1 (Market Data Service)
+# Migration History — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
 > Chronological list of every Flyway migration found under
 > [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration) (V1 through V43 — the full

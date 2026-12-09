@@ -1,4 +1,4 @@
-# Repository Map — Market Data Service
+# Repository Map — Market Broker Data Cluster (MBDC)
 
 This document describes the top-level physical layout of the `market-data-service` repository: what lives where, which parts are independently built, and how to build each one.
 

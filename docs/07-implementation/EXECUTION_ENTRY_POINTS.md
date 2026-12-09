@@ -1,4 +1,4 @@
-# Execution Entry Points — Market Data Service
+# Execution Entry Points — Market Broker Data Cluster (MBDC)
 
 This document lists every way external stimuli enter the running system: REST endpoints, the one Kafka consumer, scheduled jobs, application lifecycle/event listeners, WebSocket callback handlers, and the Flink job main classes. Use it to answer "what triggers this code path?"
 

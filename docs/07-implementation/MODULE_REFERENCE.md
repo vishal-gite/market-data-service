@@ -1,4 +1,4 @@
-# Module Reference — Market Data Service
+# Module Reference — Market Broker Data Cluster (MBDC)
 
 The repository contains two Maven modules plus a non-Maven Rust sidecar. They are **independently built** and communicate only through Kafka topics and shared Postgres/Iceberg state — never a shared classpath.
 

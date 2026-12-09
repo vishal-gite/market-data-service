@@ -4,7 +4,7 @@
 touching this repository.
 
 ## Business purpose
-Service 1 (Market Data Service) ingests, normalizes, validates, aggregates,
+Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service) ingests, normalizes, validates, aggregates,
 corrects, persists, and distributes Indian-equity/derivatives market data for
 a 3-service platform (S1 this repo, S2 analytics, S3 feature engineering).
 See [`../01-overview/SERVICE_PURPOSE.md`](../01-overview/SERVICE_PURPOSE.md).

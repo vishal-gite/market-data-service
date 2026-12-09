@@ -1,4 +1,4 @@
-# Data Dictionary — Service 1 (Market Data Service)
+# Data Dictionary — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
 > Derived directly from the Flyway migration SQL in
 > [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration) (V1 through V29, the full

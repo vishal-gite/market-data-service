@@ -1,4 +1,4 @@
-# Component Dependency Map — Market Data Service
+# Component Dependency Map — Market Broker Data Cluster (MBDC)
 
 This document shows how the major components/services depend on one another, split by subsystem because a single whole-system diagram would be unreadable. A recurring theme: **event-driven decoupling is pervasive** — many subsystems communicate via Spring `ApplicationEventPublisher`/`@EventListener` (shown as dashed arrows) rather than direct constructor injection (shown as solid arrows), and the two independently-built modules (main app, `flink-datalake`) never share a classpath, communicating only via Kafka, Postgres, and Iceberg (shown as dotted arrows).
 

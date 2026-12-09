@@ -1,7 +1,7 @@
 # S1 → S2/S3 Downstream Integration (Analytics & Feature Engineering)
 
 This document describes **only the S1-side integration boundary**: what Service 1
-(Market Data Service, this repo) publishes that Service 2 (Analytics) and Service 3
+(Market Broker Data Cluster, MBDC; formerly Market Data Service, this repo) publishes that Service 2 (Analytics) and Service 3
 (Feature Engineering) are positioned to consume. S2/S3 internal implementation is out
 of scope and lives in their own repositories.
 

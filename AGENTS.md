@@ -4,6 +4,14 @@ Primary, agent-neutral instructions for any AI coding agent working in this
 repository (this repo is Service 1 of a 3-service platform; this file
 applies to this repository only).
 
+The product's public identity is **Market Broker Data Cluster (MBDC)**
+(renamed from "Market Data Service" upon final development-closure
+acceptance — cosmetic rename only; see `CHANGELOG.md`). Java package
+hierarchy (`com.marketdata`), database/schema names, Kafka topic names,
+Redis keys, object-storage buckets, Iceberg namespaces, API paths, Docker
+volume names, migration filenames, and the GitHub repository name are all
+**unchanged** and remain the persistent integration contract.
+
 ## Read this first, every session
 1. [`docs/13-ai-enablement/PROJECT_CONTEXT.md`](docs/13-ai-enablement/PROJECT_CONTEXT.md) — compact system overview.
 2. [`docs/13-ai-enablement/CRITICAL_INVARIANTS.md`](docs/13-ai-enablement/CRITICAL_INVARIANTS.md) — rules you must never violate.
