@@ -269,6 +269,48 @@ services:
       garage:
         condition: service_started
 
+  # Batch 8 (closes KI-50): second one-shot job submitter for the rolling-option
+  # archival consumer, reusing the same shaded jar. The jar's packaged manifest
+  # Main-Class stays pointed at DataLakeArchiveJob (see flink-datalake/pom.xml), so
+  # this job must be submitted via an explicit `-c <FQCN>` main-class override
+  # rather than the default `flink run -d -m ... jarfile` form used above.
+  flink-datalake-rolling-option-job-submit:
+    image: flink:1.20.5-scala_2.12-java17
+    entrypoint: ["flink", "run", "-d", "-m", "flink-jobmanager:8081",
+      "-c", "com.marketdata.datalake.job.RollingOptionArchiveJob",
+      "/opt/flink/usrlib/flink-datalake-job.jar"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ROLLING_OPTION_ARCHIVE_TOPIC: marketdata.historical.rolling-option-archive
+      ROLLING_OPTION_ARCHIVE_DLQ_TOPIC: marketdata.historical.rolling-option-archive.dlq
+      ROLLING_OPTION_ARCHIVE_CONSUMER_GROUP: flink-datalake-rolling-option-archive-job
+      CHECKPOINT_INTERVAL_MS: "60000"
+      MAX_OUT_OF_ORDERNESS_MINUTES: "10"
+      ICEBERG_JDBC_URI: jdbc:postgresql://postgres:5432/iceberg_catalog
+      ICEBERG_JDBC_USER: market_user
+      ICEBERG_JDBC_PASSWORD: "${MARKET_DATA_DB_PASSWORD:?Set MARKET_DATA_DB_PASSWORD in .env}"
+      ICEBERG_WAREHOUSE: "s3://${DATALAKE_S3_BUCKET:-market-data-lake}/warehouse"
+      DATALAKE_S3_ENDPOINT: http://garage:3900
+      DATALAKE_S3_ACCESS_KEY_ID: "${DATALAKE_S3_ACCESS_KEY_ID:?Set DATALAKE_S3_ACCESS_KEY_ID in .env}"
+      DATALAKE_S3_SECRET_ACCESS_KEY: "${DATALAKE_S3_SECRET_ACCESS_KEY:?Set DATALAKE_S3_SECRET_ACCESS_KEY in .env}"
+      AWS_REGION: garage-local
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    volumes:
+      - ./flink-datalake/target/flink-datalake-job.jar:/opt/flink/usrlib/flink-datalake-job.jar:ro
+    restart: "no"
+    depends_on:
+      flink-jobmanager:
+        condition: service_started
+      flink-taskmanager:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      garage:
+        condition: service_started
+
 volumes:
   postgres-data:
   redis-data:

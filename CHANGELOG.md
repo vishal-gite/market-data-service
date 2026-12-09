@@ -63,6 +63,50 @@ reports rather than retroactively reconstructed here.
   functional throughout; this is an environment limitation, not a code
   defect, and affects a pre-existing test identically.
 
+### Service 1 Part 2, Batch 8 — Rolling-Option Historical Archival Consumer (closes KI-50)
+- Closed KI-50: the Batch 4 rolling-option ingestion pipeline durably recorded
+  archival intent and published `RollingOptionArchiveEvent`s to
+  `marketdata.historical.rolling-option-archive`, but no Flink/Iceberg consumer
+  for this topic existed — rolling-option observations reached Kafka but were
+  never archived to the data lake. Implemented `RollingOptionArchiveJob`, a new,
+  independent `flink-datalake` Flink application (separate from
+  `DataLakeArchiveJob`, submitted via an explicit `-c` main-class override
+  against the same shaded jar) that consumes the topic, flattens each chunk's
+  observation list into one row per observation, independently re-validates
+  each (`RollingOptionRecordValidator` — correctly treats nullable financial
+  fields as "not requested", never as a rejection reason), and writes to a new,
+  separate Iceberg table `historical.rolling_option_observations`
+  (`RollingOptionIcebergSchema`, daily-partitioned on `observation_time`).
+  Invalid observations route individually to a new
+  `marketdata.historical.rolling-option-archive.dlq` topic without discarding
+  valid siblings from the same chunk. `dataset_category`/`rolling_series_id`
+  are preserved end-to-end so this data can never be conflated with
+  exact-contract candle archives in `historical.candles`.
+- `IcebergCatalogBootstrap.bootstrapRollingOptionTable(JdbcCatalog)` added
+  additively; the existing `bootstrapTable(JdbcCatalog)` signature/behavior for
+  `historical.candles` is unchanged.
+- Incidental gap closed: `rollingOptionArchive` had no explicit `NewTopic`
+  `@Bean` in `KafkaTopicConfig` (relied on broker auto-create defaults, unlike
+  every sibling historical-archive topic). Added `rollingOptionArchiveTopic()`
+  and a new `rollingOptionArchiveDlqTopic()` bean/property
+  (`rollingOptionArchiveDlq`, default
+  `marketdata.historical.rolling-option-archive.dlq`).
+- Added a new `flink-datalake-rolling-option-job-submit` one-shot
+  docker-compose service to submit the new job alongside the existing
+  `flink-datalake-job-submit`.
+- No Flyway migration required — this batch adds a new Iceberg table only, not
+  a Postgres schema change.
+- Tests: 17 new `flink-datalake` tests (`RollingOptionRecordValidatorTest`,
+  `RollingOptionArchiveRecordDeserializationSchemaTest`,
+  `RollingOptionIcebergBootstrapTest`) and 2 new `KafkaTopicConfigTest` cases in
+  the main module. Full `flink-datalake` regression: 92 tests, 0
+  failures/errors (up from 75). Full main-module regression: 861 tests, 0
+  failures/errors, 1 pre-existing skip (up from 859).
+- Not yet done: no Flink MiniCluster integration test for the new job (unlike
+  `DataLakeArchiveJobIntegrationTest` for candles) and no live Docker-based
+  runtime verification against Kafka/Postgres/Garage/Flink this session — see
+  `IMPLEMENTATION_STATUS.md` for the precise verification-level breakdown.
+
 ### Service 1 Part 2, Batch 7 — Market-Depth Archival Durability
 - Discovered and fixed KI-57: `archive_manifests` (`V6`) declared
   `ArchiveStatus.IN_PROGRESS`/`UPLOADED` states for a remote-archive-upload

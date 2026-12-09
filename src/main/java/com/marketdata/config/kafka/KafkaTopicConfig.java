@@ -146,4 +146,31 @@ public class KafkaTopicConfig {
                 .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
                 .build();
     }
+
+    @Bean
+    public NewTopic rollingOptionArchiveTopic() {
+        // Batch 8 (closes KI-05-style gap for this topic): this source topic for the new
+        // flink-datalake RollingOptionArchiveJob consumer (closes KI-50) previously had no
+        // explicit @Bean here, unlike every other historical-archive topic in this class,
+        // and relied on broker auto-create defaults. Keyed by rolling_series_id (see
+        // RollingOptionOutboxDispatcher), so one series' chunks stay ordered relative to
+        // each other within a partition. Lower expected volume than the exact-contract
+        // historicalArchive topic (one series per configured underlying/expiry bucket,
+        // not per instrument), so fewer partitions suffice.
+        return TopicBuilder.name(properties.rollingOptionArchive())
+                .partitions(4)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(1209600000L)) // 14 Days
+                .config(TopicConfig.COMPRESSION_TYPE_CONFIG, "snappy")
+                .build();
+    }
+
+    @Bean
+    public NewTopic rollingOptionArchiveDlqTopic() {
+        return TopicBuilder.name(properties.rollingOptionArchiveDlq())
+                .partitions(3)
+                .replicas(1)
+                .config(TopicConfig.RETENTION_MS_CONFIG, String.valueOf(2592000000L)) // 30 Days
+                .build();
+    }
 }

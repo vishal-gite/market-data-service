@@ -134,3 +134,65 @@ gathered this session — the evidence summary explicitly states "no populated-d
 does not separately claim a populated archive-job run either. Checkpoint-recovery
 behavior under a simulated TaskManager failure is explicitly listed as unverified in
 `docs/archive/service-1-phase5/FLINK_EXECUTION_AND_RECOVERY.md` §4.
+
+## 9. Sibling job: `RollingOptionArchiveJob` (Batch 8, closes KI-50)
+
+`RollingOptionArchiveJob` (`flink-datalake/src/main/java/com/marketdata/datalake/job/RollingOptionArchiveJob.java`)
+mirrors this job's overall structure to archive Dhan rolling-option historical
+observations, but is a **separate, independently-submitted Flink application** — it does
+not share a job graph, Kafka topic, Iceberg table, or restart/checkpoint configuration
+with `DataLakeArchiveJob`. It exists because historical rolling-option ingestion
+(Batch 4, `V40`) durably publishes `RollingOptionArchiveEvent`s to
+`marketdata.historical.rolling-option-archive`, but until Batch 8 nothing consumed that
+topic into the data lake.
+
+Key differences from the candle job described above:
+
+1. **Source topic and payload shape**: consumes `marketdata.historical.rolling-option-archive`
+   (`ROLLING_OPTION_ARCHIVE_TOPIC`, default consumer group
+   `flink-datalake-rolling-option-archive-job`). Each Kafka message is a *chunk* — a
+   `RollingOptionArchiveEvent` carrying a `List<RollingOptionObservation>` — rather than
+   one message per candle. `RollingOptionArchiveRecordDeserializationSchema` **flattens**
+   each chunk into zero-or-more per-observation envelopes, independently validating and
+   routing each observation; a single invalid observation inside an otherwise-valid chunk
+   routes only that observation to the DLQ, not the whole chunk.
+2. **Deterministic record identity**: each flattened observation's `recordId` is computed
+   via `UUID.nameUUIDFromBytes` over a stable content tuple (source chunk id, schema
+   version, strike, option type, expiry flag/code, observation time) rather than a random
+   UUID — this keeps re-processing of at-least-once-delivered Kafka messages idempotent
+   at the row level instead of producing duplicate archive rows.
+3. **Validation**: `RollingOptionRecordValidator` treats most market-data fields
+   (prices, IV, OHLC, quantities) as **nullable by design** — Dhan's rolling-option feed
+   does not guarantee every field on every observation — and only rejects genuinely
+   invalid values (negative quantities, internally-inconsistent OHLC when all four values
+   are present). This differs from the candle job's validator, where OHLC fields are
+   mandatory.
+4. **Iceberg table**: writes to a new, separate table `historical.rolling_option_observations`
+   (`RollingOptionIcebergSchema`, 25 columns, daily-partitioned on `observation_time`),
+   bootstrapped by `IcebergCatalogBootstrap.bootstrapRollingOptionTable(JdbcCatalog)` — a
+   new method added alongside the existing `bootstrapTable(JdbcCatalog)` used for
+   `historical.candles`; the two tables and bootstrap paths are fully independent and
+   never share a namespace collision. `dataset_category`/`rolling_series_id` are carried
+   through every row so this data can never be conflated with exact-contract candle
+   archives.
+5. **DLQ topic**: `marketdata.historical.rolling-option-archive.dlq`
+   (`ROLLING_OPTION_ARCHIVE_DLQ_TOPIC`), provisioned by a new explicit `NewTopic` `@Bean`
+   in `KafkaTopicConfig` (`rollingOptionArchiveDlqTopic()`) alongside a new explicit bean
+   for the source topic itself (`rollingOptionArchiveTopic()`) — previously this topic
+   relied on broker auto-create defaults, unlike every sibling historical-archive topic.
+6. **Submission**: the shaded `flink-datalake-job.jar`'s manifest `Main-Class` remains
+   hardcoded to `DataLakeArchiveJob`, so this job is submitted via an explicit main-class
+   override (`flink run -d -m flink-jobmanager:8081 -c com.marketdata.datalake.job.RollingOptionArchiveJob
+   /opt/flink/usrlib/flink-datalake-job.jar`) — see the new
+   `flink-datalake-rolling-option-job-submit` one-shot service in `docker-compose.yml`,
+   alongside the existing `flink-datalake-job-submit` service for the candle job.
+
+**Verification status**: CODE-LEVEL VERIFIED only — unit tests for the validator,
+flattening deserializer (including the mixed-chunk partial-DLQ-routing and
+deterministic-`recordId` cases), and an H2-backed real Parquet round-trip test for the
+Iceberg bootstrap/schema all pass. Unlike `DataLakeArchiveJob`, **no Flink MiniCluster
+integration test** (equivalent to `DataLakeArchiveJobIntegrationTest`) has been written
+for `RollingOptionArchiveJob`, and it has not been run against a live Kafka/Flink/Garage
+stack. Downstream `ResearchDatasetRevision`/dataset-manifest publication and historical
+query/export access for `historical.rolling_option_observations` remain unimplemented —
+Batch 8's approved scope was limited to closing the archival-consumer gap itself.

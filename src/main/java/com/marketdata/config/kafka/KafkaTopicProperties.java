@@ -19,7 +19,8 @@ public record KafkaTopicProperties(
         String historicalArchiveDlq,
         String datasetManifest,
         String researchDatasetRevision,
-        String rollingOptionArchive
+        String rollingOptionArchive,
+        String rollingOptionArchiveDlq
 ) {
     @ConstructorBinding
     public KafkaTopicProperties {
@@ -59,6 +60,11 @@ public record KafkaTopicProperties(
         if (rollingOptionArchive == null || rollingOptionArchive.isBlank()) {
             rollingOptionArchive = "marketdata.historical.rolling-option-archive";
         }
+        // Batch 8: dead-letter topic for the new flink-datalake RollingOptionArchiveJob
+        // consumer (closes KI-50) -- mirrors historicalArchiveDlq's naming convention.
+        if (rollingOptionArchiveDlq == null || rollingOptionArchiveDlq.isBlank()) {
+            rollingOptionArchiveDlq = "marketdata.historical.rolling-option-archive.dlq";
+        }
     }
 
     public KafkaTopicProperties(
@@ -79,7 +85,8 @@ public record KafkaTopicProperties(
                 "marketdata.historical.archive.dlq",
                 "marketdata.historical.dataset-manifest",
                 "marketdata.historical.research-dataset-revision",
-                "marketdata.historical.rolling-option-archive"
+                "marketdata.historical.rolling-option-archive",
+                "marketdata.historical.rolling-option-archive.dlq"
         );
     }
 }

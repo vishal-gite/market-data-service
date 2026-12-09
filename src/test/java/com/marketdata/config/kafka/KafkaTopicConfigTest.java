@@ -35,4 +35,25 @@ class KafkaTopicConfigTest {
         assertEquals(4, topic.numPartitions());
         assertEquals((short) 1, topic.replicationFactor());
     }
+
+    @Test
+    void rollingOptionArchiveTopicHasExplicitProvisioningRatherThanAutoCreateDefaults() {
+        // Batch 8: previously had no explicit @Bean here, unlike every other
+        // historical-archive topic in this class, and relied on broker auto-create defaults.
+        NewTopic topic = config.rollingOptionArchiveTopic();
+
+        assertEquals("marketdata.historical.rolling-option-archive", topic.name());
+        assertEquals(4, topic.numPartitions());
+        assertEquals((short) 1, topic.replicationFactor());
+        assertEquals("snappy", topic.configs().get("compression.type"));
+    }
+
+    @Test
+    void rollingOptionArchiveDlqTopicIsExplicitlyProvisioned() {
+        NewTopic topic = config.rollingOptionArchiveDlqTopic();
+
+        assertEquals("marketdata.historical.rolling-option-archive.dlq", topic.name());
+        assertEquals(3, topic.numPartitions());
+        assertEquals((short) 1, topic.replicationFactor());
+    }
 }

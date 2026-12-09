@@ -107,6 +107,20 @@
   `V6__historical_backfill_and_archive.sql` and by `ArchiveManifestRepositoryPostgresTest` exercising
   `IN_PROGRESS`/`LOCAL_STAGED`/`FAILED`/`VERIFIED` rows against the real column through the full V19-V42
   migration chain in embedded Postgres.
+- **Batch 8 note (no new migration)**: closing KI-50 (the missing rolling-option Flink/Iceberg archival
+  consumer) required a new Iceberg table (`historical.rolling_option_observations`, bootstrapped idempotently
+  by `IcebergCatalogBootstrap.bootstrapRollingOptionTable`) and a new Kafka DLQ topic
+  (`marketdata.historical.rolling-option-archive.dlq`), neither of which is a TimescaleDB/Postgres schema
+  object — no Flyway migration was required or added for Batch 8. The existing Postgres
+  `rolling_option_observations` table (added by **V40**, Batch 4, in the default/public schema) is unchanged
+  and continues to serve as the live/short-retention hot store exactly as before; the new Iceberg table of the
+  **same base name** is a deliberately distinct, separately-namespaced (`historical.rolling_option_observations`
+  under the Iceberg JDBC catalog, not Postgres) long-term cold archive fed by Kafka, not a rename or migration
+  of the Postgres table — the name collision is coincidental (mirrors the existing `historical.candles` vs. live
+  tick-table naming pattern) and does not indicate any schema conflict. The existing
+  `rolling_option_publication_outbox` table (also **V40**) is unchanged and continues to durably record archival
+  intent exactly as before; only the previously-missing downstream Flink consumer of its published Kafka events
+  was added.
 - No migration has been re-run or re-verified as part of producing this documentation; all status claims above
   are sourced from the pre-existing `EXECUTION_TRACKER.md`.
 - **42 migrations total**, V1 through V42, all present under `src/main/resources/db/migration`.

@@ -1,6 +1,7 @@
 package com.marketdata.datalake.iceberg;
 
 import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -88,26 +89,50 @@ public final class IcebergCatalogBootstrap {
 
     /** Creates the {@code historical} namespace and {@code historical.candles} table if absent. */
     public static Table bootstrapTable(JdbcCatalog catalog) {
-        Namespace namespace = Namespace.of(HistoricalCandleIcebergSchema.NAMESPACE);
+        PartitionSpec partitionSpec = PartitionSpec.builderFor(HistoricalCandleIcebergSchema.SCHEMA)
+                .day("bucket_start_time")
+                .build();
+        return bootstrapTable(catalog, HistoricalCandleIcebergSchema.NAMESPACE,
+                HistoricalCandleIcebergSchema.TABLE_NAME, HistoricalCandleIcebergSchema.SCHEMA, partitionSpec);
+    }
+
+    /**
+     * Creates the {@code historical} namespace and {@code historical.rolling_option_observations}
+     * table if absent (Batch 8, closes KI-50) -- a deliberately separate table from
+     * {@code historical.candles}, see {@link RollingOptionIcebergSchema}'s javadoc.
+     */
+    public static Table bootstrapRollingOptionTable(JdbcCatalog catalog) {
+        // Daily partitioning on observation_time, matching the candle table's
+        // partitioning rationale (bounded time-range queries/compaction cost) --
+        // rolling-option volume per series is far lower than tick/candle volume, so
+        // no additional partitioning dimension is warranted.
+        PartitionSpec partitionSpec = PartitionSpec.builderFor(RollingOptionIcebergSchema.SCHEMA)
+                .day("observation_time")
+                .build();
+        return bootstrapTable(catalog, RollingOptionIcebergSchema.NAMESPACE,
+                RollingOptionIcebergSchema.TABLE_NAME, RollingOptionIcebergSchema.SCHEMA, partitionSpec);
+    }
+
+    /**
+     * Generalized idempotent namespace/table bootstrap shared by {@link #bootstrapTable(JdbcCatalog)}
+     * and {@link #bootstrapRollingOptionTable(JdbcCatalog)}: creates the namespace and table only if
+     * absent, otherwise loads (never drops/recreates) the existing table.
+     */
+    private static Table bootstrapTable(
+            JdbcCatalog catalog, String namespaceName, String tableName, Schema schema, PartitionSpec partitionSpec) {
+        Namespace namespace = Namespace.of(namespaceName);
         if (!catalog.namespaceExists(namespace)) {
             catalog.createNamespace(namespace);
             log.info("Created Iceberg namespace {}", namespace);
         }
 
-        TableIdentifier tableId = TableIdentifier.of(namespace, HistoricalCandleIcebergSchema.TABLE_NAME);
+        TableIdentifier tableId = TableIdentifier.of(namespace, tableName);
         if (catalog.tableExists(tableId)) {
             log.info("Iceberg table {} already exists, loading it", tableId);
             return catalog.loadTable(tableId);
         }
 
-        // Daily partitioning on bucket_start_time: appropriate for time-series candle
-        // data at this volume - avoids the small-file explosion that per-instrument
-        // partitioning would cause, while keeping time-range queries/compaction cheap.
-        PartitionSpec partitionSpec = PartitionSpec.builderFor(HistoricalCandleIcebergSchema.SCHEMA)
-                .day("bucket_start_time")
-                .build();
-
-        Table table = catalog.createTable(tableId, HistoricalCandleIcebergSchema.SCHEMA, partitionSpec);
+        Table table = catalog.createTable(tableId, schema, partitionSpec);
         log.info("Created Iceberg table {} with partition spec {}", tableId, partitionSpec);
         return table;
     }

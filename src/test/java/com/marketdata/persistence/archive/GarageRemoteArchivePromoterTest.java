@@ -118,6 +118,49 @@ class GarageRemoteArchivePromoterTest {
     }
 
     @Test
+    void retryAfterInterruptedUploadReusesTheSameObjectKeyIdempotently() throws Exception {
+        // Batch 7 residual reliability check (mandate section 4): simulates a crash/restart
+        // mid-upload (the first promote() attempt fails during putObject, as a real network
+        // interruption would), followed by the next scheduled run retrying the same
+        // still-LOCAL_STAGED manifest. The object key is derived deterministically from the
+        // manifest's staged file name, so the retry must target the exact same S3 key rather
+        // than minting a new one -- this is what makes retrying a crashed upload safe (an S3
+        // PUT to the same key overwrites, it never leaves an orphaned duplicate object behind).
+        byte[] content = "retry-content\n".getBytes(StandardCharsets.UTF_8);
+        Path localFile = writeLocalFile(content);
+        String checksum = sha256Hex(content);
+
+        S3Client s3Client = mock(S3Client.class);
+        var keyCaptor = org.mockito.ArgumentCaptor.forClass(PutObjectRequest.class);
+        when(s3Client.putObject(keyCaptor.capture(), any(RequestBody.class)))
+                .thenThrow(software.amazon.awssdk.core.exception.SdkClientException.create("connection reset"))
+                .thenReturn(PutObjectResponse.builder().build());
+        stubGetObject(s3Client, content);
+
+        ArchiveManifestRepository manifestRepository = mock(ArchiveManifestRepository.class);
+        GarageRemoteArchivePromoter promoter = new GarageRemoteArchivePromoter(
+                s3Client, manifestRepository, BUCKET, "ticks-archive");
+
+        ArchiveManifestEntity staged = stagedManifest(localFile, checksum);
+
+        ArchiveManifestEntity firstAttempt = promoter.promote(staged);
+        assertThat(firstAttempt.status()).isEqualTo(ArchiveStatus.FAILED);
+        assertThat(firstAttempt.errorMessage()).contains("connection reset");
+
+        // The scheduler's next run re-fetches the manifest (still LOCAL_STAGED/IN_PROGRESS, per
+        // ArchiveManifestRepository.findPendingRemotePromotion) and retries with the original
+        // staged manifest state -- the local staged file was never deleted or mutated.
+        ArchiveManifestEntity retryResult = promoter.promote(staged);
+        assertThat(retryResult.status()).isEqualTo(ArchiveStatus.VERIFIED);
+
+        assertThat(keyCaptor.getAllValues()).hasSize(2);
+        String firstKey = keyCaptor.getAllValues().get(0).key();
+        String retryKey = keyCaptor.getAllValues().get(1).key();
+        assertThat(retryKey).isEqualTo(firstKey);
+        assertThat(retryResult.storageUri()).isEqualTo("s3://market-data-lake/ticks-archive/" + localFile.getFileName());
+    }
+
+    @Test
     void marksFailedWhenLocalStagedFileNoLongerExists() {
         ArchiveManifestRepository manifestRepository = mock(ArchiveManifestRepository.class);
         S3Client s3Client = mock(S3Client.class);

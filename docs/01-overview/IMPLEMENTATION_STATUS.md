@@ -62,6 +62,21 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 | Full main-module regression suite | RUNTIME VERIFIED | 859 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS` (up from 849 — 10 new tests added this batch). |
 | Flink-datalake module | NOT APPLICABLE | No tick/depth archival exists in `flink-datalake` (candle-only Iceberg archival, unaffected by this batch); module not re-run. |
 
+## Part 2, Batch 8 — Rolling-option historical archival consumer and depth-archival gap closure (closes KI-50)
+
+| Capability | Status | Notes |
+|---|---|---|
+| Rolling-option Flink/Iceberg archival consumer | IMPLEMENTED, CODE-LEVEL VERIFIED | New `RollingOptionArchiveJob` in `flink-datalake` (separate Flink application from `DataLakeArchiveJob`, submitted via an explicit `-c` main-class override against the same shaded jar — see the new `flink-datalake-rolling-option-job-submit` docker-compose service). Consumes `marketdata.historical.rolling-option-archive`, flattens each chunk's `List<RollingOptionObservation>` into one row per observation (`RollingOptionArchiveRecordDeserializationSchema`), independently re-validates each (`RollingOptionRecordValidator` — correctly treats nullable financial fields as "not requested", never rejects them), and writes to a new, separate Iceberg table `historical.rolling_option_observations` (`RollingOptionIcebergSchema`, daily-partitioned on `observation_time`). Invalid observations route individually to a new `marketdata.historical.rolling-option-archive.dlq` topic without discarding valid siblings in the same chunk. Closes KI-50. |
+| Exact-contract vs. rolling-series identity separation | RETAIN (pre-existing design) + EXTENDED | `dataset_category`/`rolling_series_id` fields are preserved end-to-end into the new Iceberg table, which is physically separate from `historical.candles` — a downstream reader can never conflate the two. `actual_strike` (provider-resolved absolute strike, nullable) remains distinct from `strike_label` (the rolling relative-strike selection rule) at every layer. |
+| Rolling-option archive/DLQ Kafka topic provisioning | FIXED (incidental gap found and closed) | `rollingOptionArchive` had no explicit `NewTopic` `@Bean` in `KafkaTopicConfig` (relied on broker auto-create defaults, unlike every sibling historical-archive topic) — added `rollingOptionArchiveTopic()` and a new `rollingOptionArchiveDlqTopic()` bean/property (`rollingOptionArchiveDlq`, defaulted to `marketdata.historical.rolling-option-archive.dlq`), verified by new `KafkaTopicConfigTest` cases. |
+| Iceberg schema/partitioning | IMPLEMENTED, CODE-LEVEL VERIFIED | `RollingOptionIcebergSchema` (25 columns; prices `decimal(18,4)`, IV `decimal(18,6)`, all market-data fields except identity/provenance nullable); `IcebergCatalogBootstrap.bootstrapRollingOptionTable(JdbcCatalog)` added additively (existing `bootstrapTable(JdbcCatalog)` signature/behavior unchanged — verified by the existing wide call-site surface still compiling and passing). Verified via `RollingOptionIcebergBootstrapTest` (H2 catalog + real Parquet write/readback, asserts nullable fields round-trip as genuinely `null`, not zero/defaulted). |
+| Database/migration changes | DEFERRED BY APPROVED SCOPE (not required) | This batch introduces a new Iceberg table only, not a Postgres schema change — no Flyway migration was needed or added. |
+| Downstream dataset-manifest / historical query-export integration for rolling-option data | DEFERRED BY APPROVED SCOPE | Not requested by Batch 8's approved scope beyond closing the archival-consumer gap itself; tracked as the residual follow-up item in the updated KI-50 entry. |
+| Full flink-datalake regression | RUNTIME VERIFIED | 92 tests, 0 failures, 0 errors, `BUILD SUCCESS` (up from 75 — 17 new tests added this batch: `RollingOptionRecordValidatorTest`, `RollingOptionArchiveRecordDeserializationSchemaTest`, `RollingOptionIcebergBootstrapTest`). |
+| Full main-module regression | RUNTIME VERIFIED | 861 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS` (up from 859 — 2 new `KafkaTopicConfigTest` cases added this batch). |
+| Flink MiniCluster integration test for `RollingOptionArchiveJob` | NOT PERFORMED | Unlike `DataLakeArchiveJobIntegrationTest` for candles, no equivalent MiniCluster-based integration test was written this batch for the new job — code-level and Iceberg-round-trip verification only. Document as a residual gap; add if/when required before production rollout. |
+| Live Garage/Kafka/Postgres/Flink runtime verification | NOT PERFORMED | No Docker/Testcontainers runtime pass was performed this batch (consistent with the ongoing Testcontainers connectivity limitation reported in prior batches); only unit/H2/local-filesystem-backed verification was done. |
+
 
 
 - A **populated-data** runtime pass of the bounded derivation job (real archived
@@ -79,6 +94,10 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 - `GarageRemoteArchivePromoter` (Batch 7) has not been exercised against a live
   Garage/S3-compatible container — only unit-tested against a mocked `S3Client`.
   No live Garage credentials/container were available in this session.
+- `RollingOptionArchiveJob` (Batch 8) has not been exercised against a live Flink
+  MiniCluster, Kafka, or Postgres/Iceberg-JDBC-catalog stack — only unit- and
+  H2/local-filesystem-Iceberg-tested. No Docker/Testcontainers runtime pass was
+  performed for this job this session.
 
 See [`../11-knowledge-base/KNOWN_ISSUES.md`](../11-knowledge-base/KNOWN_ISSUES.md)
 and [`../11-knowledge-base/KNOWN_LIMITATIONS.md`](../11-knowledge-base/KNOWN_LIMITATIONS.md)
