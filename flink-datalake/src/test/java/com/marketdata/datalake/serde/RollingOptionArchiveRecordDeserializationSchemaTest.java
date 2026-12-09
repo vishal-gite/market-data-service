@@ -67,6 +67,36 @@ class RollingOptionArchiveRecordDeserializationSchemaTest {
     }
 
     @Test
+    void routesALiteralNullJsonEnvelopeToDlqWithoutThrowing() throws Exception {
+        byte[] nullJson = "null".getBytes(StandardCharsets.UTF_8);
+        ConsumerRecord<byte[], byte[]> consumerRecord =
+                new ConsumerRecord<>("marketdata.historical.rolling-option-archive", 3, 9L, null, nullJson);
+
+        List<RollingOptionParsedEnvelope> collected = collect(consumerRecord);
+
+        assertThat(collected).hasSize(1);
+        assertThat(collected.get(0).isValid()).isFalse();
+        assertThat(collected.get(0).dlqEvent().getFailureReason()).contains("null rolling-option archive event envelope");
+    }
+
+    @Test
+    void routesOnlyTheNullObservationEntryToDlqAndKeepsValidSiblings() throws Exception {
+        String json = sampleEventJson(List.of(
+                observationJson("ATM", "CE", "2024-01-01T09:15:00Z"),
+                "null"));
+        ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>(
+                "marketdata.historical.rolling-option-archive", 0, 12L, null, json.getBytes(StandardCharsets.UTF_8));
+
+        List<RollingOptionParsedEnvelope> collected = collect(consumerRecord);
+
+        assertThat(collected).hasSize(2);
+        assertThat(collected.get(0).isValid()).isTrue();
+        assertThat(collected.get(0).record().getStrikeLabel()).isEqualTo("ATM");
+        assertThat(collected.get(1).isValid()).isFalse();
+        assertThat(collected.get(1).dlqEvent().getFailureReason()).contains("null observation entry");
+    }
+
+    @Test
     void emitsNothingForAZeroObservationChunk() throws Exception {
         String json = sampleEventJson(List.of());
         ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>(

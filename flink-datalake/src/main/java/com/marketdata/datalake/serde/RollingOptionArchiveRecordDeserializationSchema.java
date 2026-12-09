@@ -52,6 +52,15 @@ public final class RollingOptionArchiveRecordDeserializationSchema
             return;
         }
 
+        if (event == null) {
+            // A JSON payload of the literal "null" (or an empty body) parses successfully
+            // (no exception) but yields a null envelope -- distinct from a parse error, and
+            // must be routed to DLQ rather than dereferenced (closes KI-63).
+            out.collect(RollingOptionParsedEnvelope.ofDlq(toDlqEvent(consumerRecord, raw,
+                    "null rolling-option archive event envelope")));
+            return;
+        }
+
         if (event.schemaVersion <= 0 || event.schemaVersion > SUPPORTED_SCHEMA_VERSION_MAX) {
             out.collect(RollingOptionParsedEnvelope.ofDlq(toDlqEvent(consumerRecord, raw,
                     "unsupported event schemaVersion " + event.schemaVersion)));
@@ -75,6 +84,16 @@ public final class RollingOptionArchiveRecordDeserializationSchema
 
         Instant ingestedAt = Instant.now();
         for (RollingOptionArchiveEventJson.RollingOptionObservationJson observation : observations) {
+            if (observation == null) {
+                // A JSON array element of literal "null" (e.g. "observations": [null, {...}])
+                // parses successfully into a null list entry; route it to DLQ instead of
+                // dereferencing it in toRecord()/computeRecordId() (closes KI-63). Other, valid
+                // observations in the same chunk are unaffected.
+                out.collect(RollingOptionParsedEnvelope.ofDlq(toDlqEvent(consumerRecord, raw,
+                        "null observation entry (series=" + event.rollingSeriesId
+                                + ", chunk=" + event.sourceChunkId + ")")));
+                continue;
+            }
             ArchiveRollingOptionRecord record = toRecord(event, observation, ingestedAt);
             Optional<String> rejectionReason = RollingOptionRecordValidator.validate(record);
             if (rejectionReason.isPresent()) {
