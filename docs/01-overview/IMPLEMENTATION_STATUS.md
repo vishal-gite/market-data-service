@@ -99,6 +99,26 @@ against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
   H2/local-filesystem-Iceberg-tested. No Docker/Testcontainers runtime pass was
   performed for this job this session.
 
+## Part 3 (Prompt 4 of 5) — residual correctness and architecture reconciliation
+
+This pass was a **bounded reconciliation and gap-closure review**, not a rewrite: inspect
+mandatory residual-correctness items first, then spot-check the broader high-throughput/
+reliability/observability/integration-readiness sections for genuine, concrete defects —
+implementing only real fixes found, and documenting everything else precisely rather than
+re-auditing subsystems already verified in Batches 1-8.
+
+| Area | Status | Notes |
+|---|---|---|
+| 4.1 Rolling-option deployment wiring | CODE-LEVEL VERIFIED (no change needed) | Re-confirmed `flink-datalake-rolling-option-job-submit` docker-compose service, `ROLLING_OPTION_ARCHIVE_*` env vars, explicit main-class override, and `IcebergCatalogBootstrap.bootstrapRollingOptionTable` wiring from Batch 8 are all present and unchanged. |
+| 4.2 Actual duplicate protection | CODE-LEVEL VERIFIED, documented precisely | Confirmed both `DataLakeArchiveJob` and `RollingOptionArchiveJob` are append-only Iceberg sinks (`.upsert(false).append()`); duplicate protection is bounded to Flink checkpoint-coordinated recovery, not a storage-level guarantee. Recorded as **KI-58** — an accepted, pre-existing risk boundary (not a new defect), consistent with the already-accepted candle-job design. |
+| 4.3 Rolling-option historical access | CONFIRMED GAP, DEFERRED BY APPROVED SCOPE | `HistoricalDatasetQueryService`/`IcebergHistoricalQueryReader` remain candle-only; no revision/publication concept exists for rolling-option data. Building a parallel query/export path is a substantial new capability, explicitly out of this pass's bounded scope per the mandate's "do not rebuild the existing historical query/export architecture" instruction. Recorded as **KI-59**. |
+| 4.4 Archive reliability | CODE-LEVEL VERIFIED (no change needed) | Re-confirmed via existing `GarageRemoteArchivePromoterTest`/`HypertableLifecycleSchedulerTest`: checksum-mismatch detection, idempotent retry (same S3 key), fail-safe retention gating (`findVerifiedManifest` only), and no destructive operation on a failed/partial promotion. |
+| Kafka reliability (idempotent producer, partition keys) | CODE-LEVEL VERIFIED (no change needed) | `KafkaProducerConfig.tickProducerFactory`/`durableProducerFactory` both set `acks=all` + `enable.idempotence=true`; `RollingOptionOutboxDispatcher` keys its `ProducerRecord` by `rollingSeriesId` (not null), preserving per-series partition ordering, matching the pattern already used for other durable archive events. |
+| High-throughput architecture / Rust-Java boundary / Flink recovery / storage lifecycle / Service 2-3 integration contracts / observability / security / technical debt (mandate sections 5-18) | RETAIN — no new defect found | These subsystems were already reviewed and documented across Batches 1-8 (see `KNOWN_ISSUES.md` KI-01 through KI-57 and this file's earlier sections); this pass's targeted spot-checks (above) found no additional concrete defect warranting a code change. Re-auditing every subsystem line-by-line in this single pass was judged out of proportion to the mandate's own "do not rebuild"/"no speculative work" constraints and was not performed. |
+| Full main-module regression (Part 3) | RUNTIME VERIFIED | 862 tests, 0 failures, 0 errors, 1 pre-existing skip, `BUILD SUCCESS` (7m28s). Docker/Testcontainers connectivity succeeded this run (unlike the `ryuk`-connectivity failures reported in every prior batch) — all embedded-Postgres-backed integration tests (e.g. `CandleCorrectionOutboxPostgresTest`, `RollingOptionIngestionPostgresTest`, `DatasetProcessingFoundationPostgresTest`) ran and passed against a real database this time. |
+| Full flink-datalake regression (Part 3) | RUNTIME VERIFIED | 92 tests, 0 failures, 0 errors, `BUILD SUCCESS` (no `flink-datalake` source changed this pass; re-run for confirmation only). |
+| Live Docker/Testcontainers runtime verification (Part 3) | RUNTIME VERIFIED (partial) | Unlike every prior batch, Docker/Testcontainers connectivity worked this run and exercised real embedded-Postgres integration tests. A live Kafka+Flink-MiniCluster+Iceberg-JDBC-catalog+Garage end-to-end run (the remaining gap noted for `RollingOptionArchiveJob` since Batch 8) was still not attempted this pass — out of this pass's bounded scope. |
+
 See [`../11-knowledge-base/KNOWN_ISSUES.md`](../11-knowledge-base/KNOWN_ISSUES.md)
 and [`../11-knowledge-base/KNOWN_LIMITATIONS.md`](../11-knowledge-base/KNOWN_LIMITATIONS.md)
 for the full register.

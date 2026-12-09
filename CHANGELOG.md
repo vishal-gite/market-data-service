@@ -6,6 +6,46 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Part 3 (Prompt 4 of 5) — Residual Correctness and Architecture Reconciliation
+Bounded reconciliation pass, not a rewrite: mandatory Batch 7/8 residual checks
+(deployment wiring, duplicate protection, historical access, archive
+reliability) plus a targeted spot-check of Kafka reliability configuration. No
+source code changes were required this pass — all findings were either
+already correctly handled or are genuine, bounded-scope-deferred gaps, now
+precisely documented rather than left implicit.
+
+- Re-confirmed `RollingOptionArchiveJob`'s docker-compose deployment wiring,
+  Kafka topic/env configuration and Iceberg bootstrap from Batch 8 are intact
+  and unchanged.
+- Documented the exact duplicate-protection boundary for both
+  `DataLakeArchiveJob` and `RollingOptionArchiveJob`: both are append-only
+  Iceberg sinks relying on Flink checkpoint-coordinated recovery for
+  "effectively-once" delivery, not a storage-level uniqueness guarantee — new
+  **KI-58** (accepted, pre-existing risk, not a new defect).
+- Reconfirmed the rolling-option historical query/export gap first flagged in
+  KI-50's follow-up note (`HistoricalDatasetQueryService`/
+  `IcebergHistoricalQueryReader` remain candle-only) — new **KI-59**,
+  deliberately deferred per the mandate's explicit "do not rebuild the
+  existing historical query/export architecture" instruction.
+- Re-verified existing archive reliability tests (`GarageRemoteArchivePromoterTest`,
+  `HypertableLifecycleSchedulerTest`) already cover checksum-mismatch
+  detection, idempotent retry and fail-safe retention gating — no change
+  needed.
+- Re-verified Kafka producer reliability (`acks=all` +
+  `enable.idempotence=true` on both producer factories) and confirmed
+  `RollingOptionOutboxDispatcher` keys its `ProducerRecord` by
+  `rollingSeriesId` (preserves per-series ordering) — no change needed.
+- Full `flink-datalake` regression: 92/92 passing, `BUILD SUCCESS` (unchanged
+  from Batch 8, no source modified this pass).
+- Full main-module regression: **862 tests, 0 failures, 0 errors, 1
+  pre-existing skip, `BUILD SUCCESS`** — Docker/Testcontainers connectivity
+  succeeded this run (a first for this engagement), so every embedded-Postgres
+  integration test actually ran against a real database rather than erroring
+  out on container startup.
+
+Docs updated: `KNOWN_ISSUES.md` (KI-58, KI-59), `IMPLEMENTATION_STATUS.md` (new
+Part 3 section), `REQUIREMENTS_TRACEABILITY.md` (FR-23 note).
+
 ### Service 1 Part 2, Batch 6 — Trading Calendar/Session Correctness and Timestamp Fidelity (migration V42)
 - Task 2.9 (trading calendar/session correctness): `SpecialSessionType` now
   distinguishes `MUHURAT` (an isolated extended-hours window, independent of
