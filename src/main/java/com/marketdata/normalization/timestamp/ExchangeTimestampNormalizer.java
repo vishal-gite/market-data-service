@@ -17,6 +17,7 @@ public class ExchangeTimestampNormalizer implements TimestampNormalizer {
     @Override
     public ResolvedTimestamp normalizeTimestamp(
             Instant rawExchangeTimestamp,
+            Instant rawLastTradedTimestamp,
             Instant systemIngressTimestamp,
             RawTickType tickType
     ) {
@@ -34,16 +35,32 @@ public class ExchangeTimestampNormalizer implements TimestampNormalizer {
             return new ResolvedTimestamp(null, systemIngressTimestamp, TimestampSource.MISSING);
         }
 
-        // 2. Null or un-traded zero-epoch contracts
-        if (rawExchangeTimestamp == null || rawExchangeTimestamp.isBefore(MIN_VALID_EXCHANGE_INSTANT)) {
-            return new ResolvedTimestamp(null, systemIngressTimestamp, TimestampSource.MISSING);
+        // 2. Genuine exchange-wire timestamp present and valid: it always takes priority over
+        // the last-traded timestamp, clamping it for future skew exactly as before.
+        if (rawExchangeTimestamp != null && !rawExchangeTimestamp.isBefore(MIN_VALID_EXCHANGE_INSTANT)) {
+            if (rawExchangeTimestamp.isAfter(systemIngressTimestamp.plus(MAX_FUTURE_SKEW))) {
+                return new ResolvedTimestamp(systemIngressTimestamp, systemIngressTimestamp, TimestampSource.CLAMPED_SKEW);
+            }
+            return new ResolvedTimestamp(rawExchangeTimestamp, systemIngressTimestamp, TimestampSource.EXCHANGE_WIRE);
         }
 
-        // 3. Clamp future-skew timestamps to the local ingress time.
-        if (rawExchangeTimestamp.isAfter(systemIngressTimestamp.plus(MAX_FUTURE_SKEW))) {
-            return new ResolvedTimestamp(systemIngressTimestamp, systemIngressTimestamp, TimestampSource.CLAMPED_SKEW);
+        // 3. Part 5 (Prompt 5 of 5) / E1, closes KI-62: no genuine exchange timestamp was
+        // present on the wire. Previously the decoder silently substituted the last-traded
+        // timestamp for the exchange timestamp before this normalizer ever saw it, so this
+        // method always (incorrectly) labeled the substituted value EXCHANGE_WIRE. The decoder
+        // no longer performs that substitution -- it is now performed here, correctly labeled
+        // TimestampSource.LAST_TRADED_FALLBACK, so downstream consumers of the timestamp
+        // *source* (not just its value) can distinguish a genuine wire-sourced exchange
+        // timestamp from a substituted one.
+        if (rawLastTradedTimestamp != null && !rawLastTradedTimestamp.isBefore(MIN_VALID_EXCHANGE_INSTANT)) {
+            if (rawLastTradedTimestamp.isAfter(systemIngressTimestamp.plus(MAX_FUTURE_SKEW))) {
+                return new ResolvedTimestamp(systemIngressTimestamp, systemIngressTimestamp, TimestampSource.CLAMPED_SKEW);
+            }
+            return new ResolvedTimestamp(rawLastTradedTimestamp, systemIngressTimestamp, TimestampSource.LAST_TRADED_FALLBACK);
         }
 
-        return new ResolvedTimestamp(rawExchangeTimestamp, systemIngressTimestamp, TimestampSource.EXCHANGE_WIRE);
+        // 4. Neither a genuine exchange timestamp nor a usable last-traded timestamp fallback
+        // is available.
+        return new ResolvedTimestamp(null, systemIngressTimestamp, TimestampSource.MISSING);
     }
 }

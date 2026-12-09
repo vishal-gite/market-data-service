@@ -210,11 +210,20 @@ public class KiteBinaryPacketDecoder implements PacketDecoder {
         // Task 2.17 fix: previously the last-traded timestamp was discarded whenever a genuine
         // exchange timestamp was also present (effectiveSecs = exchangeSecs > 0 ? exchangeSecs :
         // lastTradedSecs), silently losing a distinct, independently useful observation. Both wire
-        // fields are now preserved as separate values; lastTradedTimestamp is still used as the
-        // exchangeTimestamp fallback (exchangeSecs absent) since that parity behaviour is relied on
-        // downstream, but it is never again dropped once an exchange timestamp is also present.
-        Instant exchangeTime = exchangeSecs > 0 ? Instant.ofEpochSecond(exchangeSecs)
-                : (lastTradedSecs > 0 ? Instant.ofEpochSecond(lastTradedSecs) : null);
+        // fields are now preserved as separate values and never again dropped once present.
+        //
+        // Part 5 (Prompt 5 of 5) / E1, closes KI-62: this decoder no longer bakes the
+        // last-traded-timestamp fallback into exchangeTime itself -- doing so made a purely
+        // substituted value indistinguishable from a genuine wire-sourced exchange timestamp by
+        // the time ExchangeTimestampNormalizer saw it, causing it to always (and incorrectly)
+        // label the substitution TimestampSource.EXCHANGE_WIRE. exchangeTime now faithfully
+        // reflects only what the wire actually carried (null when exchangeSecs is absent); the
+        // fallback-to-last-traded-timestamp substitution, and its correct
+        // TimestampSource.LAST_TRADED_FALLBACK label, is now performed downstream by
+        // ExchangeTimestampNormalizer, which has visibility into both raw values. The resulting
+        // effective exchangeTimestamp value reaching NormalizedTick is unchanged for existing
+        // consumers -- only its provenance label changes.
+        Instant exchangeTime = exchangeSecs > 0 ? Instant.ofEpochSecond(exchangeSecs) : null;
         Instant lastTradedTime = lastTradedSecs > 0 ? Instant.ofEpochSecond(lastTradedSecs) : null;
 
         // 5. Read 120 bytes of Market Depth (Bytes 64..183)

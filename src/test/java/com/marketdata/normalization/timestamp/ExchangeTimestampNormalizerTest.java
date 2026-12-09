@@ -21,7 +21,7 @@ class ExchangeTimestampNormalizerTest {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
         Instant exchange = Instant.parse("2026-11-08T09:59:59Z");
 
-        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(exchange, ingress, RawTickType.INDEX_QUOTE);
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(exchange, null, ingress, RawTickType.INDEX_QUOTE);
 
         assertEquals(exchange, resolved.exchangeTimestamp());
         assertEquals(TimestampSource.EXCHANGE_WIRE, resolved.source());
@@ -33,7 +33,7 @@ class ExchangeTimestampNormalizerTest {
         // so the decoder passes null for this packet type.
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
 
-        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, ingress, RawTickType.INDEX_QUOTE);
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, null, ingress, RawTickType.INDEX_QUOTE);
 
         assertNull(resolved.exchangeTimestamp());
         assertEquals(TimestampSource.MISSING, resolved.source());
@@ -43,7 +43,7 @@ class ExchangeTimestampNormalizerTest {
     void ltpPacketsNeverCarryExchangeTimestampOnWire() {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
 
-        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, ingress, RawTickType.LTP);
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, null, ingress, RawTickType.LTP);
 
         assertNull(resolved.exchangeTimestamp());
         assertEquals(TimestampSource.MISSING, resolved.source());
@@ -53,7 +53,55 @@ class ExchangeTimestampNormalizerTest {
     void quotePacketsNeverCarryExchangeTimestampOnWire() {
         Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
 
-        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, ingress, RawTickType.QUOTE);
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, null, ingress, RawTickType.QUOTE);
+
+        assertNull(resolved.exchangeTimestamp());
+        assertEquals(TimestampSource.MISSING, resolved.source());
+    }
+
+    @Test
+    void fallsBackToLastTradedTimestampWithDistinctSourceLabelWhenExchangeTimestampAbsent() {
+        // Part 5 (Prompt 5 of 5) / E1, closes KI-62: the resolved value still falls back to the
+        // last-traded timestamp (preserving pre-existing behaviour for downstream event-time
+        // ordering), but the source must be LAST_TRADED_FALLBACK, never EXCHANGE_WIRE -- a
+        // substituted value must not be mislabeled as genuine wire-sourced provenance.
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+        Instant lastTraded = Instant.parse("2026-11-08T09:59:50Z");
+
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, lastTraded, ingress, RawTickType.FULL_OI);
+
+        assertEquals(lastTraded, resolved.exchangeTimestamp());
+        assertEquals(TimestampSource.LAST_TRADED_FALLBACK, resolved.source());
+    }
+
+    @Test
+    void genuineExchangeTimestampTakesPriorityOverLastTradedTimestampWhenBothPresent() {
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+        Instant exchange = Instant.parse("2026-11-08T09:59:59Z");
+        Instant lastTraded = Instant.parse("2026-11-08T09:59:50Z");
+
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(exchange, lastTraded, ingress, RawTickType.FULL_OI);
+
+        assertEquals(exchange, resolved.exchangeTimestamp());
+        assertEquals(TimestampSource.EXCHANGE_WIRE, resolved.source());
+    }
+
+    @Test
+    void clampsLastTradedTimestampFallbackThatExceedsPermittedFutureSkew() {
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+        Instant futureLastTraded = ingress.plusSeconds(3600);
+
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, futureLastTraded, ingress, RawTickType.FULL_OI);
+
+        assertEquals(ingress, resolved.exchangeTimestamp());
+        assertEquals(TimestampSource.CLAMPED_SKEW, resolved.source());
+    }
+
+    @Test
+    void missingWhenNeitherExchangeNorLastTradedTimestampIsAvailable() {
+        Instant ingress = Instant.parse("2026-11-08T10:00:00Z");
+
+        ResolvedTimestamp resolved = normalizer.normalizeTimestamp(null, null, ingress, RawTickType.FULL_OI);
 
         assertNull(resolved.exchangeTimestamp());
         assertEquals(TimestampSource.MISSING, resolved.source());

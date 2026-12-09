@@ -64,13 +64,18 @@ class KiteBinaryPacketDecoderTest {
     }
 
     @Test
-    void fallsBackToLastTradedTimestampAsExchangeTimestampWhenExchangeTimestampIsAbsent() {
+    void exchangeTimestampIsNullAtDecoderLevelWhenAbsentOnWireWhileLastTradedTimestampIsPreserved() {
+        // Part 5 (Prompt 5 of 5) / E1, closes KI-62: the decoder must no longer substitute the
+        // last-traded timestamp for an absent exchange timestamp itself -- doing so made the
+        // substitution indistinguishable from a genuine wire-sourced exchange timestamp by the
+        // time ExchangeTimestampNormalizer labeled its source. The decoder now faithfully
+        // reports exchangeSeconds=0 (absent on the wire) as a null exchangeTimestamp; the
+        // fallback-to-last-traded-timestamp substitution (with its correct
+        // TimestampSource.LAST_TRADED_FALLBACK label) now happens downstream in
+        // ExchangeTimestampNormalizer, see ExchangeTimestampNormalizerTest.
         RawQuotePacket decoded = decode(singlePacket(fullPacket(0L))).getFirst();
 
-        // exchangeSeconds=0 (absent on the wire) -> exchangeTimestamp falls back to the
-        // last-traded timestamp, preserving pre-existing fallback parity, while lastTradedTimestamp
-        // itself remains populated rather than being nulled out as a side effect of the fallback.
-        assertEquals(Instant.ofEpochSecond(1_766_999_900L), decoded.exchangeTimestamp());
+        assertNull(decoded.exchangeTimestamp());
         assertEquals(Instant.ofEpochSecond(1_766_999_900L), decoded.lastTradedTimestamp());
     }
 

@@ -48,6 +48,7 @@ public class DefaultTickNormalizationMapper implements TickNormalizationMapper {
 
         ResolvedTimestamp resolvedTs = timestampNormalizer.normalizeTimestamp(
                 rawPacket.exchangeTimestamp(),
+                rawPacket.lastTradedTimestamp(),
                 systemIngressTime,
                 tickType
         );
