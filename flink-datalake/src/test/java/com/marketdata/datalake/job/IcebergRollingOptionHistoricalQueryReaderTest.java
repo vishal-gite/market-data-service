@@ -4,9 +4,11 @@ import com.marketdata.datalake.iceberg.IcebergBootstrapConfig;
 import com.marketdata.datalake.iceberg.IcebergCatalogBootstrap;
 import com.marketdata.datalake.testsupport.WindowsSafeLocalFileSystem;
 import org.apache.iceberg.DataFile;
+import org.apache.iceberg.PartitionKey;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.InternalRecordWrapper;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.data.parquet.GenericParquetWriter;
 import org.apache.iceberg.io.DataWriter;
@@ -85,12 +87,28 @@ class IcebergRollingOptionHistoricalQueryReaderTest {
     }
 
     private void append(Table table, List<Record> rows) throws Exception {
+        // Part 5 (Prompt 5 of 5) / D2 fixture fix: the table is created with a genuine
+        // day(observation_time) partition spec (see IcebergCatalogBootstrap.bootstrapRollingOptionTable),
+        // not unpartitioned -- writing a DataFile declared under PartitionSpec.unpartitioned()
+        // mismatches the table's actual spec and silently defeats Iceberg's manifest-level
+        // partition pruning for any date-range predicate pushed down against observation_time
+        // (discovered while implementing the D2 pushdown fix: every row was excluded, not just
+        // out-of-range ones). Compute the real partition key the same way
+        // IcebergRowDeltaWriter.replace() does for production commits.
+        PartitionSpec spec = table.spec();
+        org.apache.iceberg.data.InternalRecordWrapper internalWrapper =
+                new InternalRecordWrapper(table.schema().asStruct());
+        PartitionKey partitionKey = new PartitionKey(spec, table.schema());
+        partitionKey.partition(internalWrapper.wrap(rows.get(0)));
+
         OutputFile outputFile = table.io().newOutputFile(table.location() + "/data/test-" + UUID.randomUUID() + ".parquet");
         DataWriter<Record> writer = Parquet.writeData(outputFile)
                 .schema(table.schema())
+                .metricsConfig(org.apache.iceberg.MetricsConfig.forTable(table))
                 .createWriterFunc(GenericParquetWriter::create)
                 .overwrite()
-                .withSpec(PartitionSpec.unpartitioned())
+                .withSpec(spec)
+                .withPartition(partitionKey)
                 .build();
         try {
             for (Record r : rows) {

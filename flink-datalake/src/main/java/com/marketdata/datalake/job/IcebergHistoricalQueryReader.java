@@ -87,9 +87,23 @@ public final class IcebergHistoricalQueryReader {
 
     /** Extracted for direct unit testing without a subprocess or a built jar. */
     public static QueryOutcome query(Table table, QuerySpec spec) {
+        // Part 5 (Prompt 5 of 5) / D2: push the requested date range down as a genuine Iceberg
+        // Expression on bucket_start_time (expressed as a raw microseconds-since-epoch long,
+        // which Iceberg's Literal#to(Types.TimestampType) binds directly against a timestamp
+        // column without requiring an OffsetDateTime-specific Literal overload) so file/manifest
+        // level column-stats pruning actually narrows the scan for a bounded date range, instead
+        // of reading and materializing every file for the instrument/interval regardless of how
+        // far outside [from, to) its rows fall. The exact in-memory check below is retained as a
+        // correctness backstop (residual row-level filtering), not removed by this pushdown.
+        long fromMicros = Math.multiplyExact(spec.from().toEpochMilli(), 1000L);
+        long toMicros = Math.multiplyExact(spec.to().toEpochMilli(), 1000L);
         org.apache.iceberg.expressions.Expression filter = Expressions.and(
-                Expressions.equal("canonical_instrument_id", spec.canonicalInstrumentId()),
-                Expressions.equal("candle_interval", spec.timeframe()));
+                Expressions.and(
+                        Expressions.equal("canonical_instrument_id", spec.canonicalInstrumentId()),
+                        Expressions.equal("candle_interval", spec.timeframe())),
+                Expressions.and(
+                        Expressions.greaterThanOrEqual("bucket_start_time", fromMicros),
+                        Expressions.lessThan("bucket_start_time", toMicros)));
 
         IcebergGenerics.ScanBuilder scanBuilder = IcebergGenerics.read(table).where(filter);
         Long resolvedSnapshotId = spec.snapshotId();

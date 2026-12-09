@@ -87,7 +87,20 @@ public final class IcebergRollingOptionHistoricalQueryReader {
 
     /** Extracted for direct unit testing without a subprocess or a built jar. */
     public static QueryOutcome query(Table table, QuerySpec spec) {
-        org.apache.iceberg.expressions.Expression filter = Expressions.equal("rolling_series_id", spec.rollingSeriesId());
+        // Part 5 (Prompt 5 of 5) / D2: same bucket_start_time pushdown fix applied to
+        // IcebergHistoricalQueryReader -- push the requested [from, to) range down as a genuine
+        // Iceberg Expression on observation_time (raw microseconds-since-epoch long, bound
+        // directly against the TimestampType column by Iceberg's Literal#to conversion) so
+        // file/manifest-level column-stats pruning narrows the scan instead of reading every
+        // file for the series regardless of how far outside the range its rows fall. The exact
+        // in-memory check below remains the correctness backstop.
+        long fromMicros = Math.multiplyExact(spec.from().toEpochMilli(), 1000L);
+        long toMicros = Math.multiplyExact(spec.to().toEpochMilli(), 1000L);
+        org.apache.iceberg.expressions.Expression filter = Expressions.and(
+                Expressions.equal("rolling_series_id", spec.rollingSeriesId()),
+                Expressions.and(
+                        Expressions.greaterThanOrEqual("observation_time", fromMicros),
+                        Expressions.lessThan("observation_time", toMicros)));
 
         IcebergGenerics.ScanBuilder scanBuilder = IcebergGenerics.read(table).where(filter);
         Long resolvedSnapshotId = spec.snapshotId();
