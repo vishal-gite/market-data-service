@@ -17,6 +17,11 @@ import java.time.Instant;
  * <p>Every price/quantity/market field here is nullable by design: {@code null} always means
  * "not requested from the provider", never "observed zero" (see {@link
  * com.marketdata.datalake.iceberg.RollingOptionIcebergSchema}'s javadoc).
+ *
+ * <p>{@code intervalMinutes} (Part 5 / C2 fix) is the series' candle interval in minutes,
+ * propagated end-to-end from the operational {@code rolling_option_ingestion_jobs} row so that
+ * archived historical data alone (without any operational-database join) reveals the
+ * observation frequency of a given rolling series.
  */
 public class ArchiveRollingOptionRecord implements Serializable {
 
@@ -47,6 +52,7 @@ public class ArchiveRollingOptionRecord implements Serializable {
     private String sourceJobId;
     private String sourceChunkId;
     private Instant ingestedAt;
+    private int intervalMinutes;
 
     public ArchiveRollingOptionRecord() {
         // Required no-arg constructor for Flink's POJO serializer and Jackson.
@@ -253,6 +259,15 @@ public class ArchiveRollingOptionRecord implements Serializable {
 
     public void setIngestedAt(Instant ingestedAt) {
         this.ingestedAt = ingestedAt;
+    }
+
+    /** The series' candle interval in minutes (Part 5 / C2 fix) -- see the class javadoc. */
+    public int getIntervalMinutes() {
+        return intervalMinutes;
+    }
+
+    public void setIntervalMinutes(int intervalMinutes) {
+        this.intervalMinutes = intervalMinutes;
     }
 
     @Override

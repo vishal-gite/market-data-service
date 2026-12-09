@@ -23,6 +23,12 @@ import org.apache.iceberg.types.Types;
  * means "not requested", never "observed zero" -- the same never-fabricate convention used
  * throughout S1. Prices use {@code decimal(18,4)} (never floating point), matching the candle
  * schema's financial-precision convention.
+ *
+ * <p>{@code interval_minutes} (field id 26, Part 5 / C2 fix, additive) is the series' candle
+ * interval in minutes -- previously only present in the operational
+ * {@code rolling_option_ingestion_jobs} row and never carried through to archived data. Rows
+ * written before this fix do not have this column backfilled; Iceberg resolves it as a schema
+ * migration (existing readers/writers remain compatible, new reads simply see the added field).
  */
 public final class RollingOptionIcebergSchema {
 
@@ -54,7 +60,8 @@ public final class RollingOptionIcebergSchema {
             Types.NestedField.required(22, "source_job_id", Types.StringType.get()),
             Types.NestedField.required(23, "source_chunk_id", Types.StringType.get()),
             Types.NestedField.required(24, "ingested_at", Types.TimestampType.withZone()),
-            Types.NestedField.required(25, "schema_version", Types.IntegerType.get())
+            Types.NestedField.required(25, "schema_version", Types.IntegerType.get()),
+            Types.NestedField.required(26, "interval_minutes", Types.IntegerType.get())
     );
 
     private RollingOptionIcebergSchema() {

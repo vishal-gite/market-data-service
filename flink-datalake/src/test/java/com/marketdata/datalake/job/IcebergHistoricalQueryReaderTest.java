@@ -183,4 +183,76 @@ class IcebergHistoricalQueryReaderTest {
         assertThat(spec.snapshotId()).isNull();
         assertThat(spec.maxRows()).isEqualTo(5000);
     }
+
+    @Test
+    void dedupsIdenticalDuplicateRowsThatLandedOutsideTheNormalWriterPath() throws Exception {
+        // Part 5 / C1: under normal operation IcebergRowDeltaWriter's own equality-key dedup
+        // guarantees at most one committed row per (canonical_instrument_id, candle_interval,
+        // bucket_start_time); this simulates a corrupted/legacy state where two value-identical
+        // rows for the same key ended up committed anyway (e.g. a direct append bypassing the
+        // writer), by appending raw data files directly instead of going through replace().
+        Table table = bootstrapTable();
+        OffsetDateTime base = OffsetDateTime.of(2024, 1, 2, 3, 45, 0, 0, ZoneOffset.UTC);
+        Record first = row(table.schema(), "CANON-1", "KITE", base, new BigDecimal("100"), 10L);
+        Record duplicate = row(table.schema(), "CANON-1", "KITE", base, new BigDecimal("100"), 10L);
+        appendRawDataFile(table, List.of(first, duplicate));
+        table.refresh();
+
+        IcebergHistoricalQueryReader.QuerySpec spec = new IcebergHistoricalQueryReader.QuerySpec(
+                "CANON-1", "1m", base.toInstant(), base.toInstant().plusSeconds(60), null, null, 5000);
+        IcebergHistoricalQueryReader.QueryOutcome outcome = IcebergHistoricalQueryReader.query(table, spec);
+
+        assertThat(outcome.rows()).hasSize(1);
+        assertThat(outcome.rows().get(0).close()).isEqualByComparingTo("100");
+    }
+
+    @Test
+    void throwsAmbiguityExceptionWhenConflictingDuplicateRowsExistForTheSameKey() throws Exception {
+        // Part 5 / C1: two candidates for the same key that are NOT value-identical must never
+        // be silently resolved on the read path either -- same rem-4.3 rule the writer enforces.
+        Table table = bootstrapTable();
+        OffsetDateTime base = OffsetDateTime.of(2024, 1, 2, 3, 45, 0, 0, ZoneOffset.UTC);
+        Record first = row(table.schema(), "CANON-1", "KITE", base, new BigDecimal("100"), 10L);
+        Record conflicting = row(table.schema(), "CANON-1", "KITE", base, new BigDecimal("200"), 20L);
+        appendRawDataFile(table, List.of(first, conflicting));
+        table.refresh();
+
+        IcebergHistoricalQueryReader.QuerySpec spec = new IcebergHistoricalQueryReader.QuerySpec(
+                "CANON-1", "1m", base.toInstant(), base.toInstant().plusSeconds(60), null, null, 5000);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> IcebergHistoricalQueryReader.query(table, spec))
+                .isInstanceOf(com.marketdata.datalake.iceberg.AuthoritativeCandleAmbiguityException.class);
+    }
+
+    /**
+     * Appends a plain data file directly via {@code table.newAppend()}, bypassing {@link
+     * IcebergRowDeltaWriter}'s equality-delete dedup entirely -- used only to simulate a
+     * corrupted/legacy committed state containing genuine duplicate rows for one equality key.
+     */
+    private static void appendRawDataFile(Table table, List<Record> rows) throws java.io.IOException {
+        org.apache.iceberg.PartitionSpec spec = table.spec();
+        org.apache.iceberg.PartitionKey partitionKey = new org.apache.iceberg.PartitionKey(spec, table.schema());
+        partitionKey.partition(new org.apache.iceberg.data.InternalRecordWrapper(table.schema().asStruct())
+                .wrap(rows.get(0)));
+
+        org.apache.iceberg.io.FileWriterFactory<Record> writerFactory =
+                new org.apache.iceberg.data.GenericFileWriterFactory.Builder(table)
+                        .dataFileFormat(org.apache.iceberg.FileFormat.PARQUET)
+                        .dataSchema(table.schema())
+                        .build();
+        org.apache.iceberg.io.OutputFileFactory outputFileFactory = org.apache.iceberg.io.OutputFileFactory
+                .builderFor(table, 0, System.nanoTime())
+                .format(org.apache.iceberg.FileFormat.PARQUET)
+                .build();
+        org.apache.iceberg.encryption.EncryptedOutputFile outputFile = outputFileFactory.newOutputFile(partitionKey);
+        org.apache.iceberg.io.DataWriter<Record> dataWriter = writerFactory.newDataWriter(outputFile, spec, partitionKey);
+        try {
+            for (Record row : rows) {
+                dataWriter.write(row);
+            }
+        } finally {
+            dataWriter.close();
+        }
+        table.newAppend().appendFile(dataWriter.toDataFile()).commit();
+    }
 }

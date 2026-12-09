@@ -62,7 +62,7 @@ class RollingOptionIcebergBootstrapTest {
     @Test
     void bootstrapCreatesTheRollingOptionTableIdempotentlyAndSeparatelyFromCandles() {
         Table rollingOptionTable = IcebergCatalogBootstrap.bootstrapRollingOptionTable(catalog);
-        assertThat(rollingOptionTable.schema().columns()).hasSize(25);
+        assertThat(rollingOptionTable.schema().columns()).hasSize(26);
         assertThat(rollingOptionTable.spec().fields()).hasSize(1);
         assertThat(rollingOptionTable.name()).contains(RollingOptionIcebergSchema.TABLE_NAME);
 
@@ -109,6 +109,7 @@ class RollingOptionIcebergBootstrapTest {
         row.setField("source_chunk_id", "chunk-1");
         row.setField("ingested_at", ingestedAt);
         row.setField("schema_version", 1);
+        row.setField("interval_minutes", 5);
 
         OutputFile outputFile = table.io().newOutputFile(
                 table.location() + "/data/test-" + UUID.randomUUID() + ".parquet");

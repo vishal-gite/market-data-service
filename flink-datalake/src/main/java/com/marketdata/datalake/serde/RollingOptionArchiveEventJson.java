@@ -19,6 +19,7 @@ final class RollingOptionArchiveEventJson {
     public UUID sourceJobId;
     public UUID sourceChunkId;
     public int schemaVersion;
+    public int intervalMinutes;
     public List<RollingOptionObservationJson> observations;
     public Instant publishedIntentAt;
 

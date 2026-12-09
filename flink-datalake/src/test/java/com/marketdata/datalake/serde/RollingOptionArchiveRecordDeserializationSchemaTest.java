@@ -100,6 +100,7 @@ class RollingOptionArchiveRecordDeserializationSchemaTest {
               "sourceJobId": "%s",
               "sourceChunkId": "%s",
               "schemaVersion": 1,
+              "intervalMinutes": 5,
               "observations": [%s],
               "publishedIntentAt": "2024-01-01T09:00:00Z"
             }

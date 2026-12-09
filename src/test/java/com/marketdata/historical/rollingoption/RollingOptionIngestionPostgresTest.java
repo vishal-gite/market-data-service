@@ -38,8 +38,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * (V40) and its two JDBC repositories, generalizing the {@code HistoricalArchiveOutboxPostgresTest}
  * real-engine test pattern to the new {@code rolling_option_*} tables.
  *
- * <p>V40 is self-contained (its only foreign keys are to its own sibling tables), so unlike the
- * V38 outbox test this one needs no external stub tables -- Flyway is simply baselined just
+ * <p>V40 itself is self-contained (its only foreign keys are to its own sibling tables), but
+ * later migrations replayed in the same baseline window are not: V41 FK-references
+ * {@code canonical_instruments} (created by V11) and V43 (Part 5 / B3) ALTERs
+ * {@code archive_manifests} (created by V6). Both pre-V40 tables are skipped by this baseline
+ * like every other pre-V40 migration, so minimal schema-compatible stubs are created here
+ * instead of replaying the full migration history -- Flyway is simply baselined just
  * before V40 and only V40 is replayed against a fresh Docker-independent embedded Postgres.</p>
  */
 class RollingOptionIngestionPostgresTest {
@@ -73,6 +77,26 @@ class RollingOptionIngestionPostgresTest {
                     tick_size NUMERIC(18, 6) NOT NULL,
                     trading_symbol VARCHAR(64) NOT NULL,
                     status VARCHAR(16) NOT NULL
+                )
+                """);
+
+        // Part 5 / Group C residual fix: V43 (Batch Prompt 5 / B3) ALTERs archive_manifests,
+        // created by V6 which this baseline also skips. Stub matches V6's real schema closely
+        // enough to satisfy V43's ADD COLUMN statements; no other migration in this baseline's
+        // replay range depends on archive_manifests beyond V43 itself.
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE archive_manifests (
+                    manifest_id UUID PRIMARY KEY,
+                    trading_date DATE NOT NULL,
+                    target_table VARCHAR(128) NOT NULL,
+                    storage_uri TEXT NOT NULL,
+                    record_count BIGINT NOT NULL DEFAULT 0,
+                    compressed_size_bytes BIGINT NOT NULL DEFAULT 0,
+                    checksum_sha256 VARCHAR(64) NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    error_message TEXT,
+                    started_at TIMESTAMPTZ NOT NULL,
+                    completed_at TIMESTAMPTZ
                 )
                 """);
 

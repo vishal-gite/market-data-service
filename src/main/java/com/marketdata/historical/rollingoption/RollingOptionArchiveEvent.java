@@ -15,6 +15,15 @@ import java.util.UUID;
  * tell this apart from exact-contract candle archive events ({@code
  * HistoricalArchiveRecord.SOURCE_SYSTEM_*}) without inferring it from symbol names or topic
  * naming conventions alone.
+ *
+ * <p>{@code intervalMinutes} (Part 5 / C2 fix) is the series' candle interval in minutes. It was
+ * already part of the {@link RollingOptionIdentity#computeRollingSeriesId} one-way hash input
+ * (so two series at different intervals never collide), but prior to this fix the raw value
+ * itself was never carried on the archive event -- it was only present in the operational
+ * {@code rolling_option_ingestion_jobs} row, which archived historical data (Kafka/Iceberg) has
+ * no durable reference back to. Without this field, a downstream consumer reading archived
+ * rolling-option observations had no way to recover the observation frequency of a series from
+ * the archived data alone.
  */
 public record RollingOptionArchiveEvent(
         UUID logicalEventId,
@@ -23,6 +32,7 @@ public record RollingOptionArchiveEvent(
         UUID sourceJobId,
         UUID sourceChunkId,
         int schemaVersion,
+        int intervalMinutes,
         List<RollingOptionObservation> observations,
         Instant publishedIntentAt
 ) {

@@ -117,6 +117,7 @@ public final class RollingOptionArchiveRecordDeserializationSchema
         record.setSourceJobId(event.sourceJobId.toString());
         record.setSourceChunkId(event.sourceChunkId.toString());
         record.setIngestedAt(ingestedAt);
+        record.setIntervalMinutes(event.intervalMinutes);
         return record;
     }
 

@@ -316,7 +316,7 @@ public class JdbcRollingOptionIngestionRepository implements RollingOptionIngest
             RollingOptionArchiveEvent event = new RollingOptionArchiveEvent(
                     logicalEventId, rollingSeriesId,
                     RollingOptionArchiveEvent.DATASET_CATEGORY_ATM_RELATIVE_ROLLING_OPTION,
-                    sourceJobId, sourceChunkId, schemaVersion,
+                    sourceJobId, sourceChunkId, schemaVersion, intervalMinutes,
                     observations == null ? List.of() : List.copyOf(observations), Instant.now());
             String payloadJson = objectMapper.writeValueAsString(event);
             String outboxSql = """

@@ -56,6 +56,9 @@ public final class RollingOptionRecordValidator {
         if (isBlank(record.getSourceJobId()) || isBlank(record.getSourceChunkId())) {
             return Optional.of("missing sourceJobId/sourceChunkId (every archived observation must be traceable to its ingestion job and chunk)");
         }
+        if (record.getIntervalMinutes() <= 0) {
+            return Optional.of("missing or non-positive intervalMinutes (required to know the series' observation frequency)");
+        }
         if (isBlank(record.getRecordId())) {
             return Optional.of("missing recordId");
         }

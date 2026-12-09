@@ -29,6 +29,7 @@ class RollingOptionRecordValidatorTest {
         record.setSourceJobId(UUID.randomUUID().toString());
         record.setSourceChunkId(UUID.randomUUID().toString());
         record.setIngestedAt(Instant.now());
+        record.setIntervalMinutes(5);
         return record;
     }
 
@@ -132,5 +133,16 @@ class RollingOptionRecordValidatorTest {
         record.setSchemaVersion(99);
 
         assertThat(RollingOptionRecordValidator.validate(record)).isPresent();
+    }
+
+    @Test
+    void rejectsNonPositiveIntervalMinutes() {
+        // Part 5 / C2: intervalMinutes is required so archived data alone reveals the
+        // series' observation frequency -- a zero/negative value is never valid.
+        ArchiveRollingOptionRecord record = validRecord();
+        record.setIntervalMinutes(0);
+
+        assertThat(RollingOptionRecordValidator.validate(record)).contains(
+                "missing or non-positive intervalMinutes (required to know the series' observation frequency)");
     }
 }

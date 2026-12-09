@@ -14,7 +14,7 @@ public final class ArchiveRollingOptionRecordRowConverter {
     }
 
     public static Row toRow(ArchiveRollingOptionRecord record) {
-        Row row = new Row(25);
+        Row row = new Row(26);
         row.setField(0, record.getRecordId());
         row.setField(1, record.getRollingSeriesId());
         row.setField(2, record.getDatasetCategory());
@@ -40,6 +40,7 @@ public final class ArchiveRollingOptionRecordRowConverter {
         row.setField(22, record.getSourceChunkId());
         row.setField(23, record.getIngestedAt());
         row.setField(24, record.getSchemaVersion());
+        row.setField(25, record.getIntervalMinutes());
         return row;
     }
 }

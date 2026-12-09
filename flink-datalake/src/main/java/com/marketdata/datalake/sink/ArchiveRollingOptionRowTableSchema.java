@@ -23,7 +23,7 @@ public final class ArchiveRollingOptionRowTableSchema {
                 Types.STRING, Types.STRING, Types.INT, Types.STRING, Types.STRING, Types.INSTANT,
                 Types.BIG_DEC, Types.BIG_DEC, Types.BIG_DEC, Types.BIG_DEC, Types.LONG, Types.LONG,
                 Types.BIG_DEC, Types.BIG_DEC, Types.BIG_DEC, Types.STRING, Types.STRING,
-                Types.INSTANT, Types.INT
+                Types.INSTANT, Types.INT, Types.INT
             },
             new String[] {
                 "record_id", "rolling_series_id", "dataset_category", "source_provider",
@@ -31,7 +31,7 @@ public final class ArchiveRollingOptionRowTableSchema {
                 "expiry_code", "strike_label", "option_type", "observation_time", "open", "high",
                 "low", "close", "volume", "open_interest", "actual_strike", "underlying_spot",
                 "implied_volatility", "source_job_id", "source_chunk_id", "ingested_at",
-                "schema_version"
+                "schema_version", "interval_minutes"
             });
 
     public static final TableSchema SCHEMA = TableSchema.builder()
@@ -60,6 +60,7 @@ public final class ArchiveRollingOptionRowTableSchema {
             .field("source_chunk_id", DataTypes.STRING().notNull())
             .field("ingested_at", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6).notNull())
             .field("schema_version", DataTypes.INT().notNull())
+            .field("interval_minutes", DataTypes.INT().notNull())
             .build();
 
     private ArchiveRollingOptionRowTableSchema() {

@@ -3,6 +3,7 @@ package com.marketdata.datalake.job;
 import com.marketdata.datalake.iceberg.HistoricalCandleIcebergSchema;
 import com.marketdata.datalake.iceberg.IcebergBootstrapConfig;
 import com.marketdata.datalake.iceberg.IcebergCatalogBootstrap;
+import com.marketdata.datalake.iceberg.IcebergRowDeltaWriter;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.data.IcebergGenerics;
@@ -40,6 +41,18 @@ import java.util.Map;
  * Expression-then-in-memory-exactness pattern {@code IcebergRowDeltaWriter}/{@code
  * DerivationTaskProcessor} already use, since {@code bucket_start_time} cannot be expressed as an
  * Iceberg literal from the generic {@link Record} API.</p>
+ *
+ * <p>Part 5 (Prompt 5 of 5) / C1: matched scan results are run through {@link
+ * IcebergRowDeltaWriter#selectAuthoritativeCandidates(List)} -- the exact same rem-4.3
+ * authoritative-candle-selection rules the writer applies before ever committing a row -- before
+ * being returned. Under normal operation the writer's own equality-key dedup already guarantees
+ * at most one committed row per {@code (canonical_instrument_id, candle_interval,
+ * bucket_start_time)}, so this is deliberate defense-in-depth: it protects every historical query
+ * caller (Service 2/3 and this service's own export paths) from ever surfacing logical duplicates
+ * to a downstream consumer if that invariant is ever violated (e.g. by a future writer path, a
+ * manual data load, or an undiscovered edge case), and -- exactly like the write path -- raises
+ * {@link com.marketdata.datalake.iceberg.AuthoritativeCandleAmbiguityException} rather than
+ * silently picking a winner if a genuine, unresolved conflict is ever found in archived data.</p>
  *
  * <p>Output is deliberately line-based, not JSON (same rationale as {@link SnapshotInspector}:
  * avoids a Jackson version coupling between this module and the caller): one {@code ROW|...}
@@ -86,7 +99,7 @@ public final class IcebergHistoricalQueryReader {
             resolvedSnapshotId = table.currentSnapshot().snapshotId();
         }
 
-        List<QueryRow> matched = new ArrayList<>();
+        List<Record> matchedRecords = new ArrayList<>();
         boolean truncated = false;
         try (CloseableIterable<Record> scanned = scanBuilder.build()) {
             for (Record row : scanned) {
@@ -98,10 +111,18 @@ public final class IcebergHistoricalQueryReader {
                 if (spec.provider() != null && !spec.provider().equals(row.getField("provider"))) {
                     continue;
                 }
-                matched.add(toQueryRow(row));
+                matchedRecords.add(row);
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to scan historical candles for " + spec, e);
+        }
+
+        // Part 5 / C1: reuse the writer's own authoritative-candle-selection rules on the
+        // read path -- see class javadoc.
+        List<Record> authoritativeRecords = IcebergRowDeltaWriter.selectAuthoritativeCandidates(matchedRecords);
+        List<QueryRow> matched = new ArrayList<>(authoritativeRecords.size());
+        for (Record row : authoritativeRecords) {
+            matched.add(toQueryRow(row));
         }
 
         matched.sort(Comparator.comparingLong(QueryRow::bucketStartEpochMillis));
