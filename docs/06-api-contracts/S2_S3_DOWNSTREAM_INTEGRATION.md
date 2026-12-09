@@ -80,6 +80,65 @@ For consumers that prefer pull-based access over Kafka event-driven ingestion:
 All of the above require the same `ServiceApiTokenFilter` bearer-token
 authentication as every other non-permitted endpoint (see `REST_API_REFERENCE.md`).
 
+### 1.4 Rolling-option (Dhan ATM-relative) historical data (Part 5 / D1)
+A second, structurally parallel but **independent** bulk-data surface exists for
+Dhan ATM-relative rolling-option observations (`RollingOptionObservation`,
+ingested via `DhanRollingOptionClient`/`RollingOptionIngestionCoordinator`, see
+`REQUIREMENTS_TRACEABILITY.md` FR-10a/FR-23):
+
+- **Path:** `RollingOptionOutboxDispatcher` publishes `RollingOptionArchiveEvent`
+  JSON events onto `marketdata.historical.rolling-option-archive` (Kafka) →
+  consumed exclusively by the Flink `RollingOptionArchiveJob` (`flink-datalake`
+  module) → written to the Iceberg table `historical.rolling_option_observations`
+  (deliberately namespace-distinct from the live/short-retention Postgres table of
+  the same base name — see `IMPLEMENTATION_STATUS.md` Batch 8 note).
+- **Bounded query/export access (added Part 5, closes KI-59):**
+  `GET /api/v1/historical/rolling-options/data` provides a bounded,
+  resource-safe (paginated, `truncated`-flagged) read path backed by
+  `IcebergRollingOptionHistoricalQueryReader` / `RollingOptionHistoricalQueryService`.
+  Unlike the candle path (§1.1/1.3), this is **not** snapshot-pinned via a
+  `ResearchDatasetRevision`-equivalent publication/pinning concept — there is no
+  rolling-option analogue of `resolvedSnapshotId`/revision immutability yet. A
+  consumer repeating the same query later may observe additional data appended
+  since the prior call; it will not observe already-returned rows mutated, since
+  observation upsert only bumps `revision` on a genuine value change (Part 5 A2),
+  but there is no pinning mechanism to *guarantee* a stable read across repeated
+  calls the way the candle revision/export path does.
+- Every archived observation carries `canonicalInstrumentId`, `provider`,
+  `rollingSeriesId` (deterministic series identity, stable across ingestion job
+  retries — Part 5 A2), `intervalMinutes` (added Part 5 C2, previously only
+  recoverable from the series-id hash, not from the archived record itself), and
+  `logicalEventId` (idempotency key, folds in `MAX(revision)` so retries are
+  no-ops while genuine corrections republish).
+- **Known limitation:** downstream consumers must not assume parity with the
+  candle path's snapshot-pin/export/lineage guarantees for this data category —
+  only the bounded query endpoint exists; there is no Parquet async-export job,
+  no dataset-manifest/revision publication, and no lineage endpoint for
+  rolling-option data as of Part 5.
+
+### 1.5 Market-depth and tick-level provenance limitations (Part 5)
+- **Market-depth historical retrieval is not available to S2/S3.** Market-depth
+  observations captured on the live path (embedded in `market_ticks.market_depth`
+  JSONB) are already included in the existing GZIP-JSONL cold tick-archival
+  pipeline once a TimescaleDB chunk ages out, but **no retrieval/restore path
+  exists for that archive** (confirmed Part 5 D3, documented as **KI-61**). S2/S3
+  must not assume historical market-depth is queryable beyond TimescaleDB's live
+  retention window; chunk drop is disabled by default, so in practice the data is
+  not yet lost, but it is also not currently *accessible* downstream once
+  archived.
+- **Exchange-timestamp provenance now distinguishes a genuine wire timestamp from
+  a last-traded-timestamp fallback (Part 5 E1, closes KI-62).** Consumers of
+  `NormalizedTick.exchangeTimestamp()`/`exchangeTimestampSource()` (or the
+  equivalent persisted/archived field) should check
+  `TimestampSource.LAST_TRADED_FALLBACK` vs. `TimestampSource.EXCHANGE_WIRE`
+  rather than assuming every populated exchange timestamp reflects a genuine
+  provider-supplied wire value — for ticks where the provider omitted the
+  dedicated exchange-timestamp field, S1 substitutes the last-traded timestamp
+  and now labels it accordingly. The underlying `Instant` value itself is
+  unchanged by this fix; only its provenance label changed, so no downstream
+  numeric/ordering logic needs to change, but any logic that filters or weights
+  observations **by provenance** should be updated to recognize the new label.
+
 ---
 
 ## 2. How corrections propagate downstream
@@ -195,8 +254,10 @@ S2/S3 integration:
 | Concern | Mechanism | Topic / endpoint |
 |---|---|---|
 | Bulk historical OHLCV+OI data | Iceberg table (via internal Flink pipeline) + bounded REST query/export | `historical.candles` Iceberg table; `GET .../data`; `POST .../exports` |
+| Bulk historical rolling-option data (Part 5 / D1) | Iceberg table (via internal Flink pipeline) + bounded REST query (no export/revision-pinning yet) | `historical.rolling_option_observations` Iceberg table; `GET /api/v1/historical/rolling-options/data` |
 | "New dataset ready" signal (single backfill job) | Kafka, manual trigger | `marketdata.historical.dataset-manifest` |
 | "New dataset ready" signal (research dataset revision) | Kafka, automatic on publish | `marketdata.historical.research-dataset-revision` |
 | Correction propagation | Internal reprocessing + archive re-publish; no dedicated external-facing correction event | `marketdata.candles.corrected` (internal only) → re-derivation → Iceberg update |
 | Provenance/audit | REST, read-only | `GET .../lineage` |
 | Live tick/candle streaming | Kafka (not established as an S2/S3 contract today) | `marketdata.ticks.normalized`, `marketdata.candles.{1m,5m,15m}` |
+| Historical market-depth | **Not available downstream** — captured in cold archive, no retrieval path (KI-61) | n/a |
