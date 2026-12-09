@@ -111,11 +111,30 @@ class CandleCorrectionOutboxPostgresTest {
                 )
                 """);
 
+        // V43 (Part 5, Prompt 5 of 5 / B3) ALTERs `archive_manifests` (created by V6, also
+        // skipped by this baseline); stub matches V6's real schema closely enough to satisfy
+        // that ALTER.
+        new JdbcTemplate(dataSource).execute("""
+                CREATE TABLE archive_manifests (
+                    manifest_id UUID PRIMARY KEY,
+                    trading_date DATE NOT NULL,
+                    target_table VARCHAR(128) NOT NULL,
+                    storage_uri TEXT NOT NULL,
+                    record_count BIGINT NOT NULL DEFAULT 0,
+                    compressed_size_bytes BIGINT NOT NULL DEFAULT 0,
+                    checksum_sha256 VARCHAR(64) NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    error_message TEXT,
+                    started_at TIMESTAMPTZ NOT NULL,
+                    completed_at TIMESTAMPTZ
+                )
+                """);
+
         Flyway flyway = Flyway.configure()
                 .dataSource(dataSource)
                 .locations("classpath:db/migration")
                 .baselineVersion("18")
-                .baselineDescription("Pre-V19 schema not needed except the historical_backfill_jobs FK stub above")
+                .baselineDescription("Pre-V19 schema stubbed (historical_backfill_jobs, market_candles_1m, dataset_manifest_publications, canonical_instruments, archive_manifests; see above)")
                 .baselineOnMigrate(true)
                 .load();
         flyway.baseline();

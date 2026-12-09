@@ -6,6 +6,41 @@ reports rather than retroactively reconstructed here.
 
 ## [Unreleased]
 
+### Service 1 Part 5 (Prompt 5 of 5) — Final regression triage and test-fixture fix
+Discovered during the mandatory pre-freeze full regression pass (after the
+MBDC rename commit), investigated, and resolved before producing final
+evidence/report.
+
+- **Fixed (test-only, no production code change):** 9 embedded-Postgres
+  JUnit test classes baseline Flyway past V6 (which creates
+  `archive_manifests`) without a matching table stub. Migration `V43`
+  (added earlier in this Part 5 pass to close KI/B3) `ALTER`s
+  `archive_manifests`, so all 9 classes failed with
+  `relation "archive_manifests" does not exist` once V43 was added. Added a
+  `CREATE TABLE archive_manifests (...)` stub (mirroring V6's real schema)
+  to each affected test class: `CandleCorrectionOutboxPostgresTest`,
+  `UpsertWithArchiveIntentAtomicityPostgresTest`,
+  `HistoricalArchiveOutboxPostgresTest`,
+  `DatasetProcessingFoundationPostgresTest`,
+  `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest`,
+  `JdbcCorporateActionRepositoryPostgresTest`,
+  `JdbcReferenceIndexCatalogRepositoryPostgresTest`,
+  `JdbcIndexConstituentRepositoryPostgresTest`,
+  `JdbcRiskFreeRateRepositoryPostgresTest`. Full main-module regression
+  moved from 826 tests / 2 failures / 9 errors to **883 tests / 1 failure /
+  0 errors / 1 pre-existing skip**.
+- **Documented, not fixed (out of Part 5 scope):** the one remaining
+  failure, `CanonicalInstrumentMappingServiceImplTest
+  .resolveDistinctCanonicalIdsOverlappingDetectsAnIntermediateTransitionInvisibleToEndpoints`,
+  was confirmed pre-existing (identical failure reproduced against baseline
+  commit `7c77d21` in an isolated `git worktree`; the test file is untouched
+  since Batch 1). Recorded as `KI-64` in `KNOWN_ISSUES.md` with root-cause
+  analysis (a same-tick `Instant.now()` ordering assumption in the test).
+- Corrected a prior regression-summary entry in `IMPLEMENTATION_STATUS.md`
+  that had mischaracterized these 9 errors as pre-existing/unrelated; they
+  were in fact a genuine (now-fixed) test-fixture gap introduced by this
+  pass's own `V43` migration.
+
 ### Service 1 Part 5 (Prompt 5 of 5) — Product Rename to Market Broker Data Cluster (MBDC)
 Cosmetic product-identity rename only, performed after all Part 5 remediation,
 regression and documentation sync was complete, per the mandate's explicit
