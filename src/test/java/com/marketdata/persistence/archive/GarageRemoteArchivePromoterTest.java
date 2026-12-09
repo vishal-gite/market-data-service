@@ -147,8 +147,8 @@ class GarageRemoteArchivePromoterTest {
         assertThat(firstAttempt.status()).isEqualTo(ArchiveStatus.FAILED);
         assertThat(firstAttempt.errorMessage()).contains("connection reset");
 
-        // The scheduler's next run re-fetches the manifest (still LOCAL_STAGED/IN_PROGRESS, per
-        // ArchiveManifestRepository.findPendingRemotePromotion) and retries with the original
+        // The scheduler's next run re-claims the manifest (still LOCAL_STAGED/IN_PROGRESS, per
+        // ArchiveManifestRepository.claimPendingRemotePromotions) and retries with the original
         // staged manifest state -- the local staged file was never deleted or mutated.
         ArchiveManifestEntity retryResult = promoter.promote(staged);
         assertThat(retryResult.status()).isEqualTo(ArchiveStatus.VERIFIED);

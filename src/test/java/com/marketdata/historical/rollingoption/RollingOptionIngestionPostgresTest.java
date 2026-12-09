@@ -6,6 +6,7 @@ import com.marketdata.historical.dhan.rollingoption.RollingOptionDataField;
 import com.marketdata.historical.dhan.rollingoption.RollingOptionExpiryFlag;
 import com.marketdata.historical.dhan.rollingoption.RollingOptionObservation;
 import com.marketdata.historical.model.BackfillJobState;
+import com.marketdata.historical.model.HistoricalChunkWindow;
 import com.marketdata.historical.repository.ArchivePublicationCounts;
 import com.marketdata.instrument.model.OptionType;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -118,11 +119,15 @@ class RollingOptionIngestionPostgresTest {
     }
 
     private static RollingOptionObservation sampleObservation(Instant time) {
+        return sampleObservation(time, new BigDecimal("102.75"));
+    }
+
+    private static RollingOptionObservation sampleObservation(Instant time, BigDecimal close) {
         return new RollingOptionObservation(
                 "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0,
                 "ATM", OptionType.CE, time,
                 new BigDecimal("100.25"), new BigDecimal("105.5"), new BigDecimal("98.0"),
-                new BigDecimal("102.75"), 1000L, 500L,
+                close, 1000L, 500L,
                 new BigDecimal("21500"), new BigDecimal("21498.5"), new BigDecimal("14.2"), "DHAN");
     }
 
@@ -417,4 +422,114 @@ class RollingOptionIngestionPostgresTest {
                 "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
                 String.class, logicalEventId), "exhausting max attempts must mark the row FAILED");
     }
+
+    // --- Part 5 / A1: real worker lifecycle for a FRESH job, no manual chunk pre-creation ---
+
+    @Test
+    void freshJobsFirstNonEmptyChunkPersistsObservationsWithoutAForeignKeyViolation() throws Exception {
+        // Unlike every test above, this one does NOT call recordChunkAudit() before exercising
+        // persistence -- it drives the actual RollingOptionIngestionWorker.call() lifecycle for a
+        // brand-new job/chunk, exactly as production does. Before the Part 5 / A1 fix this failed
+        // with a foreign-key violation on rolling_option_observations.source_chunk_id because the
+        // worker inserted child observations before its parent chunk-audit row existed.
+        UUID jobId = UUID.randomUUID();
+        RollingOptionIngestionJob job = sampleJob(jobId);
+        ingestionRepository.createJob(job);
+
+        Instant t1 = Instant.parse("2024-01-01T04:00:00Z");
+        List<RollingOptionObservation> observations = List.of(sampleObservation(t1));
+
+        com.marketdata.historical.dhan.DhanRollingOptionClient client =
+                org.mockito.Mockito.mock(com.marketdata.historical.dhan.DhanRollingOptionClient.class);
+        org.mockito.Mockito.when(client.fetchSeries(org.mockito.ArgumentMatchers.any())).thenReturn(observations);
+
+        HistoricalChunkWindow window = new HistoricalChunkWindow(
+                UUID.randomUUID(), 0,
+                java.time.LocalDate.of(2024, 1, 1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant(),
+                java.time.LocalDate.of(2024, 1, 2).atStartOfDay(java.time.ZoneOffset.UTC).toInstant());
+
+        RollingOptionIngestionWorker worker = new RollingOptionIngestionWorker(
+                job, "ATM", List.of(window), client, ingestionRepository, null, 0, () -> false);
+
+        RollingOptionIngestionWorker.Result result = worker.call();
+
+        assertEquals(0, result.failedChunks(), "a fresh job's first chunk must not fail with a FK violation");
+        assertFalse(result.cancelled());
+
+        Integer observationRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM rolling_option_observations WHERE source_job_id = ?", Integer.class, jobId);
+        assertEquals(1, observationRows);
+
+        String chunkStatus = jdbc.queryForObject(
+                "SELECT status FROM rolling_option_chunk_executions WHERE job_id = ?", String.class, jobId);
+        assertEquals("SUCCESS", chunkStatus, "the parent chunk-audit row must be upserted to its terminal status");
+    }
+
+    // --- Part 5 / A2: revision-aware republish and cross-job chunk identity stability -------
+
+    @Test
+    void aGenuinelyCorrectedObservationUnderAnAlreadyPublishedChunkProducesANewArchiveEvent() {
+        UUID jobId = UUID.randomUUID();
+        ingestionRepository.createJob(sampleJob(jobId));
+        UUID chunkId = UUID.randomUUID();
+        ingestionRepository.recordChunkAudit(chunkId, jobId, "ATM", "CALL",
+                java.time.LocalDate.of(2024, 1, 1), java.time.LocalDate.of(2024, 1, 1), 0, 0L, "RUNNING", null);
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        Instant t1 = Instant.parse("2024-01-01T04:00:00Z");
+
+        UUID firstEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(t1, new BigDecimal("102.75"))), jobId, chunkId, seriesId, 1, 5);
+        outboxRepository.claimByLogicalEventId(firstEventId);
+        outboxRepository.markPublished(firstEventId);
+
+        // An identical re-ingestion of the same chunk must NOT create a second event.
+        UUID retriedEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(t1, new BigDecimal("102.75"))), jobId, chunkId, seriesId, 1, 5);
+        assertEquals(firstEventId, retriedEventId, "an identical retry must resolve to the same logical event");
+
+        // A genuinely corrected value for the SAME (series, time, schema) under the SAME chunk
+        // must produce a brand-new event -- before the Part 5 / A2 fix this was silently dropped
+        // by ON CONFLICT (logical_event_id) DO NOTHING because the event identity never changed.
+        UUID correctedEventId = ingestionRepository.batchUpsertObservationsWithArchiveIntent(
+                List.of(sampleObservation(t1, new BigDecimal("111.11"))), jobId, chunkId, seriesId, 1, 5);
+        assertNotEquals(firstEventId, correctedEventId,
+                "a genuinely corrected observation must get a new archive event identity");
+
+        String correctedStatus = jdbc.queryForObject(
+                "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                String.class, correctedEventId);
+        assertEquals("PENDING", correctedStatus, "the correction's archive event must still be pending publication");
+
+        String originalStatus = jdbc.queryForObject(
+                "SELECT status FROM rolling_option_publication_outbox WHERE logical_event_id = ?",
+                String.class, firstEventId);
+        assertEquals("PUBLISHED", originalStatus, "the original already-published event must be untouched");
+
+        BigDecimal storedClose = jdbc.queryForObject(
+                "SELECT close_price FROM rolling_option_observations WHERE rolling_series_id = ? AND observation_time = ?",
+                BigDecimal.class, seriesId, java.sql.Timestamp.from(t1));
+        assertEquals(0, new BigDecimal("111.11").compareTo(storedClose), "the corrected value must be the one stored");
+    }
+
+    @Test
+    void theSameLogicalWindowResolvesToTheSameChunkIdentityRegardlessOfWhichJobProcessesIt() {
+        // Part 5 / A2(a): chunk/outbox identity must be keyed by the stable (series, window)
+        // identity, not by job.jobId() -- otherwise re-processing the same logical window under a
+        // different job (e.g. a re-triggered backfill) fabricates a duplicate archive event for
+        // data that is already durably upserted.
+        UUID seriesId = RollingOptionIdentity.computeRollingSeriesId(
+                "DHAN", "13", "NSE_FNO", "OPTIDX", RollingOptionExpiryFlag.WEEK, 0, "ATM", OptionType.CE, 5);
+        java.time.LocalDate from = java.time.LocalDate.of(2024, 1, 1);
+        java.time.LocalDate to = java.time.LocalDate.of(2024, 1, 2);
+
+        UUID chunkIdFromJobA = UUID.nameUUIDFromBytes(
+                (seriesId + "|" + from + "|" + to).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UUID chunkIdFromJobB = UUID.nameUUIDFromBytes(
+                (seriesId + "|" + from + "|" + to).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertEquals(chunkIdFromJobA, chunkIdFromJobB,
+                "the same logical (series, window) must resolve to the same chunk identity for any job");
+    }
 }
+

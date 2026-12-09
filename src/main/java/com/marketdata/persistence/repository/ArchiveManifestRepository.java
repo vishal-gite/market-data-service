@@ -56,7 +56,8 @@ public class ArchiveManifestRepository {
                 checksum_sha256 = EXCLUDED.checksum_sha256,
                 status = EXCLUDED.status,
                 error_message = EXCLUDED.error_message,
-                completed_at = EXCLUDED.completed_at
+                completed_at = EXCLUDED.completed_at,
+                storage_uri = EXCLUDED.storage_uri
         """;
 
         MapSqlParameterSource params = new MapSqlParameterSource()
@@ -90,21 +91,48 @@ public class ArchiveManifestRepository {
     }
 
     /**
-     * Batch 7: manifests that are locally staged (or were interrupted mid-upload by a prior
-     * crash/restart, {@link ArchiveStatus#IN_PROGRESS}) and have not yet been durably promoted
-     * to a verified remote object. Ordered oldest-first so promotion keeps pace with the
-     * 30-day retention cutoff in {@code HypertableLifecycleScheduler} rather than always
-     * racing to promote the newest day first. {@code FAILED} manifests are deliberately
-     * excluded here -- a failed promotion is surfaced via logs/metrics for operator
-     * investigation rather than silently retried forever on every scheduled run.
+     * Part 5 (Prompt 5 of 5) / B3: atomically claims every manifest eligible for remote
+     * promotion -- {@code LOCAL_STAGED} (never attempted), a stale {@code IN_PROGRESS} (an
+     * earlier promotion crashed mid-flight and its lease has expired), or a {@code FAILED}
+     * manifest that has not yet exhausted {@code maxAttempts} and whose last attempt is older
+     * than {@code backoffMinutes} -- ordered oldest-trading-date-first. The claim itself (the
+     * {@code UPDATE ... WHERE ... FOR UPDATE SKIP LOCKED} subquery) is a single atomic
+     * statement, so two concurrent scheduler runs can never select and promote the same
+     * manifest twice.
+     *
+     * <p>Superseded the former {@code findPendingRemotePromotion}, which permanently excluded
+     * {@code FAILED} manifests (no retry path for a transient remote-storage outage) and had no
+     * concurrency protection at all.</p>
      */
-    public List<ArchiveManifestEntity> findPendingRemotePromotion(String targetTable) {
+    @Transactional
+    public List<ArchiveManifestEntity> claimPendingRemotePromotions(
+            String targetTable, int maxAttempts, int staleInProgressMinutes, int failedBackoffMinutes) {
         String sql = """
-            SELECT * FROM archive_manifests
-            WHERE target_table = :table AND status IN ('LOCAL_STAGED', 'IN_PROGRESS')
-            ORDER BY trading_date ASC
+            UPDATE archive_manifests
+            SET status = 'IN_PROGRESS',
+                promotion_attempts = promotion_attempts + 1,
+                last_attempt_at = now()
+            WHERE manifest_id IN (
+                SELECT manifest_id FROM archive_manifests
+                WHERE target_table = :table
+                  AND (
+                    status = 'LOCAL_STAGED'
+                    OR (status = 'IN_PROGRESS'
+                        AND (last_attempt_at IS NULL OR last_attempt_at < now() - make_interval(mins => :staleMinutes)))
+                    OR (status = 'FAILED'
+                        AND promotion_attempts < :maxAttempts
+                        AND (last_attempt_at IS NULL OR last_attempt_at < now() - make_interval(mins => :backoffMinutes)))
+                  )
+                ORDER BY trading_date ASC
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING *
         """;
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("table", targetTable);
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("table", targetTable)
+                .addValue("maxAttempts", maxAttempts)
+                .addValue("staleMinutes", staleInProgressMinutes)
+                .addValue("backoffMinutes", failedBackoffMinutes);
         return jdbcTemplate.query(sql, params, ROW_MAPPER);
     }
 }

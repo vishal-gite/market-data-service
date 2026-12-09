@@ -23,14 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Batch 7: Docker-independent real-Postgres validation of {@link ArchiveManifestRepository},
- * which previously had zero test coverage. Exercises {@code save}/{@code findVerifiedManifest}
- * (pre-existing) and the new {@code findPendingRemotePromotion} (Batch 7) against the actual
- * {@code archive_manifests} table (V6), using the same embedded-Postgres-with-stubs pattern as
+ * Batch 7 / Part 5 (Prompt 5 of 5): Docker-independent real-Postgres validation of
+ * {@link ArchiveManifestRepository}. Exercises {@code save}/{@code findVerifiedManifest}
+ * (pre-existing) and {@code claimPendingRemotePromotions} (B3: supersedes the former
+ * {@code findPendingRemotePromotion}, adding FAILED-manifest retry with backoff/attempt budget
+ * and atomic {@code FOR UPDATE SKIP LOCKED} claiming) against the actual
+ * {@code archive_manifests} table (V6, plus V43's additive {@code promotion_attempts}/
+ * {@code last_attempt_at} columns), using the same embedded-Postgres-with-stubs pattern as
  * {@code HistoricalArchiveOutboxPostgresTest}: archive_manifests has no cross-table foreign
  * keys, so baselining at V18 and letting Flyway run only V19+ would skip V6 entirely -- instead
- * this test creates the table manually using V6's exact DDL, then runs V19+ to confirm no later
- * migration alters it incompatibly.
+ * this test creates the table manually using V6's exact DDL, then runs V19+ (including V43) to
+ * confirm no later migration alters it incompatibly.
  */
 class ArchiveManifestRepositoryPostgresTest {
 
@@ -149,32 +152,73 @@ class ArchiveManifestRepositoryPostgresTest {
     }
 
     @Test
-    void findPendingRemotePromotionReturnsOnlyLocalStagedAndInProgressOldestFirst() {
+    void claimPendingRemotePromotionsReturnsFreshAndStaleInProgressOldestFirstAndMarksThemInProgress() {
         LocalDate oldest = LocalDate.of(2026, 1, 1);
         LocalDate middle = LocalDate.of(2026, 1, 2);
         LocalDate newest = LocalDate.of(2026, 1, 3);
 
+        LocalDate recentlyFailed = LocalDate.of(2026, 1, 4);
         repository.save(manifest(newest, "market_ticks", ArchiveStatus.LOCAL_STAGED));
         repository.save(manifest(oldest, "market_ticks", ArchiveStatus.IN_PROGRESS));
         repository.save(manifest(middle, "market_ticks", ArchiveStatus.VERIFIED));
-        repository.save(manifest(LocalDate.of(2026, 1, 4), "market_ticks", ArchiveStatus.FAILED));
+        repository.save(manifest(recentlyFailed, "market_ticks", ArchiveStatus.FAILED));
+        // Force the IN_PROGRESS row's lease to look stale (last_attempt_at far in the past).
+        jdbc.update(
+                "UPDATE archive_manifests SET last_attempt_at = now() - interval '1 hour' WHERE trading_date = ?",
+                java.sql.Date.valueOf(oldest));
+        // Mark the FAILED row as attempted very recently (still within the backoff window) --
+        // a FAILED manifest with no recorded attempt yet (last_attempt_at IS NULL) is, by
+        // design, immediately eligible for its first claim attempt; only a FAILED manifest with
+        // a known recent attempt should wait out the backoff.
+        jdbc.update(
+                "UPDATE archive_manifests SET last_attempt_at = now(), promotion_attempts = 1 WHERE trading_date = ?",
+                java.sql.Date.valueOf(recentlyFailed));
 
-        List<ArchiveManifestEntity> pending = repository.findPendingRemotePromotion("market_ticks");
+        List<ArchiveManifestEntity> claimed = repository.claimPendingRemotePromotions("market_ticks", 5, 10, 30);
 
-        assertEquals(2, pending.size());
-        assertEquals(oldest, pending.get(0).tradingDate());
-        assertEquals(newest, pending.get(1).tradingDate());
+        assertEquals(2, claimed.size());
+        assertEquals(oldest, claimed.get(0).tradingDate());
+        assertEquals(newest, claimed.get(1).tradingDate());
+        assertEquals(ArchiveStatus.IN_PROGRESS, claimed.get(0).status());
+        assertEquals(ArchiveStatus.IN_PROGRESS, claimed.get(1).status());
     }
 
     @Test
-    void findPendingRemotePromotionIsScopedToTheRequestedTargetTable() {
+    void claimPendingRemotePromotionsIsScopedToTheRequestedTargetTable() {
         repository.save(manifest(LocalDate.of(2026, 1, 1), "market_ticks", ArchiveStatus.LOCAL_STAGED));
         repository.save(manifest(LocalDate.of(2026, 1, 1), "market_depth_snapshots", ArchiveStatus.LOCAL_STAGED));
 
-        List<ArchiveManifestEntity> pending = repository.findPendingRemotePromotion("market_ticks");
+        List<ArchiveManifestEntity> claimed = repository.claimPendingRemotePromotions("market_ticks", 5, 10, 30);
 
-        assertEquals(1, pending.size());
-        assertEquals("market_ticks", pending.get(0).targetTable());
+        assertEquals(1, claimed.size());
+        assertEquals("market_ticks", claimed.get(0).targetTable());
+    }
+
+    @Test
+    void claimPendingRemotePromotionsExcludesFailedManifestsWithinTheBackoffWindowButIncludesThemAfterwards() {
+        LocalDate day = LocalDate.of(2026, 1, 1);
+        repository.save(manifest(day, "market_ticks", ArchiveStatus.FAILED));
+        jdbc.update("UPDATE archive_manifests SET last_attempt_at = now(), promotion_attempts = 1 WHERE trading_date = ?",
+                java.sql.Date.valueOf(day));
+
+        assertEquals(0, repository.claimPendingRemotePromotions("market_ticks", 5, 10, 30).size());
+
+        jdbc.update("UPDATE archive_manifests SET last_attempt_at = now() - interval '1 hour' WHERE trading_date = ?",
+                java.sql.Date.valueOf(day));
+
+        List<ArchiveManifestEntity> claimed = repository.claimPendingRemotePromotions("market_ticks", 5, 10, 30);
+        assertEquals(1, claimed.size());
+    }
+
+    @Test
+    void claimPendingRemotePromotionsExcludesFailedManifestsThatExhaustedMaxAttempts() {
+        LocalDate day = LocalDate.of(2026, 1, 1);
+        repository.save(manifest(day, "market_ticks", ArchiveStatus.FAILED));
+        jdbc.update(
+                "UPDATE archive_manifests SET last_attempt_at = now() - interval '1 hour', promotion_attempts = 5 WHERE trading_date = ?",
+                java.sql.Date.valueOf(day));
+
+        assertEquals(0, repository.claimPendingRemotePromotions("market_ticks", 5, 10, 30).size());
     }
 
     private static ArchiveManifestEntity manifest(LocalDate tradingDate, String targetTable, ArchiveStatus status) {

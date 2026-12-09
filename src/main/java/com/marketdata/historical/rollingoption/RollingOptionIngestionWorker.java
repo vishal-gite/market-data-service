@@ -98,9 +98,25 @@ public class RollingOptionIngestionWorker implements Callable<RollingOptionInges
                 continue;
             }
 
+            // Part 5 / A2 fix: chunkId (and therefore the derived outbox logicalEventId) must be
+            // keyed by the stable logical series + window identity, not by job.jobId(). Keying by
+            // job previously meant that re-ingesting the SAME (strike, window) under a different
+            // job -- e.g. a resumed/re-triggered backfill -- produced a brand-new chunk/outbox
+            // row for observations that were already durably upserted, creating a duplicate
+            // archive event for logically identical data.
             UUID chunkId = UUID.nameUUIDFromBytes(
-                    (job.jobId() + "|" + strike + "|" + from + "|" + to)
+                    (rollingSeriesId + "|" + from + "|" + to)
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+            // Part 5 / A1 fix: rolling_option_observations.source_chunk_id is an immediate
+            // (non-deferrable) foreign key to rolling_option_chunk_executions.chunk_id. The parent
+            // audit row must exist before batchUpsertObservationsWithArchiveIntent can insert any
+            // child observation referencing this chunkId, otherwise a fresh job's first non-empty
+            // chunk fails with a FK violation. recordChunkAudit is an upsert keyed by chunk_id, so
+            // this placeholder RUNNING row is safely overwritten by the terminal SUCCESS/FAILED
+            // call below (including across retry attempts, which reuse the same chunkId).
+            repository.recordChunkAudit(chunkId, job.jobId(), strike, job.optionType().name(),
+                    from, to, 0, 0L, "RUNNING", null);
 
             long startNanos = System.nanoTime();
             Exception failure = null;

@@ -60,4 +60,20 @@ public class HypertableMaintenanceRepository {
         }
         return dropped;
     }
+
+    /**
+     * Part 5 / B1: every distinct trading date (in {@code zone}) that still has at least one row
+     * in {@code hypertableName} older than {@code cutoff}. Used by the retention gate to prove
+     * archival coverage for every date eligible to be dropped -- not just the single cutoff date
+     * -- before {@link #dropExpiredChunks} is ever invoked.
+     */
+    public List<java.time.LocalDate> findDistinctTradingDatesWithDataOlderThan(
+            String hypertableName, java.time.Instant cutoff, java.time.ZoneId zone) {
+        String sql = String.format(
+                "SELECT DISTINCT (time AT TIME ZONE '%s')::date AS trading_date FROM %s WHERE time < ? ORDER BY trading_date",
+                zone.getId(), hypertableName);
+        return jdbcTemplate.query(sql,
+                (rs, rowNum) -> rs.getDate("trading_date").toLocalDate(),
+                java.sql.Timestamp.from(cutoff));
+    }
 }

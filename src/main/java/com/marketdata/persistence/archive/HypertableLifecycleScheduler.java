@@ -1,5 +1,8 @@
 package com.marketdata.persistence.archive;
 
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.calendar.model.TradingSessionWindow;
+import com.marketdata.calendar.service.TradingCalendarService;
 import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.persistence.entity.ArchiveManifestEntity;
 import com.marketdata.persistence.entity.ArchiveStatus;
@@ -11,7 +14,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,11 +25,15 @@ public class HypertableLifecycleScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(HypertableLifecycleScheduler.class);
     private static final String TARGET_TABLE = "market_ticks";
+    private static final int MAX_PROMOTION_ATTEMPTS = 5;
+    private static final int STALE_IN_PROGRESS_MINUTES = 10;
+    private static final int FAILED_PROMOTION_BACKOFF_MINUTES = 30;
 
     private final ColdStorageArchiver coldStorageArchiver;
     private final HypertableMaintenanceRepository maintenanceRepository;
     private final ArchiveManifestRepository manifestRepository;
     private final Optional<RemoteArchivePromoter> remoteArchivePromoter;
+    private final TradingCalendarService tradingCalendarService;
     private final boolean remoteRetentionDropEnabled;
 
     public HypertableLifecycleScheduler(
@@ -32,12 +41,14 @@ public class HypertableLifecycleScheduler {
             HypertableMaintenanceRepository maintenanceRepository,
             ArchiveManifestRepository manifestRepository,
             Optional<RemoteArchivePromoter> remoteArchivePromoter,
+            TradingCalendarService tradingCalendarService,
             @Value("${marketdata.archive.enable-chunk-drop:false}") boolean remoteRetentionDropEnabled
     ) {
         this.coldStorageArchiver = coldStorageArchiver;
         this.maintenanceRepository = maintenanceRepository;
         this.manifestRepository = manifestRepository;
         this.remoteArchivePromoter = remoteArchivePromoter;
+        this.tradingCalendarService = tradingCalendarService;
         this.remoteRetentionDropEnabled = remoteRetentionDropEnabled;
     }
 
@@ -47,6 +58,26 @@ public class HypertableLifecycleScheduler {
     @Scheduled(cron = "0 0 17 * * MON-FRI", zone = "Asia/Kolkata")
     public void runEodStorageLifecycle() {
         LocalDate today = LocalDate.now(MarketTimeConstants.IST_ZONE_ID);
+
+        // Part 5 / B4 fix: the fixed MON-FRI cron alone cannot distinguish a genuine trading day
+        // from an exchange holiday that happens to fall on a weekday, nor can it know whether an
+        // extended/early-closure special session has actually finished. Consulting the real
+        // trading calendar here prevents fabricating an "EOD" archive for a non-trading day and
+        // prevents archiving before the actual session close boundary for that specific day.
+        TradingSessionWindow sessionWindow = tradingCalendarService.getSessionWindow(today, MarketSegment.NSE_FNO);
+        if (!sessionWindow.isTradingDay()) {
+            log.info("Skipping EOD Storage Lifecycle Maintenance for {}: not a trading day per the trading calendar.",
+                    today);
+            return;
+        }
+        LocalTime nowIst = LocalTime.now(MarketTimeConstants.IST_ZONE_ID);
+        if (nowIst.isBefore(sessionWindow.postCloseEnd())) {
+            log.info("Skipping EOD Storage Lifecycle Maintenance for {}: current time {} is before the session's "
+                            + "post-close boundary {} -- will retry on the next scheduled run.",
+                    today, nowIst, sessionWindow.postCloseEnd());
+            return;
+        }
+
         log.info("Starting EOD Storage Lifecycle Maintenance for trading day: {}", today);
 
         try {
@@ -72,17 +103,7 @@ public class HypertableLifecycleScheduler {
             }
 
             LocalDate retentionCutoffDate = today.minusDays(30);
-            Optional<ArchiveManifestEntity> verifiedCutoffManifest =
-                    manifestRepository.findVerifiedManifest(retentionCutoffDate, TARGET_TABLE);
-
-            if (verifiedCutoffManifest.isPresent() && isRemoteVerifiedArchive(verifiedCutoffManifest.get())) {
-                log.info("Verified remote archive confirmed for cutoff date {} (URI={}). Dropping chunks older than 30 days.",
-                        retentionCutoffDate, verifiedCutoffManifest.get().storageUri());
-                maintenanceRepository.dropExpiredChunks(TARGET_TABLE, "30 days");
-            } else {
-                log.warn("RETENTION HALTED: Refusing to drop '{}' chunks older than 30 days because cutoff date {} does NOT have a VERIFIED remote archive.",
-                        TARGET_TABLE, retentionCutoffDate);
-            }
+            runRetentionGate(retentionCutoffDate);
 
         } catch (Exception e) {
             log.error("EOD Storage Lifecycle Maintenance encountered an error", e);
@@ -90,11 +111,48 @@ public class HypertableLifecycleScheduler {
     }
 
     /**
+     * Part 5 / B1 fix: the previous gate only proved that a single manifest existed for the
+     * EXACT cutoff date, then dropped ALL chunks older than 30 days -- any other eligible
+     * trading date with a missing/unverified archive (a gap, a late-arriving correction, a
+     * promotion that failed silently) was dropped anyway with no coverage proof at all. This
+     * now enumerates every distinct trading date that still has data older than the cutoff and
+     * refuses to drop unless EVERY one of them has a verified remote archive.
+     */
+    private void runRetentionGate(LocalDate retentionCutoffDate) {
+        Instant cutoffInstant = retentionCutoffDate.atStartOfDay(MarketTimeConstants.IST_ZONE_ID).toInstant();
+        List<LocalDate> datesWithExpiredData = maintenanceRepository.findDistinctTradingDatesWithDataOlderThan(
+                TARGET_TABLE, cutoffInstant, MarketTimeConstants.IST_ZONE_ID);
+
+        if (datesWithExpiredData.isEmpty()) {
+            log.info("No '{}' chunks older than cutoff date {} exist; nothing to drop.", TARGET_TABLE, retentionCutoffDate);
+            return;
+        }
+
+        List<LocalDate> unverifiedDates = datesWithExpiredData.stream()
+                .filter(date -> manifestRepository.findVerifiedManifest(date, TARGET_TABLE)
+                        .filter(this::isRemoteVerifiedArchive)
+                        .isEmpty())
+                .toList();
+
+        if (unverifiedDates.isEmpty()) {
+            log.info("Verified remote archive confirmed for all {} eligible trading date(s) up to cutoff {}. "
+                            + "Dropping chunks older than 30 days.",
+                    datesWithExpiredData.size(), retentionCutoffDate);
+            maintenanceRepository.dropExpiredChunks(TARGET_TABLE, "30 days");
+        } else {
+            log.warn("RETENTION HALTED: Refusing to drop '{}' chunks older than 30 days because {} of {} eligible "
+                            + "trading date(s) lack a VERIFIED remote archive: {}",
+                    TARGET_TABLE, unverifiedDates.size(), datesWithExpiredData.size(), unverifiedDates);
+        }
+    }
+
+    /**
      * Promotes every manifest still awaiting a verified remote copy (status
-     * {@code LOCAL_STAGED} or {@code IN_PROGRESS}, oldest first). Each promotion is independent
-     * and isolated: a failure for one trading day's manifest is logged and does not prevent
-     * attempting the remaining ones, and never throws out of this method (so it never
-     * interrupts the rest of the scheduled EOD lifecycle run).
+     * {@code LOCAL_STAGED}, a stale {@code IN_PROGRESS}, or a {@code FAILED} manifest within its
+     * retry budget, oldest first). Each promotion is independent and isolated: a failure for one
+     * trading day's manifest is logged and does not prevent attempting the remaining ones, and
+     * never throws out of this method (so it never interrupts the rest of the scheduled EOD
+     * lifecycle run).
      */
     private void promotePendingRemoteArchives() {
         if (remoteArchivePromoter.isEmpty()) {
@@ -103,7 +161,8 @@ public class HypertableLifecycleScheduler {
             return;
         }
 
-        List<ArchiveManifestEntity> pending = manifestRepository.findPendingRemotePromotion(TARGET_TABLE);
+        List<ArchiveManifestEntity> pending = manifestRepository.claimPendingRemotePromotions(
+                TARGET_TABLE, MAX_PROMOTION_ATTEMPTS, STALE_IN_PROGRESS_MINUTES, FAILED_PROMOTION_BACKOFF_MINUTES);
         if (pending.isEmpty()) {
             return;
         }

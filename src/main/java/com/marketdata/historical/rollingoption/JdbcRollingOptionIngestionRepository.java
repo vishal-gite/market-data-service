@@ -204,6 +204,7 @@ public class JdbcRollingOptionIngestionRepository implements RollingOptionIngest
                 :observations, :durationMs, :status, :failureReason, now()
             )
             ON CONFLICT (chunk_id) DO UPDATE SET
+                job_id = EXCLUDED.job_id,
                 observations_received = EXCLUDED.observations_received,
                 execution_duration_ms = EXCLUDED.execution_duration_ms,
                 status = EXCLUDED.status,
@@ -247,7 +248,19 @@ public class JdbcRollingOptionIngestionRepository implements RollingOptionIngest
                     underlying_spot = EXCLUDED.underlying_spot,
                     implied_volatility = EXCLUDED.implied_volatility,
                     source_job_id = EXCLUDED.source_job_id,
-                    source_chunk_id = EXCLUDED.source_chunk_id
+                    source_chunk_id = EXCLUDED.source_chunk_id,
+                    revision = CASE WHEN (
+                        rolling_option_observations.open_price IS DISTINCT FROM EXCLUDED.open_price
+                        OR rolling_option_observations.high_price IS DISTINCT FROM EXCLUDED.high_price
+                        OR rolling_option_observations.low_price IS DISTINCT FROM EXCLUDED.low_price
+                        OR rolling_option_observations.close_price IS DISTINCT FROM EXCLUDED.close_price
+                        OR rolling_option_observations.volume IS DISTINCT FROM EXCLUDED.volume
+                        OR rolling_option_observations.open_interest IS DISTINCT FROM EXCLUDED.open_interest
+                        OR rolling_option_observations.actual_strike IS DISTINCT FROM EXCLUDED.actual_strike
+                        OR rolling_option_observations.underlying_spot IS DISTINCT FROM EXCLUDED.underlying_spot
+                        OR rolling_option_observations.implied_volatility
+                            IS DISTINCT FROM EXCLUDED.implied_volatility
+                    ) THEN rolling_option_observations.revision + 1 ELSE rolling_option_observations.revision END
             """;
             List<MapSqlParameterSource> batch = new ArrayList<>();
             for (RollingOptionObservation o : observations) {
@@ -282,11 +295,23 @@ public class JdbcRollingOptionIngestionRepository implements RollingOptionIngest
         }
 
         // Durable archival intent in the SAME transaction (Task 2.3/2.4's atomicity requirement,
-        // reapplied from Batch 2's R1.10 outbox precedent). logicalEventId is deterministic from
-        // (sourceChunkId, schemaVersion): retrying the same chunk upserts the same outbox row
-        // rather than creating a duplicate archive event.
+        // reapplied from Batch 2's R1.10 outbox precedent). Part 5 / A2 fix: logicalEventId is now
+        // derived from (sourceChunkId, schemaVersion, maxRevisionInChunk) rather than just
+        // (sourceChunkId, schemaVersion). revision only increments (see the upsert above) when an
+        // observation's actual value genuinely changed, so a true retry of identical data keeps
+        // the same logicalEventId -- ON CONFLICT DO NOTHING on the outbox remains a correct no-op
+        // -- while a genuine provider correction bumps revision, producing a NEW logicalEventId
+        // and therefore a NEW outbox row/archive event carrying the corrected values, instead of
+        // being silently dropped by the prior pure-identity key.
+        int maxRevision = 0;
+        if (observations != null && !observations.isEmpty()) {
+            Integer result = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(MAX(revision), 0) FROM rolling_option_observations WHERE source_chunk_id = :chunkId",
+                    new MapSqlParameterSource().addValue("chunkId", sourceChunkId), Integer.class);
+            maxRevision = result == null ? 0 : result;
+        }
         UUID logicalEventId = UUID.nameUUIDFromBytes(
-                (sourceChunkId + "|" + schemaVersion).getBytes(StandardCharsets.UTF_8));
+                (sourceChunkId + "|" + schemaVersion + "|" + maxRevision).getBytes(StandardCharsets.UTF_8));
         try {
             RollingOptionArchiveEvent event = new RollingOptionArchiveEvent(
                     logicalEventId, rollingSeriesId,
