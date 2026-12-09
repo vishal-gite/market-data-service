@@ -9,7 +9,7 @@ graph TB
     end
 
     subgraph "Service 1 — Market Broker Data Cluster (MBDC)"
-        S1[Market Broker Data Cluster (MBDC)<br/>Java 21 / Spring Boot]
+        S1[Market Broker Data Cluster<br/>Java 21 / Spring Boot]
     end
 
     subgraph "Service 2 — Market Analytics Service"
