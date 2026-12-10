@@ -156,6 +156,28 @@ class JdbcInstrumentContractSpecHistoryRepositoryPostgresTest {
     }
 
     @Test
+    void tokenOnlyChangeIsVisibleAtItsObservedBoundary() throws Exception {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        Instant changed = first.plusSeconds(3600);
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "1001", 250,
+                new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", first, "SYNC_1");
+        repository.appendIfChanged(canonicalInstrumentId, ProviderName.KITE, "1002", 250,
+                new BigDecimal("0.05"), ContractTradingStatus.ACTIVE, "INR", changed, "SYNC_2");
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new InstrumentContractSpecController(repository)).build();
+        var get = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                "/api/v1/reference-data/contract-specs/{canonicalId}", canonicalInstrumentId);
+        var before = mvc.perform(get.param("provider", "KITE").param("observedAsOf", first.toString()))
+                .andReturn().getResponse();
+        assertThat(before.getStatus()).isEqualTo(200);
+        assertThat(before.getContentAsString()).contains("\"providerInstrumentId\":\"1001\"")
+                .doesNotContain("effectiveTo");
+        var after = new InstrumentContractSpecController(repository).findObserved(canonicalInstrumentId, ProviderName.KITE, changed);
+        assertThat(after.getBody().providerInstrumentId()).isEqualTo("1002");
+        assertThat(after.getBody().recordVersion()).isEqualTo(2);
+    }
+
+    @Test
     void staleOutOfOrderObservationIsIgnored() {
         Instant first = Instant.parse("2026-01-02T00:00:00Z");
         Instant staleEarlier = Instant.parse("2026-01-01T00:00:00Z");

@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.1-R cross-service evidence
+
+- Preserve provider-token-only contract-specification changes and expose the recorded version through an authenticated observed-as-of read.
+
+
 This changelog begins at the point this documentation restructuring was
 performed. Prior history is preserved in `docs/archive/` as historical phase
 reports rather than retroactively reconstructed here.

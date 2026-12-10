@@ -1,5 +1,7 @@
 # Implementation Status
 
+Prompt 10.1-R applies a controlled exception from the development-freeze revision `b71d687e99ec9f610468795cbdced3d20a46358e`. Contract-specification history captures provider-token-only changes and provides a read-only observed-as-of endpoint. Existing Kafka contracts, database migrations and authentication are unchanged. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#16-reference-data-interfaces)
+
 **Last reconciled:** this documentation pass, against
 `docs/archive/service-1-phase5/EXECUTION_TRACKER.md` (the authoritative
 historical execution record) and direct source inspection. Status values:

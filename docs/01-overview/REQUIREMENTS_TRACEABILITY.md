@@ -1,5 +1,8 @@
 # Requirements Traceability Matrix
 
+Prompt 10.1-R extends FR-19 with observed contract-specification lookup and provider-token-only revision capture. The boundary is tested by `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest.tokenOnlyChangeIsVisibleAtItsObservedBoundary`. Observation provenance does not establish official effective time or consumer visibility.
+
+
 Maps each functional requirement to its implementing components, source
 locations, tests, and verification status. "Source" paths are relative to the
 repository root. This matrix favors the most architecturally significant

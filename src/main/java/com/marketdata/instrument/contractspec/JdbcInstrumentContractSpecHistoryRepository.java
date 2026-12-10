@@ -87,7 +87,8 @@ public class JdbcInstrumentContractSpecHistoryRepository implements InstrumentCo
                         canonicalInstrumentId, provider, observedAt, current.effectiveFrom());
                 return;
             }
-            boolean unchanged = Objects.equals(current.lotSize(), lotSize)
+            boolean unchanged = current.providerInstrumentId().equals(providerInstrumentId)
+                    && Objects.equals(current.lotSize(), lotSize)
                     && numericEquals(current.tickSize(), tickSize)
                     && current.tradingStatus() == tradingStatus
                     && Objects.equals(current.currency(), currency);

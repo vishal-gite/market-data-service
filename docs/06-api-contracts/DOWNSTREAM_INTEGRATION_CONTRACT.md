@@ -216,8 +216,13 @@ sandbox, see KI-52):
 - `GET/POST /api/v1/reference-data/corporate-actions`
 
 Instrument contract-spec history (effective-dated contract specs) is recorded
-internally (`InstrumentContractSpecHistoryRecorder`) but has **no REST endpoint**
-exposing it today — not yet an S2/S3-facing interface.
+through `InstrumentContractSpecHistoryRecorder`. QFAE can read the selected recorded version using
+`GET /api/v1/reference-data/contract-specs/{canonicalId}?provider=KITE&observedAsOf=<instant>`.
+The authenticated endpoint requires the provider and explicit observation boundary. It returns
+404 when no version matches. The response includes the recorded provider token, lot size, tick
+size, status, effective start, source observation and optional publication clocks, lineage and
+version. It omits the closing boundary because a later sync can set it. These are sync-observed
+facts. Exact exchange-effective expiry and historical consumer visibility require separate evidence.
 
 ## 17. Authentication
 
