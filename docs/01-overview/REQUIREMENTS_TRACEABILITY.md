@@ -1,5 +1,7 @@
 # Requirements Traceability Matrix
 
+Prompt 10.1-R2A validates consecutive late-candle correction lineage with CandleCorrectionEnginePostgresTest. The correction transaction holds a row lock from predecessor read through persistence and outbox intent. The wire schema and reference endpoint are unchanged.
+
 Prompt 10.1-R extends FR-19 with observed contract-specification lookup and provider-token-only revision capture. The boundary is tested by `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest.tokenOnlyChangeIsVisibleAtItsObservedBoundary`. Observation provenance does not establish official effective time or consumer visibility.
 
 

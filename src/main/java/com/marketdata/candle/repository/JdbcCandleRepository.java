@@ -353,13 +353,14 @@ public class JdbcCandleRepository implements CandleRepository {
     }
 
     @Override
-    public Optional<CandleBar> findByTokenAndBucket(long instrumentToken, Instant bucket, TimeFrame timeFrame) {
+    public Optional<CandleBar> findForCorrection(long instrumentToken, Instant bucket, TimeFrame timeFrame) {
         TimeFrame tf = timeFrame != null ? timeFrame : TimeFrame.ONE_MINUTE;
         String sql = """
             SELECT * FROM market_candles_1m
             WHERE instrument_token = :token
               AND bucket = :bucket
               AND timeframe = :tf
+            FOR UPDATE
         """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("token", instrumentToken)

@@ -30,7 +30,8 @@ public interface CandleRepository {
         upsert(candle);
     }
 
-    Optional<CandleBar> findByTokenAndBucket(long instrumentToken, Instant bucket, TimeFrame timeFrame);
+    /** Locks the persisted predecessor for the lifetime of the caller's correction transaction. */
+    Optional<CandleBar> findForCorrection(long instrumentToken, Instant bucket, TimeFrame timeFrame);
     List<CandleBar> findHistoricalRange(long instrumentToken, Instant from, Instant to, TimeFrame timeFrame);
     void saveCorrection(CandleCorrectionRecord correctionRecord);
 

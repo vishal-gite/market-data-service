@@ -1,6 +1,8 @@
 package com.marketdata.candle.correction;
 
 import com.marketdata.candle.model.CandleKey;
+import com.marketdata.candle.model.CandleCorrectionRecord;
+import com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.candle.repository.JdbcCandleRepository;
@@ -11,7 +13,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.opentest4j.TestAbortedException;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,51 +20,58 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.DockerClientFactory;
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.awaitility.Awaitility.await;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 class CandleCorrectionEnginePostgresTest {
 
-    private static PostgreSQLContainer<?> postgres;
+    private static EmbeddedPostgres postgres;
 
     private JdbcTemplate jdbc;
     private CandleRepository repository;
     private CandleCorrectionEngine transactionalEngine;
+    private CandleIntegrityValidator validator;
+    private CandleCorrectionOutboxRepository outboxRepository;
 
     @BeforeAll
-    static void startPostgres() {
-        if (!DockerClientFactory.instance().isDockerAvailable()) {
-            throw new TestAbortedException("Candle correction integration test requires an available Docker daemon");
-        }
-        postgres = new PostgreSQLContainer<>("postgres:16-alpine");
-        postgres.start();
+    static void startPostgres() throws java.io.IOException {
+        postgres = EmbeddedPostgres.builder().start();
     }
 
     @AfterAll
-    static void stopPostgres() {
+    static void stopPostgres() throws java.io.IOException {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     @BeforeEach
     void setUp() {
-        DataSource dataSource = new org.springframework.jdbc.datasource.DriverManagerDataSource(
-                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()
-        );
+        DataSource dataSource = postgres.getPostgresDatabase();
         jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("""
-                CREATE TABLE market_candles_1m (
+                CREATE TABLE IF NOT EXISTS market_candles_1m (
                     bucket TIMESTAMPTZ NOT NULL,
                     instrument_token BIGINT NOT NULL,
                     timeframe TEXT NOT NULL,
@@ -85,7 +93,7 @@ class CandleCorrectionEnginePostgresTest {
                 )
                 """);
         jdbc.execute("""
-                CREATE TABLE candle_corrections (
+                CREATE TABLE IF NOT EXISTS candle_corrections (
                     id UUID PRIMARY KEY,
                     instrument_token BIGINT NOT NULL,
                     bucket_start TIMESTAMPTZ NOT NULL,
@@ -96,6 +104,7 @@ class CandleCorrectionEnginePostgresTest {
                     applied_at TIMESTAMPTZ NOT NULL
                 )
                 """);
+        jdbc.execute("TRUNCATE candle_corrections, market_candles_1m");
         jdbc.update("""
                 INSERT INTO market_candles_1m (
                     bucket, instrument_token, timeframe, open_price, high_price, low_price,
@@ -111,10 +120,9 @@ class CandleCorrectionEnginePostgresTest {
                 new com.marketdata.instrument.canonical.LiveMarketDataProvider(),
                 mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class)
         ));
-        CandleIntegrityValidator validator = mock(CandleIntegrityValidator.class);
+        validator = mock(CandleIntegrityValidator.class);
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
-        com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository outboxRepository =
-                mock(com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository.class);
+        outboxRepository = mock(CandleCorrectionOutboxRepository.class);
         CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
         ProxyFactory proxyFactory = new ProxyFactory(engine);
         proxyFactory.setProxyTargetClass(true);
@@ -144,5 +152,55 @@ class CandleCorrectionEnginePostgresTest {
                 "SELECT high_price FROM market_candles_1m WHERE instrument_token = 501", BigDecimal.class
         );
         assertEquals(0, unchangedHigh.compareTo(BigDecimal.TEN));
+    }
+    @Test
+    void concurrentCorrectionsUseTheCommittedPredecessor() throws Exception {
+        Instant bucket = Instant.parse("2026-11-11T06:59:00Z");
+        CandleKey key = new CandleKey(501, bucket, TimeFrame.ONE_MINUTE);
+        CountDownLatch firstRead = new CountDownLatch(1);
+        CountDownLatch allowFirstWrite = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            if (first.getAndSet(false)) {
+                firstRead.countDown();
+                assertTrue(allowFirstWrite.await(15, TimeUnit.SECONDS));
+            }
+            return null;
+        }).when(validator).validateOrThrow(any());
+
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var increase = workers.submit(() -> transactionalEngine.handleLateArrivingTick(tick(bucket, "12"), key));
+            try {
+                assertTrue(firstRead.await(10, TimeUnit.SECONDS));
+                var decrease = workers.submit(() -> transactionalEngine.handleLateArrivingTick(tick(bucket, "8"), key));
+                await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND pid <> pg_backend_pid()
+                            AND wait_event_type = 'Lock' AND query LIKE '%market_candles_1m%')
+                        """, Boolean.class));
+                allowFirstWrite.countDown();
+                var high = increase.get(10, TimeUnit.SECONDS).orElseThrow();
+                var low = decrease.get(10, TimeUnit.SECONDS).orElseThrow();
+                assertEquals(0, low.high().compareTo(high.high()));
+                assertEquals(0, low.low().compareTo(new BigDecimal("8")));
+                assertEquals(12, low.tickCount());
+
+                var records = org.mockito.ArgumentCaptor.forClass(CandleCorrectionRecord.class);
+                verify(outboxRepository, times(2)).insertPending(records.capture());
+                var predecessor = records.getAllValues().getFirst();
+                var successor = records.getAllValues().getLast();
+                assertEquals(1, predecessor.correctionSequence());
+                assertEquals(2, successor.correctionSequence());
+                assertEquals(0, predecessor.correctedCandle().high().compareTo(successor.originalCandle().high()));
+                assertEquals(predecessor.correctedCandle().tickCount(), successor.originalCandle().tickCount());
+            } finally {
+                allowFirstWrite.countDown();
+            }
+        }
+    }
+
+    private static NormalizedTick tick(Instant bucket, String price) {
+        return NormalizedTick.withoutDepth(501, bucket.plusSeconds(30), new BigDecimal(price), null, null,
+                null, null, null, null, bucket.plusSeconds(30), TimestampSource.EXCHANGE_WIRE);
     }
 }

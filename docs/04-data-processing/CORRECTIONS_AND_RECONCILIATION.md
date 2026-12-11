@@ -1,5 +1,7 @@
 # Corrections and Reconciliation
 
+A correction transaction locks the persisted candle row before deriving its next values. Concurrent late ticks for the same token, timeframe and bucket therefore compose against the committed predecessor. The incremented correction sequence, before/after record and outbox intent remain in the same transaction. Delivery across topics and after outbox retry can arrive out of order.
+
 This document describes the end-to-end subsystem that turns a late-arriving
 exchange tick into a durably-published correction event, propagates that
 correction into the historical Iceberg data lake, and reconciles the affected

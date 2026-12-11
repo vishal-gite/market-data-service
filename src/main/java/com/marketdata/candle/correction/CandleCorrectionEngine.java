@@ -44,7 +44,7 @@ public class CandleCorrectionEngine implements LateTickHandler {
         log.warn("LATE TICK ARRIVAL: Token: {} arrived at {} for closed bucket: {}",
                 tick.instrumentToken(), tick.exchangeTimestamp(), closedKey.bucketStartTime());
 
-        Optional<CandleBar> existingCandleOpt = candleRepository.findByTokenAndBucket(
+        Optional<CandleBar> existingCandleOpt = candleRepository.findForCorrection(
                 closedKey.instrumentToken(), closedKey.bucketStartTime(), closedKey.timeFrame()
         );
 

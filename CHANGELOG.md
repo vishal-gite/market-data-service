@@ -1,5 +1,9 @@
 # Changelog
 
+## Candle correction lineage
+
+- Lock the affected candle row before deriving a late-tick correction. Concurrent corrections now preserve the committed predecessor, ordinal and outbox intent in one transaction. The published schema is unchanged.
+
 ## Prompt 10.1-R cross-service evidence
 
 - Preserve provider-token-only contract-specification changes and expose the recorded version through an authenticated observed-as-of read.

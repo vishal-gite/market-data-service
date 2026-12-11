@@ -48,7 +48,7 @@ class CandleCorrectionEngineTest {
                 new BigDecimal("22000.00"), new BigDecimal("22001.00"), new BigDecimal("21999.00"),
                 new BigDecimal("22000.50"), 100L, 15L, 10, true, false, bucketStart.plusSeconds(60)
         );
-        when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
+        when(repository.findForCorrection(501, bucketStart, TimeFrame.ONE_MINUTE))
                 .thenReturn(Optional.of(old));
         when(repository.applyCorrection(any())).thenReturn(1);
         NormalizedTick tick = NormalizedTick.withoutDepth(
@@ -88,7 +88,7 @@ class CandleCorrectionEngineTest {
                 new BigDecimal("22000.00"), new BigDecimal("22001.00"), new BigDecimal("21999.00"),
                 new BigDecimal("22000.50"), 100L, 15L, 10, true, false, bucketStart.plusSeconds(60)
         );
-        when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
+        when(repository.findForCorrection(501, bucketStart, TimeFrame.ONE_MINUTE))
                 .thenReturn(Optional.of(old));
         // Simulates a candle that has already been corrected twice before: the repository's
         // atomic UPDATE ... RETURNING correction_sequence reports the real new ordinal, which
@@ -124,7 +124,7 @@ class CandleCorrectionEngineTest {
                 BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN, BigDecimal.TEN,
                 100L, 15L, 10, true, false, bucketStart.plusSeconds(60)
         );
-        when(repository.findByTokenAndBucket(501, bucketStart, TimeFrame.ONE_MINUTE))
+        when(repository.findForCorrection(501, bucketStart, TimeFrame.ONE_MINUTE))
                 .thenReturn(Optional.of(old));
         doThrow(new IllegalStateException("injected candle write failure")).when(repository).applyCorrection(any());
         PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
