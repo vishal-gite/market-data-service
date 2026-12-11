@@ -3,6 +3,15 @@ package com.marketdata.candle.correction;
 import com.marketdata.candle.model.CandleKey;
 import com.marketdata.candle.model.CandleCorrectionRecord;
 import com.marketdata.candle.correction.outbox.JdbcCandleCorrectionOutboxRepository;
+import com.marketdata.candle.correction.outbox.CandleCorrectionEvidenceController;
+import com.marketdata.calendar.controller.VerifiedSessionController;
+import com.marketdata.calendar.model.MarketSegment;
+import com.marketdata.instrument.canonical.LiveMarketDataProvider;
+import com.marketdata.instrument.canonical.ProviderName;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.marketdata.candle.model.TimeFrame;
@@ -61,6 +70,8 @@ class CandleCorrectionEnginePostgresTest {
         postgres = EmbeddedPostgres.builder().start();
         new JdbcTemplate(postgres.getPostgresDatabase()).execute(java.nio.file.Files.readString(
                 java.nio.file.Path.of("src/main/resources/db/migration/V25__candle_correction_outbox.sql")));
+        new JdbcTemplate(postgres.getPostgresDatabase()).execute(java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/db/migration/V44__verified_trading_session_evidence.sql")));
     }
 
     @AfterAll
@@ -158,6 +169,77 @@ class CandleCorrectionEnginePostgresTest {
         );
         assertEquals(0, unchangedHigh.compareTo(BigDecimal.TEN));
     }
+    @Test
+    void evidenceReturnsOnlyAnIdentityQualifiedContiguousCommittedPrefix() {
+        Instant bucket = Instant.parse("2026-11-11T06:59:00Z");
+        var canonical = UUID.randomUUID();
+        jdbc.update("UPDATE market_candles_1m SET data_source='LIVE', canonical_instrument_id=?", canonical);
+        var key = new CandleKey(501, bucket, TimeFrame.ONE_MINUTE);
+        transactionalEngine.handleLateArrivingTick(tick(bucket, "12"), key).orElseThrow();
+        transactionalEngine.handleLateArrivingTick(tick(bucket, "13"), key).orElseThrow();
+        var repository = new JdbcCandleCorrectionOutboxRepository(
+                new NamedParameterJdbcTemplate(postgres.getPostgresDatabase()), wire);
+        var anchor = jdbc.queryForObject("""
+                SELECT correction_id FROM candle_correction_outbox
+                WHERE payload ->> 'correctionSequence' = '2'
+                """, UUID.class);
+        repository.markPublished(anchor);
+
+        var api = new CandleCorrectionEvidenceController(jdbc, wire, new LiveMarketDataProvider());
+        Instant known = Instant.now();
+        var query = new CandleCorrectionEvidenceController.Request(canonical, ProviderName.KITE, 501L, TimeFrame.ONE_MINUTE,
+                bucket, bucket.plusSeconds(60), 0, 2, anchor, known);
+        var response = api.read(query);
+        assertEquals("COMPLETE", response.status());
+        assertEquals(2, response.revisions().size());
+        assertEquals(1, response.revisions().getFirst().payload().path("correctionSequence").asInt());
+        assertEquals(0, response.revisions().getFirst().payload().path("originalCandle").path("high").decimalValue().compareTo(BigDecimal.TEN));
+        assertTrue(response.revisions().getLast().publishedAt() != null);
+        assertEquals("UNAVAILABLE", api.read(new CandleCorrectionEvidenceController.Request(UUID.randomUUID(),
+                ProviderName.KITE, 501L, TimeFrame.ONE_MINUTE, bucket, bucket.plusSeconds(60), 0, 2, anchor, known)).status());
+        assertEquals("UNAVAILABLE", api.read(new CandleCorrectionEvidenceController.Request(canonical,
+                ProviderName.KITE, 501L, TimeFrame.ONE_MINUTE, bucket, bucket.plusSeconds(60), 0, 2, anchor, bucket)).status());
+        jdbc.update("""
+                UPDATE candle_correction_outbox SET payload = payload - 'recoveryCanonicalId'
+                WHERE payload ->> 'correctionSequence' = '1'
+                """); // Simulates an older row without a persisted identity.
+        assertEquals("UNAVAILABLE", api.read(query).status());
+    }
+
+    @Test
+    void previousSessionRequiresObservedClosedDaysAndRetainsPriorRevision() {
+        var calendar = new VerifiedSessionController(jdbc);
+        var fri = LocalDate.parse("2026-08-07");
+        var monday = fri.plusDays(3);
+        var segment = MarketSegment.NSE_FNO;
+        jdbc.update("TRUNCATE verified_trading_session_evidence");
+        var fridayStart = fri.atTime(3, 45).toInstant(ZoneOffset.UTC);
+        var mondayStart = monday.atTime(3, 45).toInstant(ZoneOffset.UTC);
+        calendar.record(segment, List.of(
+                new VerifiedSessionController.ImportDay(fri, VerifiedSessionController.Type.REGULAR,
+                        fridayStart, fridayStart.plusSeconds(22500), "controlled evidence", null),
+                new VerifiedSessionController.ImportDay(monday, VerifiedSessionController.Type.SPECIAL,
+                        mondayStart, mondayStart.plusSeconds(3600), "controlled special session", null)));
+        var unavailable = calendar.resolve(segment, monday, Instant.now(), 2);
+        assertEquals("UNAVAILABLE", unavailable.status());
+        calendar.record(segment, List.of(
+                new VerifiedSessionController.ImportDay(fri.plusDays(1), VerifiedSessionController.Type.CLOSED,
+                        null, null, "controlled closure", null),
+                new VerifiedSessionController.ImportDay(fri.plusDays(2), VerifiedSessionController.Type.CLOSED,
+                        null, null, "controlled closure", null)));
+        var earlier = Instant.now();
+        var verified = calendar.resolve(segment, monday, earlier, 2);
+        assertEquals("COMPLETE", verified.status());
+        assertEquals(List.of(fri, monday), verified.sessions().stream().map(VerifiedSessionController.Day::date).toList());
+        assertEquals(4, verified.coveredDays().size());
+        calendar.record(segment, List.of(new VerifiedSessionController.ImportDay(monday, VerifiedSessionController.Type.SPECIAL,
+                mondayStart, mondayStart.plusSeconds(1800), "controlled early closure revision", null)));
+        var revised = calendar.resolve(segment, monday, Instant.now(), 2);
+        assertEquals(mondayStart.plusSeconds(1800), revised.sessions().getLast().end());
+        assertEquals(verified.sessions(), calendar.resolve(segment, monday, earlier, 2).sessions());
+        assertEquals("UNAVAILABLE", calendar.resolve(MarketSegment.NSE_EQUITY, monday, Instant.now(), 2).status());
+    }
+
     @Test
     void concurrentCorrectionsUseTheCommittedPredecessor() throws Exception {
         Instant bucket = Instant.parse("2026-11-11T06:59:00Z");

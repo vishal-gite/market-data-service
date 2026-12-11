@@ -372,6 +372,19 @@ public class JdbcCandleRepository implements CandleRepository {
     }
 
     @Override
+    public Optional<UUID> liveCorrectionIdentity(CandleBar candle) {
+        var params = new MapSqlParameterSource()
+                .addValue("token", candle.instrumentToken())
+                .addValue("bucket", candle.bucketStartTime().atOffset(java.time.ZoneOffset.UTC))
+                .addValue("frame", candle.timeFrame().getCode());
+        return jdbcTemplate.query("""
+                SELECT canonical_instrument_id FROM market_candles_1m
+                WHERE instrument_token = :token AND bucket = :bucket AND timeframe = :frame
+                  AND data_source = 'LIVE' AND canonical_instrument_id IS NOT NULL
+                """, params, (rs, row) -> rs.getObject(1, UUID.class)).stream().findFirst();
+    }
+
+    @Override
     public List<CandleBar> findHistoricalRange(long instrumentToken, Instant from, Instant to, TimeFrame timeFrame) {
         TimeFrame tf = timeFrame != null ? timeFrame : TimeFrame.ONE_MINUTE;
         String sql = """

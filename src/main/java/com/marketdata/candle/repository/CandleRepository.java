@@ -32,6 +32,7 @@ public interface CandleRepository {
 
     /** Locks the persisted predecessor for the lifetime of the caller's correction transaction. */
     Optional<CandleBar> findForCorrection(long instrumentToken, Instant bucket, TimeFrame timeFrame);
+    default Optional<java.util.UUID> liveCorrectionIdentity(CandleBar candle) { return Optional.empty(); }
     List<CandleBar> findHistoricalRange(long instrumentToken, Instant from, Instant to, TimeFrame timeFrame);
     void saveCorrection(CandleCorrectionRecord correctionRecord);
 

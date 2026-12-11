@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.1-F1 temporal evidence
+
+- Expose bounded, identity-qualified candle correction prefixes using retained transactional outbox before/after images. Keep the normal correction event schema and publication path.
+- Record verified trading sessions and explicitly closed dates as append-only evidence. Resolve predecessor windows under a recorded-time bound without using the legacy holiday fallback.
+
 ## Prompt 10.1-R2C reference handoff
 
 - Add an authenticated bounded contract-specification lookup for one provider and one observed-as-of boundary. The existing single-contract API and its response schema remain compatible.

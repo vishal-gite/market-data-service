@@ -4,6 +4,7 @@ Task-oriented navigation map. Paths are relative to the repository root.
 
 | To... | Inspect |
 |---|---|
+| Trace verified temporal evidence | `CandleCorrectionEvidenceController`, `VerifiedSessionController`, and the [consumer contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#candle-and-calendar-evidence) |
 | Trace observed contract-spec revisions | `src/main/java/com/marketdata/instrument/contractspec/`, [downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#16-reference-data-interfaces), and `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest` for bounded provider batches and the point-in-time read |
 | Modify Kite authentication/session handling | `src/main/java/com/marketdata/connectivity/**` (Kite client/auth classes), `src/main/java/com/marketdata/auth/**` |
 | Modify Dhan or Angel One live/historical integration | `src/main/java/com/marketdata/connectivity/**` (provider-specific packages/classes); see [`../03-data-providers/`](../03-data-providers/) for current capability status first |

@@ -1,5 +1,7 @@
 # Migration History — Service 1 (Market Broker Data Cluster, MBDC; formerly Market Data Service)
 
+V44 adds verified trading session evidence with a segment/date/recorded-time lookup. Candle recovery extends V25 JSON payloads without changing applied migrations.
+
 > Chronological list of every Flyway migration found under
 > [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration) (V1 through V43 — the full
 > set present in the repository). Purpose is derived from the SQL content/header comments of each file; see

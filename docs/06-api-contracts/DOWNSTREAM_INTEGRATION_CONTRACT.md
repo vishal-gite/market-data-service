@@ -1,6 +1,14 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
-QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The calendar schedule response describes the recorded session for a date and does not attest when a historical consumer knew it. REST reads do not replace Kafka candle correction lineage or establish provider quote retractions.
+QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The legacy calendar schedule remains operational guidance. The evidence APIs below provide bounded qualification for analytical replay.
+
+### Candle and calendar evidence
+
+`POST /api/v1/historical/candle-correction-evidence` takes the canonical UUID, live provider and numeric token, timeframe enum, exact bucket bounds, first/last sequence, last correction UUID and `knownBy`. It returns `COMPLETE` only for a contiguous, identity-qualified prefix of up to 32 revisions. A first sequence of zero uses the actual before image of correction one. No original Kafka position is reported. Recorded and publication timestamps describe the outbox. Legacy payloads without persisted identity, unavailable rows, missing sequences and identity conflicts return `UNAVAILABLE`.
+
+`POST /api/v1/calendar/evidence/{segment}` records up to 64 verified `REGULAR`, `SPECIAL` or `CLOSED` dates with a source reference, exact session bounds and optional publication instant. The server assigns its own recorded time. `GET /api/v1/calendar/evidence/{segment}/sessions?endDate=...&knownBy=...&count=...` scans at most 64 consecutive explicitly recorded calendar dates and returns up to 32 ordered trading sessions and their supporting closed dates. A coverage gap returns `UNAVAILABLE`. These routes use the existing service-token authentication. Only authorized reference-data operators should import checked exchange or equivalent evidence.
+
+The [2026 NSE F&O holiday circular](https://nsearchives.nseindia.com/content/circulars/FAOP71777.pdf) and [2026 NSE Capital Market holiday circular](https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf) establish published holiday evidence. Session times and amendments require verification before import. The default calendar and these circulars alone do not supply a complete verified 2026 timeline.
 
 For CANDLE_CORRECTED, correctionSequence is the persisted bucket ordinal. Concurrent late-tick corrections derive their before/after values under the same row lock as the mutation. Redelivery uses the original correction identity. A consumer must tolerate out-of-order delivery and withhold replacement while its predecessor is missing. Normalized quote snapshots carry no correction or retraction operation.
 

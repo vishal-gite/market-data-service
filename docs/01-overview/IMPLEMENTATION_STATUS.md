@@ -1,5 +1,7 @@
 # Implementation Status
 
+Prompt 10.1-F1 records recoverable live candle identity with new V25 outbox payloads and reads verified prefixes from the audit/outbox transaction. V44 adds separately imported calendar evidence and historical session selection. Existing fallback schedules remain available for their operational callers. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#candle-and-calendar-evidence)
+
 Prompt 10.1-R2C extends the controlled correctness exception with the bounded authenticated contract-specification API. It reuses recorded specification history and requires no migration or Kafka contract change. The lean request path supports one provider, one observation boundary and up to 128 canonical IDs, including the QFAE 84- and 128-contract fixtures. The production Spring context now selects the constructors that wire the existing research lineage, recovery, mapping and snapshot dependencies. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#16-reference-data-interfaces)
 
 Prompt 10.1-R2B fixes deterministic archive claim return ordering and PostgreSQL coverage timestamp binding. Canonical identity, coverage, and dataset manifest integration fixtures now run the relevant applied migrations in separate disposable schemas. The candle test covers actual V25 outbox persistence and rollback.

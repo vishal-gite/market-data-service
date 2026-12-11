@@ -107,7 +107,9 @@ public class CandleCorrectionEngine implements LateTickHandler {
         // after commit always leaves a recoverable row for
         // CandleCorrectionOutboxDispatcher to find and publish, even if this
         // process never gets a chance to attempt the publish itself.
-        outboxRepository.insertPending(record);
+        var canonical = candleRepository.liveCorrectionIdentity(old);
+        if (canonical.isPresent()) outboxRepository.insertPending(record, canonical.get());
+        else outboxRepository.insertPending(record);
 
         // Published inside the active transaction; Spring dispatches this to
         // @TransactionalEventListener(AFTER_COMMIT) subscribers (see

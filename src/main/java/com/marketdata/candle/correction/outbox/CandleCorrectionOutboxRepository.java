@@ -25,6 +25,9 @@ public interface CandleCorrectionOutboxRepository {
      */
     void insertPending(CandleCorrectionRecord record);
 
+    /** Includes the canonical identity of the locked live predecessor in its durable recovery evidence. */
+    void insertPending(CandleCorrectionRecord record, UUID canonicalId);
+
     /**
      * Atomically claims up to {@code limit} not-yet-published rows (oldest first),
      * moving them from {@code PENDING} to {@code DISPATCHING} so a concurrent sweep

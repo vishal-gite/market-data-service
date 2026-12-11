@@ -44,7 +44,9 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
         this.objectMapper = objectMapper;
         this.rowMapper = (ResultSet rs, int rowNum) -> {
             try {
-                CandleCorrectionRecord payload = objectMapper.readValue(rs.getString("payload"), CandleCorrectionRecord.class);
+                CandleCorrectionRecord payload = objectMapper.readerFor(CandleCorrectionRecord.class)
+                        .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                        .readValue(rs.getString("payload"));
                 return new CandleCorrectionOutboxEntry(
                         UUID.fromString(rs.getString("correction_id")),
                         payload,
@@ -60,9 +62,20 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
     @Override
     @Transactional
     public void insertPending(CandleCorrectionRecord record) {
+        insertPending(record, null);
+    }
+
+    @Override
+    @Transactional
+    public void insertPending(CandleCorrectionRecord record, UUID canonicalId) {
         String payloadJson;
         try {
-            payloadJson = objectMapper.writeValueAsString(record);
+            com.fasterxml.jackson.databind.node.ObjectNode payload = objectMapper.valueToTree(record);
+            if (canonicalId != null) {
+                payload.put("recoveryCanonicalId", canonicalId.toString());
+                payload.put("recoveryProvider", new com.marketdata.instrument.canonical.LiveMarketDataProvider().current().name());
+            }
+            payloadJson = objectMapper.writeValueAsString(payload);
         } catch (Exception e) {
             // A failure to serialize the record itself (not a publish/IO failure) means we
             // cannot durably record publish intent at all -- surfacing this prevents the

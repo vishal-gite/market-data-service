@@ -241,8 +241,8 @@ class CanonicalInstrumentMappingServiceImplTest {
         CanonicalInstrumentAttributes optionA = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(22000), OptionType.CE);
         CanonicalInstrumentAttributes optionB = niftyOption(LocalDate.of(2024, 12, 26), BigDecimal.valueOf(23000), OptionType.CE);
 
-        Instant rangeStart = Instant.now();
         MappingRegistrationResult first = service.registerMapping(request(ProviderName.KITE, "55555", optionA));
+        Instant rangeStart = first.mapping().effectiveFrom();
         Thread.sleep(5);
         MappingRegistrationResult middle = service.registerMapping(request(ProviderName.KITE, "55555", optionB));
         Thread.sleep(5);
