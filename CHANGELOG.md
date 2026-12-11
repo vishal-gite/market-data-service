@@ -1,5 +1,9 @@
 # Changelog
 
+## Repository correctness and correction durability
+
+- Return archive promotion claims in deterministic trading-date and manifest-ID order. Bind coverage endpoints as timezone-aware JDBC values. Exercise canonical, coverage and dataset-manifest migrations in isolated PostgreSQL schemas and verify the durable candle correction outbox in the transaction fixture.
+
 ## Candle correction lineage
 
 - Lock the affected candle row before deriving a late-tick correction. Concurrent corrections now preserve the committed predecessor, ordinal and outbox intent in one transaction. The published schema is unchanged.

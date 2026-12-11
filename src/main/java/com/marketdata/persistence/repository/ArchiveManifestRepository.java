@@ -108,6 +108,7 @@ public class ArchiveManifestRepository {
     public List<ArchiveManifestEntity> claimPendingRemotePromotions(
             String targetTable, int maxAttempts, int staleInProgressMinutes, int failedBackoffMinutes) {
         String sql = """
+            WITH claimed AS (
             UPDATE archive_manifests
             SET status = 'IN_PROGRESS',
                 promotion_attempts = promotion_attempts + 1,
@@ -127,6 +128,8 @@ public class ArchiveManifestRepository {
                 FOR UPDATE SKIP LOCKED
             )
             RETURNING *
+            )
+            SELECT * FROM claimed ORDER BY trading_date, manifest_id
         """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("table", targetTable)

@@ -2,7 +2,9 @@ package com.marketdata.candle.correction;
 
 import com.marketdata.candle.model.CandleKey;
 import com.marketdata.candle.model.CandleCorrectionRecord;
-import com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository;
+import com.marketdata.candle.correction.outbox.JdbcCandleCorrectionOutboxRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.marketdata.candle.model.TimeFrame;
 import com.marketdata.candle.repository.CandleRepository;
 import com.marketdata.candle.repository.JdbcCandleRepository;
@@ -39,8 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
@@ -52,11 +52,15 @@ class CandleCorrectionEnginePostgresTest {
     private CandleRepository repository;
     private CandleCorrectionEngine transactionalEngine;
     private CandleIntegrityValidator validator;
-    private CandleCorrectionOutboxRepository outboxRepository;
+    private ApplicationEventPublisher eventPublisher;
+    private final ObjectMapper wire = new ObjectMapper().findAndRegisterModules()
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     @BeforeAll
     static void startPostgres() throws java.io.IOException {
         postgres = EmbeddedPostgres.builder().start();
+        new JdbcTemplate(postgres.getPostgresDatabase()).execute(java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/db/migration/V25__candle_correction_outbox.sql")));
     }
 
     @AfterAll
@@ -104,7 +108,7 @@ class CandleCorrectionEnginePostgresTest {
                     applied_at TIMESTAMPTZ NOT NULL
                 )
                 """);
-        jdbc.execute("TRUNCATE candle_corrections, market_candles_1m");
+        jdbc.execute("TRUNCATE candle_corrections, market_candles_1m, candle_correction_outbox");
         jdbc.update("""
                 INSERT INTO market_candles_1m (
                     bucket, instrument_token, timeframe, open_price, high_price, low_price,
@@ -121,8 +125,8 @@ class CandleCorrectionEnginePostgresTest {
                 mock(com.marketdata.candle.metrics.CandleMetricsRecorder.class)
         ));
         validator = mock(CandleIntegrityValidator.class);
-        ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
-        outboxRepository = mock(CandleCorrectionOutboxRepository.class);
+        eventPublisher = mock(ApplicationEventPublisher.class);
+        var outboxRepository = new JdbcCandleCorrectionOutboxRepository(new NamedParameterJdbcTemplate(dataSource), wire);
         CandleCorrectionEngine engine = new CandleCorrectionEngine(repository, validator, eventPublisher, outboxRepository);
         ProxyFactory proxyFactory = new ProxyFactory(engine);
         proxyFactory.setProxyTargetClass(true);
@@ -134,7 +138,7 @@ class CandleCorrectionEnginePostgresTest {
     }
 
     @Test
-    void auditInsertRollsBackWhenCandleUpdateFails() {
+    void candleAuditAndOutboxRollbackAfterTheLastWrite() {
         Instant bucket = Instant.parse("2026-11-11T06:59:00Z");
         CandleKey key = new CandleKey(501, bucket, TimeFrame.ONE_MINUTE);
         NormalizedTick tick = NormalizedTick.withoutDepth(
@@ -142,12 +146,13 @@ class CandleCorrectionEnginePostgresTest {
                 null, null, null, null, null, null,
                 bucket.plusSeconds(30), TimestampSource.EXCHANGE_WIRE
         );
-        doThrow(new IllegalStateException("injected candle update failure"))
-                .when(repository).applyCorrection(org.mockito.ArgumentMatchers.any());
+        doThrow(new IllegalStateException("injected failure after durable intent was written"))
+                .when(eventPublisher).publishEvent(any(CandleCorrectionRecord.class));
 
         assertThrows(IllegalStateException.class, () -> transactionalEngine.handleLateArrivingTick(tick, key));
 
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM candle_corrections", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM candle_correction_outbox", Integer.class));
         BigDecimal unchangedHigh = jdbc.queryForObject(
                 "SELECT high_price FROM market_candles_1m WHERE instrument_token = 501", BigDecimal.class
         );
@@ -185,10 +190,15 @@ class CandleCorrectionEnginePostgresTest {
                 assertEquals(0, low.low().compareTo(new BigDecimal("8")));
                 assertEquals(12, low.tickCount());
 
-                var records = org.mockito.ArgumentCaptor.forClass(CandleCorrectionRecord.class);
-                verify(outboxRepository, times(2)).insertPending(records.capture());
-                var predecessor = records.getAllValues().getFirst();
-                var successor = records.getAllValues().getLast();
+                assertEquals(2, jdbc.queryForObject("""
+                        SELECT count(*) FROM candle_corrections c JOIN candle_correction_outbox o
+                            ON o.correction_id = c.id AND o.status = 'PENDING'
+                        """, Integer.class));
+                var payloads = jdbc.queryForList("""
+                        SELECT payload::text FROM candle_correction_outbox ORDER BY (payload->>'correctionSequence')::int
+                        """, String.class);
+                var predecessor = wire.readValue(payloads.getFirst(), CandleCorrectionRecord.class);
+                var successor = wire.readValue(payloads.getLast(), CandleCorrectionRecord.class);
                 assertEquals(1, predecessor.correctionSequence());
                 assertEquals(2, successor.correctionSequence());
                 assertEquals(0, predecessor.correctedCandle().high().compareTo(successor.originalCandle().high()));

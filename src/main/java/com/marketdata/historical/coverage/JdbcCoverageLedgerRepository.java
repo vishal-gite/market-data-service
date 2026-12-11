@@ -58,8 +58,8 @@ public class JdbcCoverageLedgerRepository implements CoverageLedgerRepository {
                 .addValue("candleCount", entry.candleCount())
                 .addValue("expectedCandleCount", entry.expectedCandleCount())
                 .addValue("status", entry.status().name())
-                .addValue("firstCandle", entry.firstCandle() == null ? null : Timestamp.from(entry.firstCandle()), Types.TIMESTAMP_WITH_TIMEZONE)
-                .addValue("lastCandle", entry.lastCandle() == null ? null : Timestamp.from(entry.lastCandle()), Types.TIMESTAMP_WITH_TIMEZONE)
+                .addValue("firstCandle", entry.firstCandle() == null ? null : entry.firstCandle().atOffset(java.time.ZoneOffset.UTC), Types.TIMESTAMP_WITH_TIMEZONE)
+                .addValue("lastCandle", entry.lastCandle() == null ? null : entry.lastCandle().atOffset(java.time.ZoneOffset.UTC), Types.TIMESTAMP_WITH_TIMEZONE)
                 .addValue("checkedAt", Timestamp.from(entry.checkedAt()))
                 .addValue("source", entry.source().name())
                 .addValue("sourceJobId", entry.sourceJobId(), Types.OTHER);

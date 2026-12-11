@@ -1,5 +1,7 @@
 # Requirements Traceability Matrix
 
+R2B A1?A2 cover the archive claim order, coverage JDBC temporal bindings and the canonical/coverage/manifest migration fixtures. R2B E4 exercises V25 outbox insertion together with locked candle correction and audit persistence.
+
 Prompt 10.1-R2A validates consecutive late-candle correction lineage with CandleCorrectionEnginePostgresTest. The correction transaction holds a row lock from predecessor read through persistence and outbox intent. The wire schema and reference endpoint are unchanged.
 
 Prompt 10.1-R extends FR-19 with observed contract-specification lookup and provider-token-only revision capture. The boundary is tested by `JdbcInstrumentContractSpecHistoryRepositoryPostgresTest.tokenOnlyChangeIsVisibleAtItsObservedBoundary`. Observation provenance does not establish official effective time or consumer visibility.

@@ -49,31 +49,17 @@ class JdbcCanonicalInstrumentRepositoryPostgresTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws java.io.IOException {
+        String schema = "test_" + java.util.UUID.randomUUID().toString().replace("-", "");
+        String url = postgres.getJdbcUrl();
+        new JdbcTemplate(new DriverManagerDataSource(url, postgres.getUsername(), postgres.getPassword()))
+                .execute("CREATE SCHEMA " + schema);
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()
-        );
+                url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema,
+                postgres.getUsername(), postgres.getPassword());
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("""
-                CREATE TABLE canonical_instruments (
-                    canonical_instrument_id UUID NOT NULL PRIMARY KEY,
-                    instrument_class VARCHAR(16) NOT NULL,
-                    underlying VARCHAR(64),
-                    expiry_date DATE,
-                    strike_price NUMERIC(18, 6),
-                    option_type VARCHAR(2),
-                    exchange VARCHAR(16) NOT NULL,
-                    segment VARCHAR(16) NOT NULL,
-                    lot_size INTEGER NOT NULL,
-                    tick_size NUMERIC(18, 6) NOT NULL,
-                    trading_symbol VARCHAR(64) NOT NULL,
-                    status VARCHAR(16) NOT NULL,
-                    contract_valid_from DATE,
-                    contract_valid_to DATE,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-                """);
+        jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration",
+                "V11__canonical_instrument_mapping.sql")));
         repository = new JdbcCanonicalInstrumentRepository(new NamedParameterJdbcTemplate(dataSource));
     }
 

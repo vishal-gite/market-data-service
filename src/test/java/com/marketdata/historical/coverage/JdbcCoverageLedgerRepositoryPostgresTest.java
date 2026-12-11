@@ -49,38 +49,19 @@ class JdbcCoverageLedgerRepositoryPostgresTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws java.io.IOException {
+        String schema = "test_" + java.util.UUID.randomUUID().toString().replace("-", "");
+        String url = postgres.getJdbcUrl();
+        new JdbcTemplate(new DriverManagerDataSource(url, postgres.getUsername(), postgres.getPassword()))
+                .execute("CREATE SCHEMA " + schema);
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()
-        );
+                url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema,
+                postgres.getUsername(), postgres.getPassword());
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("""
-                CREATE TABLE historical_coverage_ledger (
-                    instrument_token BIGINT NOT NULL CHECK (instrument_token > 0),
-                    trading_symbol TEXT NOT NULL,
-                    timeframe VARCHAR(8) NOT NULL,
-                    trading_date DATE NOT NULL,
-                    is_derivative BOOLEAN NOT NULL DEFAULT FALSE,
-                    candle_count INTEGER NOT NULL DEFAULT 0,
-                    expected_candle_count INTEGER NOT NULL DEFAULT 0,
-                    status VARCHAR(16) NOT NULL,
-                    first_candle TIMESTAMPTZ,
-                    last_candle TIMESTAMPTZ,
-                    checked_at TIMESTAMPTZ NOT NULL,
-                    source VARCHAR(16) NOT NULL DEFAULT 'SCHEDULED',
-                    source_job_id UUID,
-                    CONSTRAINT historical_coverage_ledger_status_check
-                        CHECK (status IN ('COMPLETE', 'PARTIAL', 'MISSING')),
-                    CONSTRAINT historical_coverage_ledger_source_check
-                        CHECK (source IN ('SCHEDULED', 'JOB_COMPLETION')),
-                    PRIMARY KEY (instrument_token, timeframe, trading_date)
-                )
-                """);
-        jdbc.execute("""
-                CREATE INDEX historical_coverage_ledger_gap_idx
-                    ON historical_coverage_ledger (trading_date, instrument_token)
-                    WHERE status <> 'COMPLETE'
-                """);
+        jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration",
+                "V14__historical_coverage_ledger.sql")));
+        jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration",
+                "V17__coverage_ledger_job_lineage.sql")));
         jdbc.execute("""
                 CREATE TABLE market_candles_1m (
                     bucket TIMESTAMPTZ NOT NULL,

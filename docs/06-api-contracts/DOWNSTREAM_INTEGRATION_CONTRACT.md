@@ -1,5 +1,7 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
+QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The calendar schedule response describes the recorded session for a date and does not attest when a historical consumer knew it. REST reads do not replace Kafka candle correction lineage or establish provider quote retractions.
+
 For CANDLE_CORRECTED, correctionSequence is the persisted bucket ordinal. Concurrent late-tick corrections derive their before/after values under the same row lock as the mutation. Redelivery uses the original correction identity. A consumer must tolerate out-of-order delivery and withhold replacement while its predecessor is missing. Normalized quote snapshots carry no correction or retraction operation.
 
 **Purpose:** a single, concise onboarding document for Codex or any other independent

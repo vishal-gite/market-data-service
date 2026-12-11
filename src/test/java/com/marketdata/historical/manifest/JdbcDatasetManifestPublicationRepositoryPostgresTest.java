@@ -54,34 +54,19 @@ class JdbcDatasetManifestPublicationRepositoryPostgresTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws java.io.IOException {
+        String schema = "test_" + java.util.UUID.randomUUID().toString().replace("-", "");
+        String url = postgres.getJdbcUrl();
+        new JdbcTemplate(new DriverManagerDataSource(url, postgres.getUsername(), postgres.getPassword()))
+                .execute("CREATE SCHEMA " + schema);
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()
-        );
+                url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema,
+                postgres.getUsername(), postgres.getPassword());
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("""
-                CREATE TABLE dataset_manifest_publications (
-                    job_id               UUID NOT NULL,
-                    dataset_version      INTEGER NOT NULL,
-                    completeness_status  VARCHAR(16) NOT NULL,
-                    dataset_id           VARCHAR(256) NOT NULL,
-                    status               VARCHAR(16) NOT NULL DEFAULT 'PENDING',
-                    attempt_count        INTEGER NOT NULL DEFAULT 1,
-                    last_error           TEXT,
-                    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    PRIMARY KEY (job_id, dataset_version, completeness_status),
-                    CONSTRAINT dataset_manifest_publications_status_check
-                        CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
-                    CONSTRAINT dataset_manifest_publications_completeness_check
-                        CHECK (completeness_status IN ('COMPLETE', 'PARTIAL', 'FAILED'))
-                )
-                """);
-        jdbc.execute("""
-                CREATE INDEX dataset_manifest_publications_retryable_idx
-                    ON dataset_manifest_publications (updated_at)
-                    WHERE status <> 'PUBLISHED'
-                """);
+        jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration",
+                "V18__dataset_manifest_publications.sql")));
+        jdbc.execute(java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/db/migration",
+                "V35__dataset_manifest_readiness_reconciliation.sql")));
         repository = new JdbcDatasetManifestPublicationRepository(new NamedParameterJdbcTemplate(dataSource));
     }
 

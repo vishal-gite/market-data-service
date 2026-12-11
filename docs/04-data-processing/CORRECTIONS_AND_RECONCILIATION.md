@@ -1,5 +1,7 @@
 # Corrections and Reconciliation
 
+The PostgreSQL correction fixture observes the real outbox written by the correction transaction and verifies that a failure after the final write rolls back the candle, correction audit, and outbox. The late-tick path updates extrema, tick count and available positive OI under the existing policy. It preserves open, close, and volume because the original full tick chronology is unavailable for rebuilding a provider candle.
+
 A correction transaction locks the persisted candle row before deriving its next values. Concurrent late ticks for the same token, timeframe and bucket therefore compose against the committed predecessor. The incremented correction sequence, before/after record and outbox intent remain in the same transaction. Delivery across topics and after outbox retry can arrive out of order.
 
 This document describes the end-to-end subsystem that turns a late-arriving
