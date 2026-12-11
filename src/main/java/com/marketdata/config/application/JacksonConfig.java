@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,6 +23,7 @@ public class JacksonConfig {
 
         // Java 8 / 21 Time Module support
         mapper.registerModule(new JavaTimeModule());
+        mapper.registerModule(new Jdk8Module());
 
         // Disable writing dates as numeric timestamps (enforces ISO-8601 UTC strings)
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);

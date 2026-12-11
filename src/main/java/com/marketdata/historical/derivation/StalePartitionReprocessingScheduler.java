@@ -70,6 +70,7 @@ public class StalePartitionReprocessingScheduler {
                 linkRepository, null, defaultSegment);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
     public StalePartitionReprocessingScheduler(
             StaleCandlePartitionService staleCandlePartitionService,
             CanonicalInstrumentIdResolver canonicalInstrumentIdResolver,

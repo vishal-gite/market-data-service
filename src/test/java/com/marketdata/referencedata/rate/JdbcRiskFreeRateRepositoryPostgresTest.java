@@ -1,5 +1,6 @@
 package com.marketdata.referencedata.rate;
 
+import com.marketdata.config.application.JacksonConfig;
 import com.marketdata.referencedata.common.ReferenceValidationStatus;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.flywaydb.core.Flyway;
@@ -105,6 +106,30 @@ class JdbcRiskFreeRateRepositoryPostgresTest {
                 "INR_TBILL_91D", "RBI", "TBILL_91D", "INR", RateCategory.TBILL_YIELD, "91D",
                 observationDate, observationDate, availableAt, availableAt,
                 rate, "PERCENT_PER_ANNUM", "ANNUALIZED", "https://rbi.org.in/sample", "MANUAL_IMPORT_V1");
+    }
+
+    @Test
+    void applicationWireMapperSerializesAvailableAndMissingLookupEvidence() throws Exception {
+        var boundary = Instant.parse("2026-01-09T18:00:00Z");
+        var recorded = repository.upsertRevision(request(LocalDate.parse("2026-01-09"), boundary,
+                new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+        var controller = new RiskFreeRateController(new RiskFreeRateServiceImpl(repository));
+        var mapper = new JacksonConfig().objectMapper();
+        var fresh = controller.resolveAsOf("INR_TBILL_91D", boundary.plusSeconds(1), java.time.Duration.ofDays(7)).getBody();
+        var missing = controller.resolveAsOf("INR_TBILL_91D", boundary.minusSeconds(1), java.time.Duration.ofDays(7)).getBody();
+        assertThat(fresh.observation()).isPresent();
+        assertThat(missing.observation()).isEmpty();
+
+        String freshWire = mapper.writeValueAsString(fresh);
+        String missingWire = mapper.writeValueAsString(missing);
+        var known = mapper.readTree(freshWire);
+        assertThat(known.path("availabilityStatus").asText()).as(freshWire).isEqualTo("AVAILABLE");
+        assertThat(known.path("observation").path("revision").asInt()).isEqualTo(recorded.revision());
+        assertThat(known.path("observation").path("observedRate").decimalValue()).isEqualByComparingTo(recorded.observedRate());
+        assertThat(known.path("observation").path("availabilityTimestamp").asText()).isEqualTo(boundary.toString());
+        var unknown = mapper.readTree(missingWire);
+        assertThat(unknown.path("availabilityStatus").asText()).as(missingWire).isEqualTo("UNAVAILABLE");
+        assertThat(unknown.path("observation").isNull()).isTrue();
     }
 
     @Test

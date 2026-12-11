@@ -178,6 +178,48 @@ class JdbcInstrumentContractSpecHistoryRepositoryPostgresTest {
     }
 
     @Test
+    void observedBatchPreservesHistoricalVersionsAcrossRepresentativeCohortSizes() throws Exception {
+        var jdbc = new JdbcTemplate(dataSource);
+        var ids = java.util.stream.IntStream.range(0, 128).mapToObj(i -> UUID.randomUUID()).toList();
+        jdbc.batchUpdate("""
+                INSERT INTO canonical_instruments (canonical_instrument_id, instrument_class, exchange, segment,
+                    lot_size, tick_size, trading_symbol, status)
+                VALUES (?, 'EQUITY', 'NSE', 'EQ', 1, 0.05, 'FIXTURE', 'ACTIVE')
+                """, ids.stream().map(id -> new Object[]{id}).toList());
+        Instant asOf = Instant.parse("2026-01-01T00:00:00Z");
+        for (var id : ids) {
+            repository.appendIfChanged(id, ProviderName.KITE, "old", 25, new BigDecimal("0.05"),
+                    ContractTradingStatus.ACTIVE, "INR", asOf, "FIXTURE_1");
+            repository.appendIfChanged(id, ProviderName.KITE, "new", 50, new BigDecimal("0.10"),
+                    ContractTradingStatus.ACTIVE, "INR", asOf.plusSeconds(2), "FIXTURE_2");
+        }
+        var controller = new InstrumentContractSpecController(repository);
+        for (int count : new int[]{84, 128}) {
+            long start = System.nanoTime();
+            var oldBatch = controller.findObservedBatch(new InstrumentContractSpecController.ObservedBatch(
+                    ids.subList(0, count), ProviderName.KITE, asOf.plusSeconds(1)));
+            assertThat(oldBatch.getBody()).hasSize(count).allSatisfy(spec -> {
+                assertThat(spec.providerInstrumentId()).isEqualTo("old");
+                assertThat(spec.recordVersion()).isEqualTo(1);
+            });
+            var newest = controller.findObservedBatch(new InstrumentContractSpecController.ObservedBatch(
+                    ids.subList(0, count), ProviderName.KITE, asOf.plusSeconds(2)));
+            assertThat(newest.getBody()).hasSize(count).allSatisfy(spec -> assertThat(spec.recordVersion()).isEqualTo(2));
+            System.out.printf(java.util.Locale.ROOT, "SPEC_BATCH contracts=%d lookups=2 elapsed_ms=%.2f%n",
+                    count, (System.nanoTime() - start) / 1_000_000.0);
+        }
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/v1/reference-data/contract-specs/observed-batch")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"canonicalInstrumentIds\":[\"" + ids.getFirst()
+                        + "\"],\"provider\":\"KITE\",\"observedAsOf\":\"" + asOf + "\"}"))
+                .andReturn().getResponse();
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(response.getContentAsString()).contains("\"providerInstrumentId\":\"old\"").doesNotContain("effectiveTo");
+    }
+
+    @Test
     void staleOutOfOrderObservationIsIgnored() {
         Instant first = Instant.parse("2026-01-02T00:00:00Z");
         Instant staleEarlier = Instant.parse("2026-01-01T00:00:00Z");

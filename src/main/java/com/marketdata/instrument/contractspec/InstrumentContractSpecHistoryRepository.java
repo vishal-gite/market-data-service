@@ -37,6 +37,8 @@ public interface InstrumentContractSpecHistoryRepository {
      */
     Optional<InstrumentContractSpecVersion> resolveAsOf(UUID canonicalInstrumentId, ProviderName provider, Instant asOf);
 
+    List<InstrumentContractSpecVersion> resolveObservedBatch(List<UUID> canonicalIds, ProviderName provider, Instant asOf);
+
     /** Full version history, most recent first. */
     List<InstrumentContractSpecVersion> history(UUID canonicalInstrumentId, ProviderName provider);
 }

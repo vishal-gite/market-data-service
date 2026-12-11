@@ -162,6 +162,19 @@ public class JdbcInstrumentContractSpecHistoryRepository implements InstrumentCo
     }
 
     @Override
+    public List<InstrumentContractSpecVersion> resolveObservedBatch(List<UUID> canonicalIds, ProviderName provider, Instant asOf) {
+        if (canonicalIds.isEmpty() || canonicalIds.size() > 128) throw new IllegalArgumentException("Batch size");
+        return jdbcTemplate.query("""
+                SELECT DISTINCT ON (canonical_instrument_id) * FROM instrument_contract_spec_versions
+                WHERE canonical_instrument_id IN (:ids) AND provider = :provider
+                  AND effective_from <= :asOf AND source_observed_at <= :asOf
+                  AND (effective_to IS NULL OR effective_to > :asOf)
+                ORDER BY canonical_instrument_id, effective_from DESC
+                """, new MapSqlParameterSource().addValue("ids", canonicalIds)
+                .addValue("provider", provider.name()).addValue("asOf", Timestamp.from(asOf)), ROW_MAPPER);
+    }
+
+    @Override
     public List<InstrumentContractSpecVersion> history(UUID canonicalInstrumentId, ProviderName provider) {
         String sql = """
             SELECT * FROM instrument_contract_spec_versions

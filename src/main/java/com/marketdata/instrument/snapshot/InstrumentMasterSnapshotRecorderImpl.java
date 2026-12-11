@@ -34,6 +34,7 @@ public class InstrumentMasterSnapshotRecorderImpl implements InstrumentMasterSna
     private final InstrumentMasterSnapshotRepository repository;
     private final Clock clock;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public InstrumentMasterSnapshotRecorderImpl(InstrumentMasterSnapshotRepository repository) {
         this(repository, Clock.system(IST));
     }

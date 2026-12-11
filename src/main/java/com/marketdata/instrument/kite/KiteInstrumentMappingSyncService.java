@@ -106,6 +106,7 @@ public class KiteInstrumentMappingSyncService {
      * three existing constructors above are preserved unchanged (delegating to a no-op
      * seeder) so no existing caller or test is affected.
      */
+    @org.springframework.beans.factory.annotation.Autowired
     public KiteInstrumentMappingSyncService(CanonicalInstrumentMappingService mappingService,
                                              InstrumentMasterSnapshotRecorder snapshotRecorder,
                                              InstrumentContractSpecHistoryRecorder contractSpecRecorder,

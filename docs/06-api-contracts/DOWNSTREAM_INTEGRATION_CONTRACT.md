@@ -228,6 +228,8 @@ size, status, effective start, source observation and optional publication clock
 version. It omits the closing boundary because a later sync can set it. These are sync-observed
 facts. Exact exchange-effective expiry and historical consumer visibility require separate evidence.
 
+`POST /api/v1/reference-data/contract-specs/observed-batch` applies the same observed-as-of rule to 1 to 128 distinct `canonicalInstrumentIds` with a shared `provider` and `observedAsOf` in the JSON request. Each result uses the same fields as the single lookup. A missing record is omitted, so consumers requiring full evidence must match returned IDs against the request. Invalid input returns HTTP 400. The operation is read-only and uses the existing service-token authentication. QFAE requests one batch per provider per expiry cohort.
+
 ## 17. Authentication
 
 Every endpoint except Spring Boot Actuator health/info requires

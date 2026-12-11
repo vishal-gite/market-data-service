@@ -41,6 +41,7 @@ public class ResearchDatasetRevisionService {
      * Accepting {@code null} (used by the constructor above, and by every pre-5.4 test) simply
      * makes publication a no-op, leaving {@link #publishRevision} itself entirely unaffected.
      */
+    @org.springframework.beans.factory.annotation.Autowired
     public ResearchDatasetRevisionService(
             ResearchDatasetRepository datasetRepository,
             ResearchDatasetRevisionRepository revisionRepository,

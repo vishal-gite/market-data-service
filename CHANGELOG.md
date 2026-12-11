@@ -1,5 +1,11 @@
 # Changelog
 
+## Prompt 10.1-R2C reference handoff
+
+- Add an authenticated bounded contract-specification lookup for one provider and one observed-as-of boundary. The existing single-contract API and its response schema remain compatible.
+- Serialize the existing risk-free-rate lookup as an observation object or JSON null with its availability status.
+- Select explicit Spring constructors for research revision publishing, stale partition recovery, Kite mapping synchronization and instrument snapshot recording. The running application had failed before serving reference APIs.
+
 ## Repository correctness and correction durability
 
 - Return archive promotion claims in deterministic trading-date and manifest-ID order. Bind coverage endpoints as timezone-aware JDBC values. Exercise canonical, coverage and dataset-manifest migrations in isolated PostgreSQL schemas and verify the durable candle correction outbox in the transaction fixture.

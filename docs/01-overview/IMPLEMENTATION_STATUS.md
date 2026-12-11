@@ -1,5 +1,7 @@
 # Implementation Status
 
+Prompt 10.1-R2C extends the controlled correctness exception with the bounded authenticated contract-specification API. It reuses recorded specification history and requires no migration or Kafka contract change. The lean request path supports one provider, one observation boundary and up to 128 canonical IDs, including the QFAE 84- and 128-contract fixtures. The production Spring context now selects the constructors that wire the existing research lineage, recovery, mapping and snapshot dependencies. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#16-reference-data-interfaces)
+
 Prompt 10.1-R2B fixes deterministic archive claim return ordering and PostgreSQL coverage timestamp binding. Canonical identity, coverage, and dataset manifest integration fixtures now run the relevant applied migrations in separate disposable schemas. The candle test covers actual V25 outbox persistence and rollback.
 
 The controlled Prompt 10.1-R2A correction change serializes same-bucket late-tick mutations at the existing PostgreSQL row. It preserves committed before/after evidence, the outbox protocol and the provider feeds. Normalized quotes continue to provide observed snapshots without source-verified retraction authority.
