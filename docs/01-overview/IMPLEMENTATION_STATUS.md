@@ -1,5 +1,7 @@
 # Implementation Status
 
+F2 added bounded exact-date rate revision lookup using actual retrieval and available publication evidence. The [current pre-10.2A review](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) records the separate latest-series selection gap M-G03 and the pending core cohort verification. Existing live provider policy and MBDC development freeze still apply.
+
 Prompt 10.1-F1 records recoverable live candle identity with new V25 outbox payloads and reads verified prefixes from the audit/outbox transaction. V44 adds separately imported calendar evidence and historical session selection. Existing fallback schedules remain available for their operational callers. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#candle-and-calendar-evidence)
 
 Prompt 10.1-R2C extends the controlled correctness exception with the bounded authenticated contract-specification API. It reuses recorded specification history and requires no migration or Kafka contract change. The lean request path supports one provider, one observation boundary and up to 128 canonical IDs, including the QFAE 84- and 128-contract fixtures. The production Spring context now selects the constructors that wire the existing research lineage, recovery, mapping and snapshot dependencies. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#16-reference-data-interfaces)

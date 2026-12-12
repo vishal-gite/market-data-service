@@ -1,5 +1,7 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
+The [pre-10.2A data assessment](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) distinguishes current provider support, retained archives, and scope limits. The legacy series-level rate endpoint filters declared availability. Use the exact-date contract for correction evidence. Strict latest-series knowledge and effective-date selection remains tracked as M-G03.
+
 QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The legacy calendar schedule remains operational guidance. The evidence APIs below provide bounded qualification for analytical replay.
 
 ### Candle and calendar evidence
