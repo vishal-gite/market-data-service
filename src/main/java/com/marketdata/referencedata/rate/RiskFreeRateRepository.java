@@ -27,6 +27,9 @@ public interface RiskFreeRateRepository {
      */
     Optional<RiskFreeRateObservation> findLatestAsOf(String seriesId, Instant asOfKnowledgeTimestamp);
 
+    /** Highest verified revision recorded and available by the cut for the exact observation date. */
+    Optional<RiskFreeRateObservation> findObservationAsOf(String seriesId, LocalDate observationDate, Instant knownBy);
+
     /** Every revision recorded for {@code seriesId}, most recent first, bounded by {@code limit}. */
     List<RiskFreeRateObservation> findHistory(String seriesId, int limit);
 

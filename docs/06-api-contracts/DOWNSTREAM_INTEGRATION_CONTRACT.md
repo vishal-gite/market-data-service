@@ -225,6 +225,7 @@ sandbox, see KI-52):
 - `GET/POST /api/v1/reference-data/index-catalog`
 - `GET/POST /api/v1/reference-data/index-constituents`
 - `GET/POST /api/v1/reference-data/risk-free-rate`
+- `GET /api/v1/reference-data/risk-free-rate/{seriesId}/observations/{date}?knownBy=<instant>&maxAge=PT168H` returns the highest valid revision of that exact observation date. The caller must supply the knowledge boundary. The source availability timestamp, publication timestamp when present, and MBDC retrieval timestamp must be within the boundary. The response retains `AVAILABLE`, `STALE`, and `UNAVAILABLE`. This lookup lets QFAE detect corrections to an older rate while keeping the newer observation active. The existing latest lookup keeps its selection semantics.
 - `GET/POST /api/v1/reference-data/corporate-actions`
 
 Instrument contract-spec history (effective-dated contract specs) is recorded

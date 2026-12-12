@@ -145,6 +145,21 @@ public class JdbcRiskFreeRateRepository implements RiskFreeRateRepository {
     }
 
     @Override
+    public Optional<RiskFreeRateObservation> findObservationAsOf(String seriesId, LocalDate observationDate, Instant knownBy) {
+        String sql = """
+            SELECT * FROM risk_free_rate_observations
+            WHERE series_id = :seriesId AND observation_date = :date
+              AND availability_timestamp <= :knownBy AND retrieval_timestamp <= :knownBy
+              AND (publication_timestamp IS NULL OR publication_timestamp <= :knownBy)
+              AND validation_status = 'VALID'
+            ORDER BY revision DESC LIMIT 1
+            """;
+        return jdbcTemplate.query(sql, new MapSqlParameterSource()
+                .addValue("seriesId", seriesId).addValue("date", observationDate)
+                .addValue("knownBy", knownBy.atOffset(java.time.ZoneOffset.UTC)), ROW_MAPPER).stream().findFirst();
+    }
+
+    @Override
     public List<RiskFreeRateObservation> findHistory(String seriesId, int limit) {
         String sql = """
             SELECT * FROM risk_free_rate_observations

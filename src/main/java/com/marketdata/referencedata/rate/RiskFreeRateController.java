@@ -1,5 +1,6 @@
 package com.marketdata.referencedata.rate;
 
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -11,6 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 
 /**
  * Validated-import and point-in-time lookup REST surface for risk-free rate reference data
@@ -43,5 +45,16 @@ public class RiskFreeRateController {
     ) {
         Instant effectiveAsOf = asOf == null ? Instant.now() : asOf;
         return ResponseEntity.ok(service.resolveAsOf(seriesId, effectiveAsOf, maxAge));
+    }
+    @GetMapping("/{seriesId}/observations/{date}")
+    public ResponseEntity<RiskFreeRateLookupResult> resolveObservationAsOf(
+            @PathVariable String seriesId, @PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam Instant knownBy,
+            @RequestParam(defaultValue = "PT168H") Duration maxAge) {
+        if (knownBy.isAfter(Instant.now()) || maxAge.isNegative()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "Invalid exact observation knowledge boundary");
+        }
+        return ResponseEntity.ok(service.resolveObservationAsOf(seriesId, date, knownBy, maxAge));
     }
 }

@@ -2,6 +2,7 @@ package com.marketdata.referencedata.rate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 
 /**
  * Service 1's risk-free rate reference-data capability (Task 2.7): validated import plus
@@ -24,4 +25,5 @@ public interface RiskFreeRateService {
      * Never returns an observation published after {@code asOfKnowledgeTimestamp}.
      */
     RiskFreeRateLookupResult resolveAsOf(String seriesId, Instant asOfKnowledgeTimestamp, Duration maxAge);
+    RiskFreeRateLookupResult resolveObservationAsOf(String seriesId, LocalDate observationDate, Instant knownBy, Duration maxAge);
 }

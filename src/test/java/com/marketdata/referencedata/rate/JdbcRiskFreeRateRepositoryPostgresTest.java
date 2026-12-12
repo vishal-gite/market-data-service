@@ -175,6 +175,38 @@ class JdbcRiskFreeRateRepositoryPostgresTest {
     }
 
     @Test
+    void exactDateFindsBackdatedCorrectionWithoutRewritingEarlierKnowledge() throws Exception {
+        var date = LocalDate.parse("2026-01-09");
+        var available = Instant.parse("2026-01-09T18:00:00Z");
+        repository.upsertRevision(request(date, available, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+        repository.upsertRevision(request(date.plusDays(1), available.plusSeconds(86400), new BigDecimal("7.10")),
+                ReferenceValidationStatus.VALID);
+        var cut = Instant.now();
+        // Give the PostgreSQL microsecond clock a distinct boundary for the late import.
+        Thread.sleep(5);
+        repository.upsertRevision(request(date, available, new BigDecimal("6.80")), ReferenceValidationStatus.VALID);
+        repository.upsertRevision(request(date, available, new BigDecimal("200")), ReferenceValidationStatus.INVALID);
+        var controller = new RiskFreeRateController(new RiskFreeRateServiceImpl(repository));
+        var earlier = controller.resolveObservationAsOf("INR_TBILL_91D", date, cut, java.time.Duration.ofDays(36500)).getBody();
+        var corrected = controller.resolveObservationAsOf("INR_TBILL_91D", date, Instant.now(), java.time.Duration.ofDays(36500)).getBody();
+        assertThat(earlier.observation().orElseThrow().revision()).isEqualTo(1);
+        assertThat(corrected.observation().orElseThrow().revision()).isEqualTo(2);
+        assertThat(corrected.observation().orElseThrow().observedRate()).isEqualByComparingTo("6.80");
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller)
+                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(
+                        new JacksonConfig().objectMapper())).build();
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/reference-data/risk-free-rate/INR_TBILL_91D/observations/2026-01-09")
+                .param("knownBy", Instant.now().toString()).param("maxAge", "P36500D"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn();
+        assertThat(new JacksonConfig().objectMapper().readTree(result.getResponse().getContentAsString())
+                .path("observation").path("revision").asInt()).isEqualTo(2);
+        assertThat(repository.findLatestAsOf("INR_TBILL_91D", Instant.now()).orElseThrow().observationDate())
+                .isEqualTo(date.plusDays(1));
+    }
+
+    @Test
     void findLatestAsOfExcludesInvalidRows() {
         LocalDate obsDate = LocalDate.parse("2026-01-09");
         Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");

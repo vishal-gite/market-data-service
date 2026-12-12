@@ -5,6 +5,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Set;
 
 @Service
@@ -47,6 +48,13 @@ public class RiskFreeRateServiceImpl implements RiskFreeRateService {
     public RiskFreeRateLookupResult resolveAsOf(String seriesId, Instant asOfKnowledgeTimestamp, Duration maxAge) {
         return repository.findLatestAsOf(seriesId, asOfKnowledgeTimestamp)
                 .map(observation -> RiskFreeRateLookupResult.of(observation, asOfKnowledgeTimestamp, maxAge))
+                .orElseGet(RiskFreeRateLookupResult::unavailable);
+    }
+    @Override
+    public RiskFreeRateLookupResult resolveObservationAsOf(String seriesId, LocalDate observationDate,
+                                                           Instant knownBy, Duration maxAge) {
+        return repository.findObservationAsOf(seriesId, observationDate, knownBy)
+                .map(observation -> RiskFreeRateLookupResult.of(observation, knownBy, maxAge))
                 .orElseGet(RiskFreeRateLookupResult::unavailable);
     }
 }
