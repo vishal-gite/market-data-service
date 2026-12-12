@@ -51,6 +51,14 @@ public class RiskFreeRateServiceImpl implements RiskFreeRateService {
                 .orElseGet(RiskFreeRateLookupResult::unavailable);
     }
     @Override
+    public RiskFreeRateLookupResult resolveLatestApplicable(String seriesId, LocalDate valuationDate,
+                                                           Instant knownBy, Duration maxAge) {
+        return repository.findLatestApplicable(seriesId, valuationDate, knownBy)
+                .map(observation -> RiskFreeRateLookupResult.of(observation, knownBy, maxAge))
+                .orElseGet(RiskFreeRateLookupResult::unavailable);
+    }
+
+    @Override
     public RiskFreeRateLookupResult resolveObservationAsOf(String seriesId, LocalDate observationDate,
                                                            Instant knownBy, Duration maxAge) {
         return repository.findObservationAsOf(seriesId, observationDate, knownBy)

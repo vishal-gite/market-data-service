@@ -207,6 +207,61 @@ class JdbcRiskFreeRateRepositoryPostgresTest {
     }
 
     @Test
+    void latestApplicableSeparatesValuationDateFromActualKnowledgeAndPreservesRevisions() throws Exception {
+        var date = LocalDate.parse("2026-01-09");
+        var available = Instant.parse("2026-01-09T08:00:00Z");
+        var series = "INR_TBILL_91D";
+        var first = repository.upsertRevision(request(date, available, new BigDecimal("6.75")), ReferenceValidationStatus.VALID);
+        assertThat(repository.findLatestApplicable(series, date, first.retrievalTimestamp().minusMillis(1))).isEmpty();
+        var current = repository.upsertRevision(rate(date.plusDays(1), date.plusDays(1), null, available.plusSeconds(1), "7.10"),
+                ReferenceValidationStatus.VALID);
+        var earlierKnowledge = Instant.now();
+        Thread.sleep(5);
+        var correction = repository.upsertRevision(rate(date, date, null, available.plusSeconds(2), "6.80"),
+                ReferenceValidationStatus.VALID);
+        repository.upsertRevision(rate(date.plusDays(1), date.plusDays(1), null, available, "200"), ReferenceValidationStatus.INVALID);
+        repository.upsertRevision(rate(date.plusDays(1), date.plusDays(1), null, available, "7.20"),
+                ReferenceValidationStatus.UNVERIFIED);
+        repository.upsertRevision(rate(date.plusDays(2), date.plusDays(10), null, available, "9.00"), ReferenceValidationStatus.VALID);
+        repository.upsertRevision(rate(date.plusDays(3), date.plusDays(3), Instant.now().plusSeconds(3600), available, "9.50"),
+                ReferenceValidationStatus.VALID);
+        var now = Instant.now();
+        assertThat(repository.findLatestApplicable(series, date.plusDays(3), now).orElseThrow().observedRate())
+                .isEqualByComparingTo("7.10");
+        assertThat(repository.findLatestApplicable(series, date.plusDays(3), earlierKnowledge).orElseThrow().revision())
+                .isEqualTo(current.revision());
+        assertThat(repository.findLatestApplicable(series, date, earlierKnowledge).orElseThrow().observedRate())
+                .isEqualByComparingTo("6.75");
+        assertThat(repository.findLatestApplicable(series, date, now).orElseThrow().revision()).isEqualTo(correction.revision());
+        assertThat(repository.findObservationAsOf(series, date, now).orElseThrow().observedRate()).isEqualByComparingTo("6.80");
+        assertThat(repository.findLatestAsOf(series, now).orElseThrow().observationDate()).isEqualTo(date);
+
+        var json = new JacksonConfig().objectMapper();
+        var controller = new RiskFreeRateController(new RiskFreeRateServiceImpl(repository));
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller)
+                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(json)).build();
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/reference-data/risk-free-rate/INR_TBILL_91D/latest-applicable")
+                .param("valuationDate", date.plusDays(3).toString())
+                .param("knownBy", now.toString()).param("maxAge", "P36500D"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn();
+        var response = json.readTree(result.getResponse().getContentAsString());
+        assertThat(response.path("availabilityStatus").asText()).isEqualTo("AVAILABLE");
+        assertThat(response.path("observation").path("observationDate").asText()).isEqualTo(date.plusDays(1).toString());
+        assertThat(response.path("observation").path("retrievalTimestamp").isTextual()).isTrue();
+        assertThat(controller.resolveLatestApplicable(series, date.plusDays(3), now, java.time.Duration.ofSeconds(1))
+                .getBody().availabilityStatus().name()).isEqualTo("STALE");
+    }
+
+    private static RiskFreeRateImportRequest rate(LocalDate date, LocalDate effective, Instant published,
+                                                 Instant available, String percentage) {
+        return new RiskFreeRateImportRequest("INR_TBILL_91D", "RBI", "FIXTURE", "INR", RateCategory.TBILL_YIELD,
+                "91D", date, effective, published, available, new BigDecimal(percentage), "PERCENT_PER_ANNUM",
+                "CONTINUOUSLY_COMPOUNDED", "fixture", "SYNTHETIC_TEST");
+    }
+
+    @Test
     void findLatestAsOfExcludesInvalidRows() {
         LocalDate obsDate = LocalDate.parse("2026-01-09");
         Instant availableAt = Instant.parse("2026-01-09T18:00:00Z");

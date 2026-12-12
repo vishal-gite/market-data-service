@@ -46,6 +46,19 @@ public class RiskFreeRateController {
         Instant effectiveAsOf = asOf == null ? Instant.now() : asOf;
         return ResponseEntity.ok(service.resolveAsOf(seriesId, effectiveAsOf, maxAge));
     }
+    @GetMapping("/{seriesId}/latest-applicable")
+    public ResponseEntity<RiskFreeRateLookupResult> resolveLatestApplicable(
+            @PathVariable String seriesId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate valuationDate,
+            @RequestParam Instant knownBy,
+            @RequestParam(defaultValue = "PT168H") Duration maxAge) {
+        if (knownBy.isAfter(Instant.now()) || maxAge.isNegative() || maxAge.isZero()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "Invalid pricing reference knowledge boundary or freshness");
+        }
+        return ResponseEntity.ok(service.resolveLatestApplicable(seriesId, valuationDate, knownBy, maxAge));
+    }
+
     @GetMapping("/{seriesId}/observations/{date}")
     public ResponseEntity<RiskFreeRateLookupResult> resolveObservationAsOf(
             @PathVariable String seriesId, @PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,

@@ -20,12 +20,13 @@ public interface RiskFreeRateRepository {
     RiskFreeRateObservation upsertRevision(RiskFreeRateImportRequest request, ReferenceValidationStatus validationStatus);
 
     /**
-     * The highest-revision, non-{@code INVALID} observation whose
-     * {@code availabilityTimestamp} is less than or equal to {@code asOfKnowledgeTimestamp},
-     * or empty if none exists -- never a future-published observation, never a fabricated
-     * fallback value.
+     * Legacy series lookup by declared availability. Use {@link #findLatestApplicable}
+     * to require actual retrieval, publication and valuation-date evidence.
      */
     Optional<RiskFreeRateObservation> findLatestAsOf(String seriesId, Instant asOfKnowledgeTimestamp);
+
+    /** Latest applicable observation under independent valuation and knowledge boundaries. */
+    Optional<RiskFreeRateObservation> findLatestApplicable(String seriesId, LocalDate valuationDate, Instant knownBy);
 
     /** Highest verified revision recorded and available by the cut for the exact observation date. */
     Optional<RiskFreeRateObservation> findObservationAsOf(String seriesId, LocalDate observationDate, Instant knownBy);

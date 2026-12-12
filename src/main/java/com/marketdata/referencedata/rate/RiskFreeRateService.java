@@ -20,10 +20,10 @@ public interface RiskFreeRateService {
     RiskFreeRateObservation importObservation(RiskFreeRateImportRequest request);
 
     /**
-     * Resolves the latest observation of {@code seriesId} known as of
-     * {@code asOfKnowledgeTimestamp}, classified against {@code maxAge} freshness policy.
-     * Never returns an observation published after {@code asOfKnowledgeTimestamp}.
+     * Legacy availability-ordered lookup, classified against {@code maxAge}.
+     * Pricing callers requiring strict evidence use {@link #resolveLatestApplicable}.
      */
     RiskFreeRateLookupResult resolveAsOf(String seriesId, Instant asOfKnowledgeTimestamp, Duration maxAge);
+    RiskFreeRateLookupResult resolveLatestApplicable(String seriesId, LocalDate valuationDate, Instant knownBy, Duration maxAge);
     RiskFreeRateLookupResult resolveObservationAsOf(String seriesId, LocalDate observationDate, Instant knownBy, Duration maxAge);
 }

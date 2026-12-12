@@ -1,5 +1,10 @@
 # Changelog
 
+## G3 strict risk-free selection
+
+- Add the authenticated latest-applicable rate lookup with valuation date, knowledge and freshness constraints. Retain legacy availability ordering and exact-date historical revision compatibility.
+- Verify late retrieval, future publication, effective date, validation state, revision order and immutable earlier availability in PostgreSQL.
+
 ## Prompt 10.1-F1 temporal evidence
 
 - Expose bounded, identity-qualified candle correction prefixes using retained transactional outbox before/after images. Keep the normal correction event schema and publication path.

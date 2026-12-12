@@ -77,7 +77,7 @@ implemented and tested separately.
 
 ## Pre-10.2A correctness
 
-M-G03 tracks the latest-series risk-free lookup that can surface a late-retrieved row at an earlier requested cutoff or prioritize an older observation revised later. The exact-date historical correction lookup is separate. See the [source, proposed tests and compatibility boundary](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#mbdc-data-requirements).
+M-G03 is remediated for managed pricing callers through the separate latest-applicable route. Existing consumers of the availability-ordered route retain its weaker knowledge semantics. The exact-date historical correction lookup is separate. See the [source, proposed tests and compatibility boundary](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#mbdc-data-requirements).
 
 ## Reporting new issues
 

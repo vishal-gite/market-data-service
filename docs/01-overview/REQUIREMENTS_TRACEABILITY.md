@@ -42,7 +42,7 @@ for the full class inventory.
 
 ## Pre-10.2A scope
 
-For the current cross-service scope decision, see the [pre-10.2A data requirements and provider evidence](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence). M-G03 is the open rate series selection correctness gap. Its proposed tests preserve exact-date correction behavior. M-F01 and M-F03 distinguish historical dataset coverage from accessible tick and depth history.
+For the current cross-service scope decision, see the [pre-10.2A data requirements and provider evidence](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence). M-G03 is covered by the separate latest-applicable contract and real PostgreSQL test `JdbcRiskFreeRateRepositoryPostgresTest.latestApplicableSeparatesValuationDateFromActualKnowledgeAndPreservesRevisions`. The legacy endpoint retains its documented compatibility behavior. M-F01 and M-F03 distinguish historical dataset coverage from accessible tick and depth history.
 
 ## Maintaining this matrix
 

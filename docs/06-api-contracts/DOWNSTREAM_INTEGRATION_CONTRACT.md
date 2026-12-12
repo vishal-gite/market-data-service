@@ -1,6 +1,6 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
-The [pre-10.2A data assessment](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) distinguishes current provider support, retained archives, and scope limits. The legacy series-level rate endpoint filters declared availability. Use the exact-date contract for correction evidence. Strict latest-series knowledge and effective-date selection remains tracked as M-G03.
+The [pre-10.2A data assessment](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) distinguishes current provider support, retained archives, and scope limits. The legacy series-level rate endpoint filters declared availability. Use the exact-date contract for correction evidence. QFAE uses the separate latest-applicable endpoint for managed bootstrap and refresh.
 
 QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The legacy calendar schedule remains operational guidance. The evidence APIs below provide bounded qualification for analytical replay.
 
@@ -227,6 +227,7 @@ sandbox, see KI-52):
 - `GET/POST /api/v1/reference-data/index-catalog`
 - `GET/POST /api/v1/reference-data/index-constituents`
 - `GET/POST /api/v1/reference-data/risk-free-rate`
+- `GET /api/v1/reference-data/risk-free-rate/{seriesId}/latest-applicable?valuationDate=<date>&knownBy=<instant>&maxAge=PT168H` is the authenticated pricing lookup. It requires a positive freshness limit and a nonfuture knowledge cut. Observation and effective dates must be on or before the supplied valuation date. Declared availability, actual MBDC retrieval and stated publication (when present) must be on or before the knowledge cut. Only VALID revisions participate. Select by observation date descending, then revision descending. The chosen observation retains its distinct clocks and is classified AVAILABLE, STALE or UNAVAILABLE. A stale latest eligible observation is not replaced with an older candidate. The legacy availability-ordered series route and the exact-date correction route keep their existing semantics.
 - `GET /api/v1/reference-data/risk-free-rate/{seriesId}/observations/{date}?knownBy=<instant>&maxAge=PT168H` returns the highest valid revision of that exact observation date. The caller must supply the knowledge boundary. The source availability timestamp, publication timestamp when present, and MBDC retrieval timestamp must be within the boundary. The response retains `AVAILABLE`, `STALE`, and `UNAVAILABLE`. This lookup lets QFAE detect corrections to an older rate while keeping the newer observation active. The existing latest lookup keeps its selection semantics.
 - `GET/POST /api/v1/reference-data/corporate-actions`
 

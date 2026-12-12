@@ -1,6 +1,6 @@
 # Implementation Status
 
-F2 added bounded exact-date rate revision lookup using actual retrieval and available publication evidence. The [current pre-10.2A review](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) records the separate latest-series selection gap M-G03 and the pending core cohort verification. Existing live provider policy and MBDC development freeze still apply.
+F2 added bounded exact-date rate revision lookup using actual retrieval and available publication evidence. The [current pre-10.2A review](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) records the legacy series selection gap M-G03. G3 adds the authenticated latest-applicable route for pricing callers. The legacy and exact-date contracts stay compatible. Existing live provider policy and MBDC development freeze still apply.
 
 Prompt 10.1-F1 records recoverable live candle identity with new V25 outbox payloads and reads verified prefixes from the audit/outbox transaction. V44 adds separately imported calendar evidence and historical session selection. Existing fallback schedules remain available for their operational callers. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#candle-and-calendar-evidence)
 
