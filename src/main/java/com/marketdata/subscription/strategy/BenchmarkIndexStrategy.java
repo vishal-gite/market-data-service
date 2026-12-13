@@ -37,12 +37,7 @@ public class BenchmarkIndexStrategy implements SubscriptionStrategy {
     @Override
     public Set<SubscriptionTarget> resolveTargets() {
         Set<SubscriptionTarget> targets = new LinkedHashSet<>();
-        Set<String> symbols = new LinkedHashSet<>(properties.getUniverse().getBenchmarkSymbols());
-        if (properties.getUniverse().isIncludeNiftyFinService()) {
-            symbols.add("NIFTY FIN SERVICE");
-        }
-
-        for (String symbol : symbols) {
+        for (String symbol : properties.getUniverse().effectiveBenchmarkSymbols()) {
             Instrument instrument = instrumentResolver.resolveBySymbol(symbol)
                     .filter(candidate -> "NSE".equalsIgnoreCase(candidate.exchange()))
                     .filter(candidate -> candidate.instrumentType() == InstrumentType.INDEX)

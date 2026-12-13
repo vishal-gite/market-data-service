@@ -14,6 +14,7 @@ public class MicrometerIngestionMetrics implements IngestionMetricsRecorder {
     private final MeterRegistry registry;
     private final Counter totalBytesReceived;
     private final Counter totalPacketsIngested;
+    private final Counter unownedGatewayRejections;
     private final Counter corruptPackets;
     private final Counter queueOverflowRejections;
     private final Counter envelopeProcessingFailures;
@@ -28,6 +29,10 @@ public class MicrometerIngestionMetrics implements IngestionMetricsRecorder {
 
         this.totalPacketsIngested = Counter.builder("marketdata.ingestion.packets.total")
                 .description("Total individual quote packets decoded successfully")
+                .register(registry);
+
+        this.unownedGatewayRejections = Counter.builder("marketdata.ingestion.gateway.unowned")
+                .description("Raw frames rejected by the live gateway ownership boundary")
                 .register(registry);
 
         this.corruptPackets = Counter.builder("marketdata.ingestion.packets.corrupt")
@@ -55,6 +60,11 @@ public class MicrometerIngestionMetrics implements IngestionMetricsRecorder {
     @Override
     public void recordFrameReceived(int byteLength) {
         totalBytesReceived.increment(byteLength);
+    }
+
+    @Override
+    public void recordUnownedGatewayFrameRejected() {
+        unownedGatewayRejections.increment();
     }
 
     @Override

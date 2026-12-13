@@ -4,6 +4,7 @@ import com.marketdata.ingestion.model.RawTickType;
 
 public interface IngestionMetricsRecorder {
     void recordFrameReceived(int byteLength);
+    default void recordUnownedGatewayFrameRejected() {}
     void recordPacketIngested(RawTickType type);
     void recordPacketCorrupt(String reason);
     void recordPipelineLatency(long latencyMicros);

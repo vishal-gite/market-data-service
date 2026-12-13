@@ -3,6 +3,9 @@ package com.marketdata.subscription.selection;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.instrument.model.Instrument;
 import com.marketdata.instrument.resolver.InstrumentResolver;
+import com.marketdata.instrument.model.InstrumentType;
+import com.marketdata.normalization.model.EnrichedNormalizedEvent;
+import java.util.HashMap;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +16,7 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class MarketContextProvider {
@@ -20,11 +24,15 @@ public class MarketContextProvider {
     private static final BigDecimal MINUTES_PER_TRADING_YEAR = BigDecimal.valueOf(252L * 390L);
     private final InstrumentResolver resolver;
     private final SelectionProperties properties;
-    private final ConcurrentMap<String, BigDecimal> spotPrices = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Instant> spotObservedAt = new ConcurrentHashMap<>();
-    private volatile BigDecimal indiaVix;
-    private volatile Instant vixObservedAt;
-    private volatile Instant lastObservedAt;
+    private record Sample(BigDecimal value, Instant observedAt) {
+        Sample latest(Sample candidate) {
+            return candidate.observedAt.isBefore(observedAt) ? this : candidate;
+        }
+    }
+
+    private final ConcurrentMap<String, Sample> spotPrices = new ConcurrentHashMap<>();
+    private final AtomicReference<Sample> indiaVix = new AtomicReference<>();
+    private final AtomicReference<Instant> lastObservedAt = new AtomicReference<>();
     private volatile MarketRegime stableRegime = MarketRegime.UNAVAILABLE_OR_UNKNOWN;
 
     public MarketContextProvider(InstrumentResolver resolver, SelectionProperties properties) {
@@ -33,42 +41,58 @@ public class MarketContextProvider {
     }
 
     @EventListener
+    public void onNormalizedMarketEvent(EnrichedNormalizedEvent event) {
+        update(event.tick(), event.context().instrument());
+    }
+
     public void onTick(NormalizedTick tick) {
-        Instrument instrument = resolver.resolveByToken(tick.instrumentToken()).orElse(null);
+        update(tick, resolver.resolveByToken(tick.instrumentToken()).orElse(null));
+    }
+
+    private void update(NormalizedTick tick, Instrument instrument) {
         if (instrument == null || tick.lastPrice() == null) return;
         String symbol = instrument.tradingSymbol().toUpperCase(Locale.ROOT);
-        if (symbol.equals("NIFTY 50")) {
-            spotPrices.put("NIFTY", tick.lastPrice());
-            spotObservedAt.put("NIFTY", tick.systemIngressTimestamp());
+        Instant observedAt = tick.systemIngressTimestamp();
+        if (observedAt == null) return;
+        if (instrument.instrumentType() == InstrumentType.INDEX && "NSE".equalsIgnoreCase(instrument.exchange())) {
+            Sample candidate = new Sample(tick.lastPrice(), observedAt);
+            properties.getUniverse().getSpotSymbols().forEach((underlying, spotSymbol) -> {
+                if (symbol.equalsIgnoreCase(spotSymbol)) spotPrices.merge(underlying, candidate, Sample::latest);
+            });
+            if (symbol.equals("INDIA VIX")) {
+                indiaVix.accumulateAndGet(candidate, (previous, next) -> previous == null ? next : previous.latest(next));
+            }
         }
-        if (symbol.equals("NIFTY BANK")) {
-            spotPrices.put("BANKNIFTY", tick.lastPrice());
-            spotObservedAt.put("BANKNIFTY", tick.systemIngressTimestamp());
-        }
-        if (symbol.equals("INDIA VIX")) {
-            indiaVix = tick.lastPrice();
-            vixObservedAt = tick.systemIngressTimestamp();
-        }
-        lastObservedAt = tick.systemIngressTimestamp();
+        lastObservedAt.accumulateAndGet(observedAt, (previous, next) ->
+                previous != null && next.isBefore(previous) ? previous : next);
     }
 
     public MarketContext snapshot() {
         Instant now = Instant.now();
         Duration maxAge = properties.getRegime().getMaxContextAge();
-        BigDecimal vix = isFresh(vixObservedAt, now, maxAge) ? indiaVix : null;
-        BigDecimal nifty = isFresh(spotObservedAt.get("NIFTY"), now, maxAge) ? spotPrices.get("NIFTY") : null;
-        BigDecimal bankNifty = isFresh(spotObservedAt.get("BANKNIFTY"), now, maxAge)
-                ? spotPrices.get("BANKNIFTY") : null;
+        Sample index = indiaVix.get();
+        BigDecimal vix = index != null && isFresh(index.observedAt(), now, maxAge) ? index.value() : null;
+        var freshSpots = new HashMap<String, BigDecimal>();
+        var expectedMoves = new HashMap<String, BigDecimal>();
+        spotPrices.forEach((underlying, sample) -> {
+            if (isFresh(sample.observedAt(), now, maxAge)) {
+                freshSpots.put(underlying, sample.value());
+                BigDecimal move = expectedMove(sample.value(), vix);
+                if (move != null) expectedMoves.put(underlying, move);
+            }
+        });
         MarketRegime regime = updateRegime(vix);
         return new MarketContext(
                 regime,
-                nifty,
-                bankNifty,
+                freshSpots.get("NIFTY"),
+                freshSpots.get("BANKNIFTY"),
                 vix,
-                expectedMove(nifty, vix),
-                expectedMove(bankNifty, vix),
-                lastObservedAt,
-                vix == null ? "UNAVAILABLE" : "INDIA_VIX_ANNUALIZED_PROXY"
+                expectedMoves.get("NIFTY"),
+                expectedMoves.get("BANKNIFTY"),
+                lastObservedAt.get(),
+                vix == null ? "UNAVAILABLE" : "INDIA_VIX_ANNUALIZED_PROXY",
+                freshSpots,
+                expectedMoves
         );
     }
 

@@ -1,5 +1,7 @@
 package com.marketdata.subscription.service;
 
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
+
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.manager.WebSocketConnectionManager;
@@ -54,7 +56,7 @@ class SubscriptionServiceLifecycleTest {
 
         SubscriptionServiceImpl service = new SubscriptionServiceImpl(
                 repository, List.of(), new SubscriptionReconciler(new SubscriptionModeResolver()),
-                capacityManager, connectionManager, client
+                capacityManager, connectionManager, client, owner()
         );
         SubscriptionTarget target = target(101L, SubscriptionMode.QUOTE);
 
@@ -123,7 +125,7 @@ class SubscriptionServiceLifecycleTest {
 
         SubscriptionServiceImpl service = new SubscriptionServiceImpl(
                 repository, List.of(strategy), new SubscriptionReconciler(new SubscriptionModeResolver()),
-                capacityManager, connectionManager, client
+                capacityManager, connectionManager, client, owner()
         );
 
         service.executeReconciliation();
@@ -154,7 +156,7 @@ class SubscriptionServiceLifecycleTest {
 
         SubscriptionServiceImpl service = new SubscriptionServiceImpl(
                 repository, List.of(strategy), new SubscriptionReconciler(new SubscriptionModeResolver()),
-                capacityManager, connectionManager, client
+                capacityManager, connectionManager, client, owner()
         );
 
         service.executeReconciliation();
@@ -183,7 +185,7 @@ class SubscriptionServiceLifecycleTest {
 
         SubscriptionServiceImpl service = new SubscriptionServiceImpl(
                 repository, List.of(), new SubscriptionReconciler(new SubscriptionModeResolver()),
-                capacityManager, connectionManager, client
+                capacityManager, connectionManager, client, owner()
         );
         service.subscribeManual(Set.of(target));
 
@@ -213,7 +215,7 @@ class SubscriptionServiceLifecycleTest {
 
         SubscriptionServiceImpl service = new SubscriptionServiceImpl(
                 repository, List.of(emptyStrategy), new SubscriptionReconciler(new SubscriptionModeResolver()),
-                capacityManager, connectionManager, client
+                capacityManager, connectionManager, client, owner()
         );
 
         service.executeReconciliation();
@@ -239,5 +241,10 @@ class SubscriptionServiceLifecycleTest {
         return new SubscriptionTarget(
                 token, "TEST" + token, "NSE", mode, SubscriptionPriority.CRITICAL_SPOT, "test"
         );
+    }
+    private LiveGatewayOwnership owner() {
+        LiveGatewayOwnership ownership = mock(LiveGatewayOwnership.class);
+        when(ownership.acceptsLiveWork()).thenReturn(true);
+        return ownership;
     }
 }

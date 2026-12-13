@@ -1,5 +1,6 @@
 package com.marketdata.subscription.strategy;
 
+import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.instrument.model.DerivativeContract;
 import com.marketdata.instrument.resolver.InstrumentResolver;
 import com.marketdata.subscription.model.SubscriptionPriority;
@@ -37,7 +38,7 @@ public class NearMonthFuturesStrategy implements SubscriptionStrategy {
 
     @Override
     public Set<SubscriptionTarget> resolveTargets() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(MarketTimeConstants.IST_ZONE_ID);
         Set<SubscriptionTarget> targets = new LinkedHashSet<>();
         for (String underlying : properties.getUniverse().getUnderlyings()) {
             List<DerivativeContract> futures = instrumentResolver.getActiveFutures(underlying).stream()

@@ -133,3 +133,10 @@ V44 adds verified trading session evidence with a segment/date/recorded-time loo
   are sourced from the pre-existing `EXECUTION_TRACKER.md`.
 - **43 migrations total**, V1 through V43, all present under `src/main/resources/db/migration`.
 
+
+## V45 live gateway ownership
+
+V45 introduces the durable singleton claim for the live gateway. It adds one
+table and leaves market-data tables and Kafka contracts intact. Historical
+replicas skip the claim. Recovery uses a fenced operator compare-and-delete.
+See [Single live gateway and historical replicas](../09-operations/RUNBOOKS.md#single-live-gateway-and-historical-replicas).

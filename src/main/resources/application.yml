@@ -75,6 +75,8 @@ spring:
     locations: classpath:db/migration
 
 marketdata:
+  live:
+    role: ${MBDC_LIVE_ROLE:GATEWAY}
   provider:
     historical-selection: ${HISTORICAL_PROVIDER:kite}
     kite:
@@ -192,24 +194,15 @@ marketdata:
     options:
       atm-wing-count: 10
     reconciliation-interval-ms: 30000
-  rust-sidecar:
-    enabled: false
-    binary-path: ${RUST_SIDECAR_BINARY_PATH:rust/target/release/rust-sidecar}
-    bind-host: 127.0.0.1
-    bind-port: 7878
-    kafka-brokers: ${spring.kafka.bootstrap-servers:localhost:9092}
-    default-topic: marketdata.rust.sidecar.live
-    connect-timeout: 10s
-    heartbeat-timeout: 10s
-    max-restart-attempts: 5
-    restart-backoff-initial: 1s
-    restart-backoff-max: 30s
     selection:
       mode: LEGACY
       universe:
         underlyings:
           - NIFTY
           - BANKNIFTY
+        spot-symbols:
+          NIFTY: NIFTY 50
+          BANKNIFTY: NIFTY BANK
         benchmark-symbols:
           - NIFTY 50
           - NIFTY BANK
@@ -264,6 +257,18 @@ marketdata:
         open-interest-weight: 1.0
         spread-weight: 1.0
         depth-weight: 1.0
+  rust-sidecar:
+    enabled: false
+    binary-path: ${RUST_SIDECAR_BINARY_PATH:rust/target/release/rust-sidecar}
+    bind-host: 127.0.0.1
+    bind-port: 7878
+    kafka-brokers: ${spring.kafka.bootstrap-servers:localhost:9092}
+    default-topic: marketdata.rust.sidecar.live
+    connect-timeout: 10s
+    heartbeat-timeout: 10s
+    max-restart-attempts: 5
+    restart-backoff-initial: 1s
+    restart-backoff-max: 30s
   topics:
     normalized-ticks: marketdata.ticks.normalized
     candles-1m: marketdata.candles.1m

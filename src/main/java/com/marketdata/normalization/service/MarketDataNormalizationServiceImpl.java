@@ -118,7 +118,7 @@ public class MarketDataNormalizationServiceImpl implements MarketDataNormalizati
         }
 
         // Keep ATM selection current before downstream publication or persistence can fail.
-        atmOptionStrategy.updateSpotPriceFromTick(tick);
+        atmOptionStrategy.updateSpotPriceFromTick(tick, resolvedInstrument);
 
         // 4. Route Validated Tick to In-Memory 1-Minute Candle Aggregator
         candleAggregator.processTick(tick);

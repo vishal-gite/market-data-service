@@ -1,5 +1,6 @@
 package com.marketdata.subscription.selection;
 
+import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.instrument.model.DerivativeContract;
 import com.marketdata.instrument.model.Instrument;
 import com.marketdata.instrument.model.OptionType;
@@ -49,7 +50,7 @@ public class AdaptiveSubscriptionSelectionEngine {
     ) {
         this(resolver, discovery, candidates, contextProvider, expiryPolicy, strikeCalculator,
                 coverageEvaluator, tierAssignment, rankingEngine, budgetManager, observations,
-                properties, Clock.systemDefaultZone());
+                properties, Clock.system(MarketTimeConstants.IST_ZONE_ID));
     }
 
     AdaptiveSubscriptionSelectionEngine(
@@ -193,8 +194,7 @@ public class AdaptiveSubscriptionSelectionEngine {
             Map<String, SubscriptionTarget> allCandidates,
             Map<String, String> candidateReasons
     ) {
-        List<String> symbols = new ArrayList<>(properties.getUniverse().getBenchmarkSymbols());
-        if (properties.getUniverse().isIncludeNiftyFinService()) symbols.add("NIFTY FIN SERVICE");
+        List<String> symbols = properties.getUniverse().effectiveBenchmarkSymbols();
         Set<String> discoveredSymbols = new HashSet<>();
         for (Instrument instrument : discovery.discoverBenchmarks(symbols)) {
             if (instrument.instrumentType() != com.marketdata.instrument.model.InstrumentType.INDEX) continue;

@@ -238,3 +238,19 @@ Per `../service-1-phase5/EXECUTION_TRACKER.md` and `../service-1-phase5/SESSION_
   confirmed.
 - No live-credentialed runtime verification of the Kite WebSocket feed was found in the evidence
   reviewed — only unit/code-level verification and a stale-image boot with no active Kite session.
+
+## Configurable live universe
+
+Under `marketdata.subscription.selection.universe`, configure the derivative
+`underlyings`, corresponding `spot-symbols` map and `benchmark-symbols`.
+Both selectors include every configured underlying's mapped spot in their core
+benchmark candidates. Use the benchmark list for additional context, including
+India VIX. Candidate eligibility still depends on the active instrument master
+and existing broker and selection limits. The map uses the resolved
+instrument-master symbol and has no fixed provider token. The bundled defaults retain NIFTY, BANKNIFTY and India
+VIX. Both legacy and adaptive selectors consume the same symbol map. The
+market-date cutoff uses Asia/Kolkata. Live expiry authority and chain membership
+remain tied to the applicable instrument and reference evidence.
+
+A single configured live-gateway process runs the selection and socket
+reconciliation. See the [gateway runbook](../09-operations/RUNBOOKS.md#single-live-gateway-and-historical-replicas).

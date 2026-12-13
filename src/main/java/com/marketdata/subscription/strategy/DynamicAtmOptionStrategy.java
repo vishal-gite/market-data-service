@@ -1,9 +1,11 @@
 package com.marketdata.subscription.strategy;
 
-import com.marketdata.common.constants.ExchangeConstants;
+import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.instrument.model.DerivativeContract;
 import com.marketdata.instrument.model.OptionType;
+import com.marketdata.instrument.model.Instrument;
+import com.marketdata.instrument.model.InstrumentType;
 import com.marketdata.instrument.resolver.InstrumentResolver;
 import com.marketdata.subscription.model.SubscriptionMode;
 import com.marketdata.subscription.model.SubscriptionPriority;
@@ -49,29 +51,29 @@ public class DynamicAtmOptionStrategy implements SubscriptionStrategy {
         }
     }
 
-    public void updateSpotPriceFromTick(NormalizedTick tick) {
-        if (tick == null) return;
-
-        if (tick.instrumentToken() == ExchangeConstants.TOKEN_NIFTY_50) {
-            updateSpotPrice(ExchangeConstants.UNDERLYING_NIFTY_50, tick.lastPrice());
-        } else if (tick.instrumentToken() == ExchangeConstants.TOKEN_NIFTY_BANK) {
-            updateSpotPrice(ExchangeConstants.UNDERLYING_NIFTY_BANK, tick.lastPrice());
+    public void updateSpotPriceFromTick(NormalizedTick tick, Instrument instrument) {
+        if (tick == null || instrument == null || instrument.instrumentType() != InstrumentType.INDEX
+                || !"NSE".equalsIgnoreCase(instrument.exchange())) return;
+        String symbol = instrument.tradingSymbol();
+        if (properties.getUniverse().getSpotSymbols().values().stream().anyMatch(symbol::equalsIgnoreCase)) {
+            updateSpotPrice(symbol, tick.lastPrice());
         }
     }
 
     @Override
     public Set<SubscriptionTarget> resolveTargets() {
         Set<SubscriptionTarget> targets = new LinkedHashSet<>();
-        addUnderlyingTargets(targets, "NIFTY", ExchangeConstants.UNDERLYING_NIFTY_50);
-        addUnderlyingTargets(targets, "BANKNIFTY", ExchangeConstants.UNDERLYING_NIFTY_BANK);
+        for (String underlying : properties.getUniverse().getUnderlyings()) {
+            addUnderlyingTargets(targets, underlying, properties.getUniverse().spotSymbol(underlying));
+        }
         return targets;
     }
 
     private void addUnderlyingTargets(Set<SubscriptionTarget> targets, String underlying, String spotKey) {
-        BigDecimal spot = latestUnderlyingPrices.get(spotKey.toUpperCase(Locale.ROOT));
+        BigDecimal spot = spotKey == null ? null : latestUnderlyingPrices.get(spotKey.toUpperCase(Locale.ROOT));
         if (spot == null) return;
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(MarketTimeConstants.IST_ZONE_ID);
         Optional<LocalDate> expiry = instrumentResolver.getAvailableExpiries(underlying).stream()
                 .filter(date -> !date.isBefore(today))
                 .min(Comparator.naturalOrder());

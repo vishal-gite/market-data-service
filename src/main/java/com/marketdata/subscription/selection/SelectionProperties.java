@@ -13,6 +13,10 @@ import org.springframework.validation.annotation.Validated;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Map;
 
 @Validated
 @ConfigurationProperties(prefix = "marketdata.subscription.selection")
@@ -62,7 +66,9 @@ public class SelectionProperties {
 
     @AssertTrue(message = "Selection thresholds are inconsistent")
     public boolean isPolicyConfigurationValid() {
-        return regime.getLowVixUpper() < regime.getHighVixLower()
+        return universe.getUnderlyings() != null && universe.getUnderlyings().stream()
+                .allMatch(underlying -> underlying != null && universe.spotSymbol(underlying) != null)
+                && regime.getLowVixUpper() < regime.getHighVixLower()
                 && antiChurn.getPromotionScoreThreshold() > antiChurn.getDemotionScoreThreshold()
                 && antiChurn.getCooldown() != null && !antiChurn.getCooldown().isNegative()
                 && antiChurn.getMinimumDwell() != null && !antiChurn.getMinimumDwell().isNegative()
@@ -73,10 +79,36 @@ public class SelectionProperties {
     public static class Universe {
         private List<String> underlyings = new ArrayList<>(List.of("NIFTY", "BANKNIFTY"));
         private List<String> benchmarkSymbols = new ArrayList<>(List.of("NIFTY 50", "NIFTY BANK", "INDIA VIX"));
+        private Map<String, String> spotSymbols = new LinkedHashMap<>(Map.of(
+                "NIFTY", "NIFTY 50", "BANKNIFTY", "NIFTY BANK"));
         private boolean includeNiftyFinService;
         private boolean includeFutures = true;
         public List<String> getUnderlyings() { return underlyings; }
         public void setUnderlyings(List<String> value) { underlyings = value; }
+        public Map<String, String> getSpotSymbols() { return spotSymbols; }
+        public void setSpotSymbols(Map<String, String> value) {
+            Map<String, String> normalized = new LinkedHashMap<>();
+            value.forEach((underlying, symbol) -> {
+                String key = underlying.trim().toUpperCase(Locale.ROOT);
+                if (key.isBlank() || symbol.isBlank() || normalized.putIfAbsent(key, symbol.trim()) != null) {
+                    throw new IllegalArgumentException("Invalid underlying spot symbol mapping");
+                }
+            });
+            spotSymbols = normalized;
+        }
+        public String spotSymbol(String underlying) {
+            return spotSymbols.get(underlying.trim().toUpperCase(Locale.ROOT));
+        }
+        public List<String> effectiveBenchmarkSymbols() {
+            var symbols = new LinkedHashSet<String>();
+            for (String symbol : benchmarkSymbols) symbols.add(symbol.trim().toUpperCase(Locale.ROOT));
+            for (String underlying : underlyings) {
+                String spot = spotSymbol(underlying);
+                if (spot != null) symbols.add(spot.toUpperCase(Locale.ROOT));
+            }
+            if (includeNiftyFinService) symbols.add("NIFTY FIN SERVICE");
+            return List.copyOf(symbols);
+        }
         public List<String> getBenchmarkSymbols() { return benchmarkSymbols; }
         public void setBenchmarkSymbols(List<String> value) { benchmarkSymbols = value; }
         public boolean isIncludeNiftyFinService() { return includeNiftyFinService; }

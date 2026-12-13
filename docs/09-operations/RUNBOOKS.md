@@ -90,3 +90,55 @@ These are **disabled by default** and must only be enabled explicitly, and
 only ever tested first against isolated disposable test tables — never
 production tables. See [`../02-architecture/flink-iceberg/`](../02-architecture/flink-iceberg/)
 for the maintenance job details before enabling.
+
+## Single live gateway and historical replicas
+
+Use the same MBDC artifact with `MBDC_LIVE_ROLE=GATEWAY` on one live collector and
+`MBDC_LIVE_ROLE=HISTORICAL` on separate historical workers. The default is
+`GATEWAY`. Every deployment for the feed must point to the same authoritative
+PostgreSQL database and schema. Keep Dhan and Angel One live feeds and the Rust
+sidecar disabled in historical replicas. Historical API and archival processing
+can run independently. The legacy recovery operations that republish to the
+live Kafka topics remain gateway operations, including manual spool drain and
+historical stream replay. Keep local spool volumes private to the gateway and
+transfer or reconcile them explicitly during a move.
+
+V45 creates an empty durable ownership table. The first upgraded gateway
+claims it before its live connection manager begins. A second gateway fails
+startup before authenticating, subscribing or consuming frames. The claim
+persists after a graceful stop, failed startup or crash. Neither a stale
+heartbeat nor a lost database connection authorizes a replacement.
+
+For rolling back or replacing a gateway:
+
+1. Stop the incumbent and disable its supervisor restart. Use the infrastructure
+   to prove the old process and any sidecar exited. If termination cannot be
+   established, fence the old host from the broker and publishing resources before
+   continuing. An application readiness check or SQL row age is insufficient.
+2. Confirm the broker session, Kafka/DB publication and spool boundary. Reconcile
+   any unacknowledged sends or retained spool entries. Record any unknown market
+   coverage gap with the existing recovery procedure.
+3. Read the existing claim and clear only the recorded UUID after external
+   fencing. Do this against the shared database as an operator with controlled
+   delete privileges. A zero-row delete means the claim changed. Stop and
+   reconcile before starting a replacement.
+
+   ```sql
+   SELECT owner_id, claimed_at FROM live_gateway_ownership WHERE singleton;
+   DELETE FROM live_gateway_ownership
+    WHERE singleton AND owner_id = CAST('<recorded-owner-uuid>' AS uuid)
+    RETURNING owner_id;
+   ```
+
+4. Start exactly one replacement gateway. Verify that it records a new UUID
+   before opening its socket. Validate subscription reconciliation and stream
+   continuity. Use manual authentication if a broker login is required.
+   Route Kite login, callback, status and revocation traffic to the gateway
+   since the existing auth API can change shared credential state. Historical
+   clients may use the stored session for provider REST reads. Multiple
+   historical processes can remain active during the gateway move.
+
+Before the first V45 gateway rollout, stop and externally fence any predecessor
+build that lacks this guard. The same requirement applies when reverting to such
+a build, since it ignores the ownership table. Keep the additive table on
+rollback. This procedure trades automatic takeover for producer exclusion.

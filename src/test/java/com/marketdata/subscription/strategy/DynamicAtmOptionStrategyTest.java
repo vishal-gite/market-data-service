@@ -1,9 +1,11 @@
 package com.marketdata.subscription.strategy;
 
-import com.marketdata.common.constants.ExchangeConstants;
+import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.common.models.NormalizedTick;
 import com.marketdata.instrument.model.DerivativeContract;
 import com.marketdata.instrument.model.OptionType;
+import com.marketdata.instrument.model.Instrument;
+import com.marketdata.instrument.model.InstrumentType;
 import com.marketdata.instrument.resolver.InstrumentResolver;
 import com.marketdata.normalization.model.TimestampSource;
 import com.marketdata.subscription.model.SubscriptionTarget;
@@ -27,7 +29,7 @@ class DynamicAtmOptionStrategyTest {
     void validatedIndexTicksDriveAtmCallsAndPutsAndIgnoreExpiredContracts() {
         InstrumentResolver resolver = mock(InstrumentResolver.class);
         DynamicAtmOptionStrategy strategy = new DynamicAtmOptionStrategy(resolver, new SelectionProperties());
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(MarketTimeConstants.IST_ZONE_ID);
         LocalDate expired = today.minusDays(1);
         LocalDate expiry = today.plusDays(3);
 
@@ -38,17 +40,42 @@ class DynamicAtmOptionStrategyTest {
         when(resolver.getActiveOptionChain("NIFTY", expiry)).thenReturn(niftyChain);
         when(resolver.getActiveOptionChain("BANKNIFTY", expiry)).thenReturn(bankChain);
 
-        strategy.updateSpotPriceFromTick(indexTick(ExchangeConstants.TOKEN_NIFTY_50, "22035"));
-        strategy.updateSpotPriceFromTick(indexTick(ExchangeConstants.TOKEN_NIFTY_BANK, "48035"));
+        Instrument nifty = index(101L, "NIFTY 50");
+        Instrument bank = index(102L, "NIFTY BANK");
+        strategy.updateSpotPriceFromTick(indexTick(101L, "22035"), nifty);
+        strategy.updateSpotPriceFromTick(indexTick(102L, "48035"), bank);
 
         Set<SubscriptionTarget> initialTargets = strategy.resolveTargets();
         assertEquals(Set.of(1000L, 1001L, 2000L, 2001L), tokens(initialTargets));
         assertEquals(Set.of(expiry), initialTargets.stream().map(SubscriptionTarget::expiry).collect(Collectors.toSet()));
 
-        strategy.updateSpotPriceFromTick(indexTick(ExchangeConstants.TOKEN_NIFTY_50, "22130"));
+        strategy.updateSpotPriceFromTick(indexTick(101L, "22130"), nifty);
 
         Set<SubscriptionTarget> rolledTargets = strategy.resolveTargets();
         assertEquals(Set.of(1002L, 1003L, 2000L, 2001L), tokens(rolledTargets));
+    }
+
+    @Test
+    void configuredUnderlyingUsesResolvedSpotSymbolAndUnchangedStrikeSemantics() {
+        InstrumentResolver resolver = mock(InstrumentResolver.class);
+        SelectionProperties properties = new SelectionProperties();
+        properties.getUniverse().setUnderlyings(List.of("CUSTOM"));
+        properties.getUniverse().setSpotSymbols(java.util.Map.of("custom", "CUSTOM INDEX"));
+        DynamicAtmOptionStrategy strategy = new DynamicAtmOptionStrategy(resolver, properties);
+        LocalDate expiry = LocalDate.now(MarketTimeConstants.IST_ZONE_ID).plusDays(1);
+        when(resolver.getAvailableExpiries("CUSTOM")).thenReturn(List.of(expiry));
+        when(resolver.getActiveOptionChain("CUSTOM", expiry))
+                .thenReturn(chain("CUSTOM", expiry, 100, 110, 120, 1_000L));
+
+        strategy.updateSpotPriceFromTick(indexTick(101L, "109"), index(101L, "NIFTY 50"));
+        assertEquals(Set.of(), tokens(strategy.resolveTargets()));
+        strategy.updateSpotPriceFromTick(indexTick(999L, "109"), index(999L, "CUSTOM INDEX"));
+        assertEquals(Set.of(1_002L, 1_003L), tokens(strategy.resolveTargets()));
+    }
+
+    private static Instrument index(long token, String symbol) {
+        return new Instrument(token, UUID.randomUUID(), token, symbol, symbol, BigDecimal.ZERO,
+                new BigDecimal("0.05"), 0, InstrumentType.INDEX, "INDICES", "NSE", true);
     }
 
     private static NormalizedTick indexTick(long token, String price) {

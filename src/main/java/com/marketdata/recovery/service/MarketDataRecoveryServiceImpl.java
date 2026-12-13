@@ -3,6 +3,7 @@ package com.marketdata.recovery.service;
 import com.marketdata.calendar.model.MarketSegment;
 import com.marketdata.calendar.service.TradingCalendarService;
 import com.marketdata.common.constants.MarketTimeConstants;
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.recovery.checkpoint.CheckpointManager;
 import com.marketdata.recovery.checkpoint.StreamCheckpoint;
 import com.marketdata.recovery.gap.DataGapRecord;
@@ -40,6 +41,7 @@ public class MarketDataRecoveryServiceImpl implements MarketDataRecoveryService 
     private final SubscriptionRepository subscriptionRepository;
     private final TradingCalendarService calendarService;
     private final Clock clock;
+    private final LiveGatewayOwnership ownership;
 
     public MarketDataRecoveryServiceImpl(
             CheckpointManager checkpointManager,
@@ -49,7 +51,8 @@ public class MarketDataRecoveryServiceImpl implements MarketDataRecoveryService 
             ReplayEngine replayEngine,
             SubscriptionRepository subscriptionRepository,
             TradingCalendarService calendarService,
-            Clock clock
+            Clock clock,
+            LiveGatewayOwnership ownership
     ) {
         this.checkpointManager = checkpointManager;
         this.gapDetectionService = gapDetectionService;
@@ -59,6 +62,7 @@ public class MarketDataRecoveryServiceImpl implements MarketDataRecoveryService 
         this.subscriptionRepository = subscriptionRepository;
         this.calendarService = calendarService;
         this.clock = clock;
+        this.ownership = ownership;
     }
 
     @Override
@@ -118,11 +122,13 @@ public class MarketDataRecoveryServiceImpl implements MarketDataRecoveryService 
 
     @Override
     public SpoolReplayResult triggerSpoolReplay(boolean deleteAfterReplay) {
+        ownership.requireLiveWork();
         return replayEngine.drainAndReplayDiskSpool(deleteAfterReplay);
     }
 
     @Override
     public ReplayResult triggerHistoricalStreamReplay(ReplayRequest request) {
+        ownership.requireLiveWork();
         return replayEngine.replayHistoricalWindow(request);
     }
 

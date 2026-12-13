@@ -165,3 +165,12 @@ these findings was performed.
 See [`../11-knowledge-base/KNOWN_ISSUES.md`](../11-knowledge-base/KNOWN_ISSUES.md) (KI-59
 through KI-63) for full defect-level detail and remediation evidence for each finding above.
 
+
+## Business-domain scaling boundary
+
+The MBDC deployment role and V45 singleton claim protect the live broker gateway.
+Historical replicas retain their backfill and archival duties. The configured
+selector universe binds derivative underlyings to resolved spot-index symbols.
+The default universe remains NIFTY and BANKNIFTY plus the existing benchmark
+set. See the [gateway deployment and replacement procedure](../09-operations/RUNBOOKS.md#single-live-gateway-and-historical-replicas).
+This phase does not qualify live capacity or broker takeover.

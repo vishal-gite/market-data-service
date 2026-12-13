@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @Component
 @Conditional(RustSidecarEnabledCondition.class)
+@org.springframework.context.annotation.DependsOn("liveGatewayOwnership")
 @EnableConfigurationProperties(RustSidecarProperties.class)
 public class RustSidecarLifecycleManager {
 

@@ -60,3 +60,8 @@ make a feature "work."
 
 Discovered additional invariants should be added here, not silently assumed
 elsewhere.
+
+18. **Keep one admitted live gateway per shared MBDC database.** The durable
+    claim outlives the process. Replacement requires external termination or
+    fencing followed by compare-and-delete of the recorded claim. A scheduled
+    retry, timeout or stale timestamp cannot grant a second owner.

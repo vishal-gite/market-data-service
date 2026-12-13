@@ -151,7 +151,7 @@ class CheckpointManagerImplTest {
                 mock(ReplayEngine.class),
                 subscriptions,
                 calendar,
-                clock
+                clock, mock(com.marketdata.connectivity.ownership.LiveGatewayOwnership.class)
         );
 
         recovery.runStartupCheckpointGapRecovery();

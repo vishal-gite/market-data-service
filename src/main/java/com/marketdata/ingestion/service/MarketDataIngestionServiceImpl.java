@@ -1,5 +1,6 @@
 package com.marketdata.ingestion.service;
 
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.ingestion.buffer.IngestionRingBuffer;
 import com.marketdata.ingestion.metrics.IngestionMetricsRecorder;
 import com.marketdata.ingestion.model.IngestionStats;
@@ -15,13 +16,16 @@ public class MarketDataIngestionServiceImpl implements MarketDataIngestionServic
 
     private final IngestionRingBuffer ringBuffer;
     private final IngestionMetricsRecorder metrics;
+    private final LiveGatewayOwnership ownership;
 
     public MarketDataIngestionServiceImpl(
             IngestionRingBuffer ringBuffer,
-            IngestionMetricsRecorder metrics
+            IngestionMetricsRecorder metrics,
+            LiveGatewayOwnership ownership
     ) {
         this.ringBuffer = ringBuffer;
         this.metrics = metrics;
+        this.ownership = ownership;
     }
 
     @Override
@@ -34,6 +38,10 @@ public class MarketDataIngestionServiceImpl implements MarketDataIngestionServic
 
     @Override
     public void handleIncomingBinarySlice(byte[] payload, int offset, int length, String connectionId) {
+        if (!ownership.acceptsLiveWork()) {
+            metrics.recordUnownedGatewayFrameRejected();
+            return;
+        }
         metrics.recordFrameReceived(length);
 
         RawPacketEnvelope envelope = new RawPacketEnvelope(

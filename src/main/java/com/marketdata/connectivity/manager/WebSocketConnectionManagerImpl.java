@@ -8,6 +8,7 @@ import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.health.ConnectionHealthMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.connectivity.reconnect.ReconnectManager;
 import com.marketdata.connectivity.websocket.KiteWebSocketClient;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
@@ -25,6 +26,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,6 +42,8 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final KiteAuthService authService;
     private final SubscriptionRepository subscriptionRepository;
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
+    private final LiveGatewayOwnership ownership;
+    private final Map<ConnectionIdentifier, CompletableFuture<Void>> connecting = new ConcurrentHashMap<>();
 
     public WebSocketConnectionManagerImpl(
             KiteWebSocketClient webSocketClient,
@@ -49,7 +53,8 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
             ConnectionHealthMonitor healthMonitor,
             KiteAuthService authService,
             SubscriptionRepository subscriptionRepository,
-            WebSocketLivenessHealthIndicator livenessHealthIndicator
+            WebSocketLivenessHealthIndicator livenessHealthIndicator,
+            LiveGatewayOwnership ownership
     ) {
         this.webSocketClient = webSocketClient;
         this.registry = registry;
@@ -59,10 +64,12 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         this.authService = authService;
         this.subscriptionRepository = subscriptionRepository;
         this.livenessHealthIndicator = livenessHealthIndicator;
+        this.ownership = ownership;
     }
 
     @PostConstruct
     public void init() {
+        if (!ownership.acceptsLiveWork()) return;
         log.info("Bootstrapping WebSocket Connection Manager...");
         startPrimaryConnection().whenComplete((res, ex) -> {
             if (ex != null) {
@@ -73,6 +80,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Override
     public CompletableFuture<Void> startPrimaryConnection() {
+        if (!ownership.acceptsLiveWork()) return CompletableFuture.completedFuture(null);
         Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
 
         if (tokenOpt.isEmpty()) {
@@ -107,6 +115,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @EventListener
     public void onConnectionStateChanged(ConnectionStateManager.ConnectionStateChangedEvent event) {
+        if (!ownership.acceptsLiveWork()) return;
         refreshWebSocketLiveness();
         if (event.newState() == ConnectionState.DISCONNECTED || event.newState() == ConnectionState.FAILED) {
             WebSocketConnection conn = registry.get(event.connectionId()).orElse(null);
@@ -123,6 +132,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     }
 
     private void executeReconnect(WebSocketConnection connection) {
+        if (!ownership.acceptsLiveWork()) return;
         Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
         if (tokenOpt.isEmpty()) {
             log.error("Reconnect aborted on [{}]: Access token expired or invalid", connection.getConnectionId());
@@ -134,17 +144,38 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     }
 
     private CompletableFuture<Void> connectConnection(WebSocketConnection connection, String accessToken) {
-        return webSocketClient.connect(connection, accessToken)
-                .thenRun(() -> {
-                    refreshWebSocketLiveness();
-                    log.info("RECONNECT SUCCESSFUL for [{}]. Restoring subscriptions...", connection.getConnectionId());
-                    replayActiveSubscriptions(connection.getConnectionId());
-                })
-                .exceptionally(ex -> {
-                    log.warn("Connection attempt failed for [{}]: {}", connection.getConnectionId(), ex.getMessage());
-                    reconnectManager.scheduleReconnect(connection, this::executeReconnect);
-                    return null;
-                });
+        if (!ownership.acceptsLiveWork()) return CompletableFuture.completedFuture(null);
+        var connectionId = connection.getConnectionId();
+        var attempt = new CompletableFuture<Void>();
+        var previous = connecting.putIfAbsent(connectionId, attempt);
+        if (previous != null) return previous;
+        if (connection.getState() == ConnectionState.CONNECTED && connection.getSocket() != null
+                && !connection.getSocket().isOutputClosed()) {
+            connecting.remove(connectionId, attempt);
+            attempt.complete(null);
+            return attempt;
+        }
+        try {
+            webSocketClient.connect(connection, accessToken)
+                    .thenRun(() -> {
+                        if (!ownership.acceptsLiveWork()) return;
+                        refreshWebSocketLiveness();
+                        log.info("Connection ready for [{}]. Restoring subscriptions.", connectionId);
+                        replayActiveSubscriptions(connectionId);
+                    })
+                    .whenComplete((ignored, failure) -> {
+                        connecting.remove(connectionId, attempt);
+                        if (failure != null && ownership.acceptsLiveWork()) {
+                            log.warn("Connection attempt failed for [{}]: {}", connectionId, failure.getMessage());
+                            reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+                        }
+                        attempt.complete(null);
+                    });
+        } catch (RuntimeException failure) {
+            connecting.remove(connectionId, attempt);
+            attempt.completeExceptionally(failure);
+        }
+        return attempt;
     }
 
     private void refreshWebSocketLiveness() {
@@ -154,6 +185,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Override
     public void replayActiveSubscriptions(ConnectionIdentifier id) {
+        if (!ownership.acceptsLiveWork()) return;
         List<SubscriptionRecord> recordsToReplay = new ArrayList<>();
         recordsToReplay.addAll(subscriptionRepository.findAllActive());
         recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.PENDING_ADD));
@@ -204,6 +236,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Override
     public CompletableFuture<Void> forceReconnect(ConnectionIdentifier id) {
+        ownership.requireLiveWork();
         WebSocketConnection conn = getConnection(id).orElseThrow();
         log.warn("OPERATOR TRIGGER: Force reconnect requested for [{}]", id);
 
@@ -238,7 +271,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")
     public void runWatchdogAudit() {
-        healthMonitor.auditLiveness();
+        if (ownership.acceptsLiveWork()) healthMonitor.auditLiveness();
     }
 
     private <T> List<List<T>> chunkList(List<T> list, int chunkSize) {

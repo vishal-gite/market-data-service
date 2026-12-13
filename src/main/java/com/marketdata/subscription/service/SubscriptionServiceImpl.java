@@ -1,11 +1,13 @@
 package com.marketdata.subscription.service;
 
 import com.marketdata.common.models.NormalizedTick;
+import com.marketdata.common.constants.MarketTimeConstants;
 import com.marketdata.normalization.model.EnrichedNormalizedEvent;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.manager.WebSocketConnectionManager;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.connectivity.websocket.KiteWebSocketClient;
 import com.marketdata.subscription.controller.exception.SubscriptionNotFoundException;
 import com.marketdata.subscription.manager.SubscriptionCapacityManager;
@@ -47,6 +49,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     private final SubscriptionCapacityManager capacityManager;
     private final WebSocketConnectionManager connectionManager;
     private final KiteWebSocketClient webSocketClient;
+    private final LiveGatewayOwnership ownership;
     private final SelectionProperties selectionProperties;
     private final AdaptiveSubscriptionSelectionEngine adaptiveSelectionEngine;
     private final SelectionDecisionAuditService selectionAuditService;
@@ -60,10 +63,11 @@ public class SubscriptionServiceImpl implements SubscriptionService {
             SubscriptionReconciler reconciler,
             SubscriptionCapacityManager capacityManager,
             WebSocketConnectionManager connectionManager,
-            KiteWebSocketClient webSocketClient
+            KiteWebSocketClient webSocketClient,
+            LiveGatewayOwnership ownership
     ) {
         this(repository, strategies, reconciler, capacityManager, connectionManager, webSocketClient,
-                null, null, null, null);
+                null, null, null, null, ownership);
     }
 
     @Autowired
@@ -77,9 +81,11 @@ public class SubscriptionServiceImpl implements SubscriptionService {
             SelectionProperties selectionProperties,
             AdaptiveSubscriptionSelectionEngine adaptiveSelectionEngine,
             SelectionDecisionAuditService selectionAuditService,
-            AntiChurnSelectionManager antiChurnSelectionManager
+            AntiChurnSelectionManager antiChurnSelectionManager,
+            LiveGatewayOwnership ownership
     ) {
         this.repository = repository;
+        this.ownership = ownership;
         this.strategies = strategies;
         this.reconciler = reconciler;
         this.capacityManager = capacityManager;
@@ -94,6 +100,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public synchronized void executeReconciliation() {
+        if (!ownership.acceptsLiveWork()) return;
         log.info("Starting scheduled subscription reconciliation cycle...");
         List<SubscriptionRecord> activeRecords = repository.findAllForReconciliation();
         capacityManager.rebuildAllocationCounts(activeRecords);
@@ -115,7 +122,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                             Math::max
                     ));
             AntiChurnResult antiChurn = antiChurnSelectionManager.apply(
-                    adaptive.targets(), activeRecords, Instant.now(), java.time.LocalDate.now(), rankingScores);
+                    adaptive.targets(), activeRecords, Instant.now(), java.time.LocalDate.now(MarketTimeConstants.IST_ZONE_ID), rankingScores);
             adaptive = applyAntiChurn(adaptive, antiChurn);
             if (selectionAuditService != null) {
                 selectionAuditService.persist(adaptive, selectionMode == SelectionMode.SHADOW
@@ -371,6 +378,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public void subscribeManual(Set<SubscriptionTarget> targets) {
+        ownership.requireLiveWork();
         List<SubscriptionRecord> existing = repository.findAllForReconciliation();
         int currentCount = existing.size();
         capacityManager.validateCapacity(targets.size(), currentCount);
@@ -452,6 +460,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Override
     @Transactional
     public void unsubscribeManual(Set<Long> instrumentTokens) {
+        ownership.requireLiveWork();
         if (instrumentTokens == null || instrumentTokens.isEmpty()) {
             return;
         }
@@ -509,6 +518,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
      */
     @EventListener
     public void onNormalizedMarketEvent(EnrichedNormalizedEvent event) {
+        if (!ownership.acceptsLiveWork()) return;
         NormalizedTick tick = event != null ? event.tick() : null;
         if (tick != null) {
             Instant observedAt = tick.systemIngressTimestamp();
@@ -539,6 +549,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
     @Override
     public void restoreActiveSubscriptionsOnReconnect(String connectionId) {
+        if (!ownership.acceptsLiveWork()) return;
         List<SubscriptionRecord> active = repository.findAllActive();
         String safeConn = resolveSafeConnectionId(connectionId);
         log.warn("CRITICAL RESTORE: Replaying {} subscriptions on connection: {}", active.size(), safeConn);

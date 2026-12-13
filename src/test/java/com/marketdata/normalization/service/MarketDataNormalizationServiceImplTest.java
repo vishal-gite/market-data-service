@@ -158,7 +158,7 @@ class MarketDataNormalizationServiceImplTest {
         assertTrue(result.isSuccess());
         var ordered = inOrder(qualityValidator, atmOptionStrategy, candleAggregator, publishingService, eventPublisher);
         ordered.verify(qualityValidator).validate(tick, "KITE_WEBSOCKET_BINARY", instrument);
-        ordered.verify(atmOptionStrategy).updateSpotPriceFromTick(tick);
+        ordered.verify(atmOptionStrategy).updateSpotPriceFromTick(tick, instrument);
         ordered.verify(candleAggregator).processTick(tick);
         ordered.verify(publishingService).publishNormalizedTick(tick, "1234567890");
         ordered.verify(eventPublisher).publishEvent(enriched);
@@ -168,7 +168,7 @@ class MarketDataNormalizationServiceImplTest {
                 .thenThrow(new IllegalStateException("synchronous Kafka setup failure"));
         assertThrows(IllegalStateException.class, () -> service.normalizeAndRoute(raw));
         ordered.verify(qualityValidator).validate(tick, "KITE_WEBSOCKET_BINARY", instrument);
-        ordered.verify(atmOptionStrategy).updateSpotPriceFromTick(tick);
+        ordered.verify(atmOptionStrategy).updateSpotPriceFromTick(tick, instrument);
         ordered.verify(candleAggregator).processTick(tick);
         ordered.verify(publishingService).publishNormalizedTick(tick, "1234567891");
 
