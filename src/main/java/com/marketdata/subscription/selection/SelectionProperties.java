@@ -68,6 +68,7 @@ public class SelectionProperties {
     public boolean isPolicyConfigurationValid() {
         return universe.getUnderlyings() != null && universe.getUnderlyings().stream()
                 .allMatch(underlying -> underlying != null && universe.spotSymbol(underlying) != null)
+                && (!universe.isRestrictLive() || mode == SelectionMode.ADAPTIVE && universe.isRestrictedConfigurationValid())
                 && regime.getLowVixUpper() < regime.getHighVixLower()
                 && antiChurn.getPromotionScoreThreshold() > antiChurn.getDemotionScoreThreshold()
                 && antiChurn.getCooldown() != null && !antiChurn.getCooldown().isNegative()
@@ -83,6 +84,19 @@ public class SelectionProperties {
                 "NIFTY", "NIFTY 50", "BANKNIFTY", "NIFTY BANK"));
         private boolean includeNiftyFinService;
         private boolean includeFutures = true;
+        private boolean restrictLive;
+
+        public boolean isRestrictLive() { return restrictLive; }
+        public void setRestrictLive(boolean value) { restrictLive = value; }
+
+        private boolean isRestrictedConfigurationValid() {
+            if (underlyings.isEmpty() || benchmarkSymbols == null || includeNiftyFinService
+                    || benchmarkSymbols.stream().anyMatch(symbol -> symbol == null || symbol.isBlank())) return false;
+            var enabled = underlyings.stream().map(name -> name.trim().toUpperCase(Locale.ROOT)).toList();
+            return enabled.stream().distinct().count() == enabled.size()
+                    && spotSymbols.entrySet().stream().noneMatch(entry -> !enabled.contains(entry.getKey())
+                            && effectiveBenchmarkSymbols().contains(entry.getValue().trim().toUpperCase(Locale.ROOT)));
+        }
         public List<String> getUnderlyings() { return underlyings; }
         public void setUnderlyings(List<String> value) { underlyings = value; }
         public Map<String, String> getSpotSymbols() { return spotSymbols; }

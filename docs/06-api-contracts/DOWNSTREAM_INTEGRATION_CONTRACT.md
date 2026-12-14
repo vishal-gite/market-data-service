@@ -1,5 +1,9 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
+## Restricted live scope pin
+
+Service-token-authenticated `GET /api/v1/subscriptions/live-scope` returns `gateway`, `restricted` and `manifestSha256`. The flags identify a process that owns the live gateway and has enabled the restricted adaptive universe. The SHA-256 identifies the exact bytes of the immutable manifest shared with QFAE. An unrestricted process returns a null digest. The response is configuration and ownership evidence. It carries no implication that a provider session is authenticated or any particular quote has reached Kafka. Public market-data event schemas are unchanged.
+
 The [pre-10.2A data assessment](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) distinguishes current provider support, retained archives, and scope limits. The legacy series-level rate endpoint filters declared availability. Use the exact-date contract for correction evidence. QFAE uses the separate latest-applicable endpoint for managed bootstrap and refresh.
 
 QFAE may acquire recorded contract specifications and validated rates by their existing authenticated reads. The legacy calendar schedule remains operational guidance. The evidence APIs below provide bounded qualification for analytical replay.

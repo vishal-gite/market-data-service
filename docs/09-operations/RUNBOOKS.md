@@ -93,9 +93,13 @@ for the maintenance job details before enabling.
 
 ## Single live gateway and historical replicas
 
-### NIFTY-first release gate
+### NIFTY-first restricted gateway
 
-Selecting a narrower automatic universe does not restrict previous subscription rows or manual commands. The gateway can replay an out-of-scope saved subscription during replacement. Do not use a NIFTY-only QFAE manifest as evidence that Service 1 is restricted. Require scope enforcement on the gateway and confirm the resulting supported provider subscriptions against the analytical manifest before activation. Keep the single live gateway and the separately deployed historical role.
+For a controlled test use the existing gateway artifact with the `nifty-first` Spring profile. Merge `docker-compose.nifty-first.yml` with the existing Compose file and set `MBDC_LIVE_SCOPE_MANIFEST_PATH` to the exact read-only file mounted by QFAE. Select NIFTY 50, NIFTY futures, NIFTY CE/PE and India VIX through the profile's existing adaptive policy. The planned cap is 48 instruments across two option expiries. The gateway rejects a profile/manifest mismatch and independently configured live feeds before claiming ownership. Historical workers use their existing profile and role.
+
+The adaptive selector computes maturity and strike candidates before matching their exact expiry, symbol, effective reference evidence and current canonical provider mapping against the pin. Unpinned targets are withheld. On reconnect, revalidate saved ACTIVE, PENDING_ADD and DISPATCHED rows against the current authorized contract identities and apply the current modes. An older omitted row cannot be retained by anti-churn. Manual requests must match an authoritative current target and use the same reconciliation path. The authenticated `GET /api/v1/subscriptions/live-scope` exposes the active gateway flag, restriction flag and SHA-256 of the pinned file.
+
+Use manual authentication if needed for the controlled data-only test. Check readiness, the manifest hash and the actual provider subscription set, including India VIX. Run the existing reconciliation if the initial ledger is empty and run it again after a fresh spot quote provides eligible strike context. Changes inside the pinned envelope use normal reconciliation. Once the exact mapped expiry passes, the expired contracts leave selection. An expiry or strike outside the envelope is withheld until a new matching manifest is deployed. For a new manifest, coordinate QFAE's new epoch with the fenced gateway replacement below. Live takeover, actual offer-window coverage and end-to-end recovery remain separately qualified.
 
 
 Use the same MBDC artifact with `MBDC_LIVE_ROLE=GATEWAY` on one live collector and

@@ -101,6 +101,10 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Transactional
     public synchronized void executeReconciliation() {
         if (!ownership.acceptsLiveWork()) return;
+        reconcile(null);
+    }
+
+    private void reconcile(SelectionRunResult preselected) {
         log.info("Starting scheduled subscription reconciliation cycle...");
         List<SubscriptionRecord> activeRecords = repository.findAllForReconciliation();
         capacityManager.rebuildAllocationCounts(activeRecords);
@@ -113,7 +117,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                 : resolveStrategyTargets();
         Set<SubscriptionTarget> desiredTargets = legacyTargets;
         if (selectionMode != SelectionMode.LEGACY) {
-            SelectionRunResult adaptive = adaptiveSelectionEngine.evaluate();
+            SelectionRunResult adaptive = preselected == null ? adaptiveSelectionEngine.evaluate() : preselected;
             Map<String, Double> rankingScores = adaptive.decisions().stream()
                     .filter(decision -> decision.rankingScore() != null)
                     .collect(java.util.stream.Collectors.toMap(
@@ -121,8 +125,10 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                             SelectionDecision::rankingScore,
                             Math::max
                     ));
-            AntiChurnResult antiChurn = antiChurnSelectionManager.apply(
-                    adaptive.targets(), activeRecords, Instant.now(), java.time.LocalDate.now(MarketTimeConstants.IST_ZONE_ID), rankingScores);
+            var retentionCandidates = selectionProperties.getUniverse().isRestrictLive()
+                    ? retainedWithinSelection(activeRecords, adaptive.targets()) : activeRecords;
+            AntiChurnResult antiChurn = antiChurnSelectionManager.apply(adaptive.targets(), retentionCandidates,
+                    Instant.now(), java.time.LocalDate.now(MarketTimeConstants.IST_ZONE_ID), rankingScores);
             adaptive = applyAntiChurn(adaptive, antiChurn);
             if (selectionAuditService != null) {
                 selectionAuditService.persist(adaptive, selectionMode == SelectionMode.SHADOW
@@ -149,6 +155,14 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         );
 
         applySubscriptionPlan(plan, activeRecords);
+    }
+
+    private List<SubscriptionRecord> retainedWithinSelection(List<SubscriptionRecord> records,
+                                                              Set<SubscriptionTarget> selected) {
+        var identities = selected.stream().collect(java.util.stream.Collectors.toMap(
+                SubscriptionTarget::instrumentToken, SubscriptionTarget::contractIdentity));
+        return records.stream().filter(record -> identities.containsKey(record.instrumentToken())
+                && identities.get(record.instrumentToken()).equals(record.contractIdentity())).toList();
     }
 
     private SelectionRunResult applyAntiChurn(SelectionRunResult run, AntiChurnResult antiChurn) {
@@ -377,8 +391,24 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
     @Override
     @Transactional
-    public void subscribeManual(Set<SubscriptionTarget> targets) {
+    public synchronized void subscribeManual(Set<SubscriptionTarget> targets) {
         ownership.requireLiveWork();
+        if (selectionProperties != null && selectionProperties.getUniverse().isRestrictLive()) {
+            var current = adaptiveSelectionEngine.evaluate();
+            var selected = current.targets().stream()
+                    .collect(java.util.stream.Collectors.toMap(SubscriptionTarget::instrumentToken, target -> target));
+            for (var requested : targets) {
+                var authoritative = selected.get(requested.instrumentToken());
+                if (authoritative == null || !authoritative.tradingSymbol().equalsIgnoreCase(requested.tradingSymbol())
+                        || !authoritative.exchange().equalsIgnoreCase(requested.exchange())
+                        || authoritative.requestedMode() != requested.requestedMode()) {
+                    throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                            "Manual subscription does not match the current verified live selection");
+                }
+            }
+            reconcile(current);
+            return;
+        }
         List<SubscriptionRecord> existing = repository.findAllForReconciliation();
         int currentCount = existing.size();
         capacityManager.validateCapacity(targets.size(), currentCount);

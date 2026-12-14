@@ -1,0 +1,26 @@
+marketdata:
+  subscription:
+    selection:
+      mode: ADAPTIVE
+      universe:
+        restrict-live: true
+        manifest: ${MBDC_LIVE_SCOPE_MANIFEST:}
+        underlyings: [NIFTY]
+        benchmark-symbols: [NIFTY 50, INDIA VIX]
+        include-futures: true
+      expiry:
+        include-nearest: true
+        include-next: true
+        include-monthly: false
+        max-option-expiries: 2
+        max-future-expiries: 2
+      strike:
+        policy: FIXED_WINGS
+        baseline-wings: 5
+      coverage:
+        max-options-per-underlying: 44
+        max-total-selected: 48
+      regime:
+        low-volatility-wing-multiplier: 1
+        normal-volatility-wing-multiplier: 1
+        high-volatility-wing-multiplier: 1

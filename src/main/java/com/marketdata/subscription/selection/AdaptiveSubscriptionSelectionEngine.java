@@ -32,6 +32,7 @@ public class AdaptiveSubscriptionSelectionEngine {
     private final MarketObservationProvider observations;
     private final SelectionProperties properties;
     private final Clock clock;
+    private final RestrictedLiveUniverse restricted;
 
     @Autowired
     public AdaptiveSubscriptionSelectionEngine(
@@ -46,11 +47,11 @@ public class AdaptiveSubscriptionSelectionEngine {
             LiquidityRankingEngine rankingEngine,
             SubscriptionBudgetManager budgetManager,
             MarketObservationProvider observations,
-            SelectionProperties properties
+            SelectionProperties properties, RestrictedLiveUniverse restricted
     ) {
         this(resolver, discovery, candidates, contextProvider, expiryPolicy, strikeCalculator,
                 coverageEvaluator, tierAssignment, rankingEngine, budgetManager, observations,
-                properties, Clock.system(MarketTimeConstants.IST_ZONE_ID));
+                properties, Clock.system(MarketTimeConstants.IST_ZONE_ID), restricted);
     }
 
     AdaptiveSubscriptionSelectionEngine(
@@ -68,6 +69,17 @@ public class AdaptiveSubscriptionSelectionEngine {
             SelectionProperties properties,
             Clock clock
     ) {
+        this(resolver, discovery, candidates, contextProvider, expiryPolicy, strikeCalculator,
+                coverageEvaluator, tierAssignment, rankingEngine, budgetManager, observations, properties, clock, null);
+    }
+
+    AdaptiveSubscriptionSelectionEngine(
+            InstrumentResolver resolver, InstrumentUniverseDiscovery discovery, CandidateInstrumentProvider candidates,
+            MarketContextProvider contextProvider, ExpirySelectionPolicy expiryPolicy,
+            DynamicStrikeRangeCalculator strikeCalculator, CoverageConstraintEvaluator coverageEvaluator,
+            SubscriptionTierAssignmentEngine tierAssignment, LiquidityRankingEngine rankingEngine,
+            SubscriptionBudgetManager budgetManager, MarketObservationProvider observations,
+            SelectionProperties properties, Clock clock, RestrictedLiveUniverse restricted) {
         this.resolver = resolver;
         this.discovery = discovery;
         this.candidates = candidates;
@@ -81,6 +93,7 @@ public class AdaptiveSubscriptionSelectionEngine {
         this.observations = observations;
         this.properties = properties;
         this.clock = clock;
+        this.restricted = restricted;
     }
 
     public SelectionRunResult evaluate() {
@@ -98,7 +111,7 @@ public class AdaptiveSubscriptionSelectionEngine {
         for (String underlying : properties.getUniverse().getUnderlyings()) {
             BigDecimal spot = context.spotFor(underlying);
             ContractDiscoveryResult discoveryResult = candidates.optionDiscovery(underlying, today);
-            List<DerivativeContract> contracts = discoveryResult.contracts();
+            List<DerivativeContract> contracts = withoutExpiredContracts(discoveryResult.contracts(), now);
             for (ContractDiscoveryResult.RejectedContract duplicate : discoveryResult.rejected()) {
                 String auditIdentity = identity(duplicate.contract()) + "|REJECTED_DUPLICATE|"
                         + duplicate.contract().instrumentToken();
@@ -146,7 +159,8 @@ public class AdaptiveSubscriptionSelectionEngine {
                     String id = identity(contract);
                     if (!selectedStrikes.contains(contract.strikePrice())) {
                         SubscriptionTarget monitoring = monitoringTarget(contract);
-                        allCandidates.put(id, monitoring);
+                        if (restricted == null || !restricted.enabled()) allCandidates.put(id, monitoring);
+                        else rejectedCandidates.put(id, monitoring);
                         candidateReasons.put(id, "OUTSIDE_" + range.reason() + "_LOW_COST_MONITORING");
                         continue;
                     }
@@ -159,7 +173,7 @@ public class AdaptiveSubscriptionSelectionEngine {
         }
 
         if (properties.getUniverse().isIncludeFutures()) {
-            discoverFutures(today, allCandidates, candidateReasons, rejectedCandidates);
+            discoverFutures(today, now, allCandidates, candidateReasons, rejectedCandidates);
         }
 
         List<SubscriptionTarget> targets = List.copyOf(allCandidates.values());
@@ -185,9 +199,20 @@ public class AdaptiveSubscriptionSelectionEngine {
         Set<SubscriptionTarget> selectedTargets = budget.selected().stream()
                 .map(RankedCandidate::target)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (restricted != null && restricted.enabled()) {
+            var authorized = restricted.authorized(selectedTargets, now);
+            var authorizedIdentities = authorized.stream().map(SubscriptionTarget::contractIdentity).collect(Collectors.toSet());
+            decisions = decisions.stream().map(decision -> decision.selected() && !authorizedIdentities.contains(decision.contractIdentity())
+                    ? decision.withTarget(false, "REJECTED", "OUTSIDE_PINNED_LIVE_SCOPE", null) : decision).toList();
+            selectedTargets = authorized;
+        }
         return new SelectionRunResult(runId, now, properties.getMode().name(), context,
                 Collections.unmodifiableSet(selectedTargets), decisions, decisions.size(),
                 selectedTargets.size(), decisions.size() - selectedTargets.size());
+    }
+
+    private List<DerivativeContract> withoutExpiredContracts(List<DerivativeContract> contracts, Instant now) {
+        return restricted == null ? contracts : restricted.withoutExpiredContracts(contracts, now);
     }
 
     private void discoverBenchmarks(
@@ -215,14 +240,14 @@ public class AdaptiveSubscriptionSelectionEngine {
     }
 
     private void discoverFutures(
-            LocalDate today,
+            LocalDate today, Instant now,
             Map<String, SubscriptionTarget> allCandidates,
             Map<String, String> candidateReasons,
             Map<String, SubscriptionTarget> rejectedCandidates
     ) {
         for (String underlying : properties.getUniverse().getUnderlyings()) {
             ContractDiscoveryResult discoveryResult = candidates.futureDiscovery(underlying, today);
-            List<DerivativeContract> futures = discoveryResult.contracts();
+            List<DerivativeContract> futures = withoutExpiredContracts(discoveryResult.contracts(), now);
             for (ContractDiscoveryResult.RejectedContract duplicate : discoveryResult.rejected()) {
                 String auditIdentity = identity(duplicate.contract()) + "|REJECTED_DUPLICATE|"
                         + duplicate.contract().instrumentToken();

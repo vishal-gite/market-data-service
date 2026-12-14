@@ -1,0 +1,7 @@
+services:
+  app:
+    environment:
+      SPRING_PROFILES_ACTIVE: nifty-first
+      MBDC_LIVE_SCOPE_MANIFEST: /etc/marketdata/live-manifest.json
+    volumes:
+      - ${MBDC_LIVE_SCOPE_MANIFEST_PATH:?Set the shared live manifest path}:/etc/marketdata/live-manifest.json:ro

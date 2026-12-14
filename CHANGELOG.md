@@ -1,5 +1,11 @@
 # Changelog
 
+## Prompt 10.2B.2B.3R restricted live gateway
+
+- Add the selectable NIFTY-first configuration and pin the same read-only live manifest as QFAE.
+- Recheck current canonical provider identity during adaptive selection. Use the same selection for manual admission, anti-churn and saved subscription replay.
+- Expose the authenticated gateway manifest pin without changing market-data events or the historical role.
+
 ## G3 strict risk-free selection
 
 - Add the authenticated latest-applicable rate lookup with valuation date, knowledge and freshness constraints. Retain legacy availability ordering and exact-date historical revision compatibility.

@@ -16,6 +16,10 @@ import com.marketdata.subscription.model.SubscriptionMode;
 import com.marketdata.subscription.model.SubscriptionRecord;
 import com.marketdata.subscription.model.SubscriptionStatus;
 import com.marketdata.subscription.repository.SubscriptionRepository;
+import com.marketdata.subscription.selection.AdaptiveSubscriptionSelectionEngine;
+import com.marketdata.subscription.selection.RestrictedLiveUniverse;
+import com.marketdata.subscription.model.SubscriptionTarget;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -43,6 +47,8 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final SubscriptionRepository subscriptionRepository;
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
     private final LiveGatewayOwnership ownership;
+    private final RestrictedLiveUniverse restricted;
+    private final AdaptiveSubscriptionSelectionEngine adaptive;
     private final Map<ConnectionIdentifier, CompletableFuture<Void>> connecting = new ConcurrentHashMap<>();
 
     public WebSocketConnectionManagerImpl(
@@ -56,6 +62,16 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
             WebSocketLivenessHealthIndicator livenessHealthIndicator,
             LiveGatewayOwnership ownership
     ) {
+        this(webSocketClient, registry, stateManager, reconnectManager, healthMonitor, authService,
+                subscriptionRepository, livenessHealthIndicator, ownership, null, null);
+    }
+
+    @Autowired
+    public WebSocketConnectionManagerImpl(KiteWebSocketClient webSocketClient, ConnectionRegistry registry,
+            ConnectionStateManager stateManager, ReconnectManager reconnectManager, ConnectionHealthMonitor healthMonitor,
+            KiteAuthService authService, SubscriptionRepository subscriptionRepository,
+            WebSocketLivenessHealthIndicator livenessHealthIndicator, LiveGatewayOwnership ownership,
+            RestrictedLiveUniverse restricted, AdaptiveSubscriptionSelectionEngine adaptive) {
         this.webSocketClient = webSocketClient;
         this.registry = registry;
         this.stateManager = stateManager;
@@ -65,6 +81,8 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         this.subscriptionRepository = subscriptionRepository;
         this.livenessHealthIndicator = livenessHealthIndicator;
         this.ownership = ownership;
+        this.restricted = restricted;
+        this.adaptive = adaptive;
     }
 
     @PostConstruct
@@ -190,7 +208,12 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         recordsToReplay.addAll(subscriptionRepository.findAllActive());
         recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.PENDING_ADD));
         recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.DISPATCHED));
+        boolean narrowed = restricted != null && restricted.enabled();
+        var approved = narrowed ? adaptive.evaluate().targets().stream().collect(
+                Collectors.toMap(SubscriptionTarget::instrumentToken, target -> target)) : Map.<Long, SubscriptionTarget>of();
         recordsToReplay = recordsToReplay.stream()
+                .filter(record -> !narrowed || approved.containsKey(record.instrumentToken())
+                        && approved.get(record.instrumentToken()).contractIdentity().equals(record.contractIdentity()))
                 .filter(record -> id.value().equals(record.allocatedConnectionId()))
                 .collect(Collectors.collectingAndThen(
                         Collectors.toMap(SubscriptionRecord::instrumentToken, record -> record, (left, right) -> left),
@@ -207,9 +230,10 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         }
 
         Map<SubscriptionMode, List<Long>> modeMap = recordsToReplay.stream()
-                .filter(record -> record.currentMode() != null || record.desiredMode() != null)
+                .filter(record -> narrowed || record.currentMode() != null || record.desiredMode() != null)
                 .collect(Collectors.groupingBy(
-                        record -> record.currentMode() == null ? record.desiredMode() : record.currentMode(),
+                        record -> narrowed ? approved.get(record.instrumentToken()).requestedMode()
+                                : record.currentMode() == null ? record.desiredMode() : record.currentMode(),
                         Collectors.mapping(SubscriptionRecord::instrumentToken, Collectors.toList())
                 ));
 

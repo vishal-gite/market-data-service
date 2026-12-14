@@ -97,7 +97,7 @@ class MarketContextProviderTest {
                 new CoverageConstraintEvaluator(props), new SubscriptionTierAssignmentEngine(props),
                 new LiquidityRankingEngine(observations, new InstrumentDataQualityEvaluator(), props),
                 new SubscriptionBudgetManager(props, application, new SubscriptionPriorityManager()),
-                observations, props);
+                observations, props, java.time.Clock.system(com.marketdata.common.constants.MarketTimeConstants.IST_ZONE_ID));
 
         assertThat(adaptive.evaluate().targets()).extracting(SubscriptionTarget::tradingSymbol)
                 .containsExactlyInAnyOrder("CUSTOM INDEX", "INDIA VIX");

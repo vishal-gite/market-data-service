@@ -19,6 +19,9 @@ import com.marketdata.subscription.model.SubscriptionRecord;
 import com.marketdata.subscription.model.SubscriptionStatus;
 import com.marketdata.subscription.model.SubscriptionTarget;
 import com.marketdata.subscription.repository.SubscriptionRepository;
+import com.marketdata.subscription.selection.AdaptiveSubscriptionSelectionEngine;
+import com.marketdata.subscription.selection.RestrictedLiveUniverse;
+import com.marketdata.subscription.selection.SelectionRunResult;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.WebSocket;
@@ -114,6 +117,49 @@ class WebSocketConnectionManagerTest {
                 SubscriptionStatus.DISPATCHED,
                 "Re-dispatched on reconnect to WS_CONN_0"
         );
+    }
+
+    @Test
+    void restrictedReconnectReplaysOnlyFreshlySelectedContractIdentitiesAndModes() {
+        var client = mock(KiteWebSocketClient.class);
+        var registry = new ConnectionRegistry();
+        var repository = mock(SubscriptionRepository.class);
+        var connection = registry.getPrimary();
+        connection.setSocket(mock(WebSocket.class));
+        connection.setState(ConnectionState.CONNECTED);
+        var scope = mock(RestrictedLiveUniverse.class);
+        var selector = mock(AdaptiveSubscriptionSelectionEngine.class);
+        var selection = mock(SelectionRunResult.class);
+        when(scope.enabled()).thenReturn(true);
+        var nifty = new SubscriptionTarget(41, "NIFTY 50", "NSE", SubscriptionMode.QUOTE,
+                SubscriptionPriority.CRITICAL_SPOT, "fixture");
+        var reassigned = new SubscriptionTarget(44, "NIFTY-REASSIGNED", "NFO", SubscriptionMode.FULL,
+                SubscriptionPriority.CRITICAL_SPOT, "fixture");
+        when(selector.evaluate()).thenReturn(selection);
+        when(selection.targets()).thenReturn(Set.of(nifty, reassigned));
+        when(repository.findAllActive()).thenReturn(List.of(
+                SubscriptionRecord.createInitial(nifty, "WS_CONN_0").withStatus(SubscriptionStatus.ACTIVE, null),
+                SubscriptionRecord.createInitial(bank(42), "WS_CONN_0").withStatus(SubscriptionStatus.ACTIVE, null)));
+        when(repository.findByStatus(SubscriptionStatus.PENDING_ADD)).thenReturn(List.of(
+                SubscriptionRecord.createInitial(bank(43), "WS_CONN_0")));
+        when(repository.findByStatus(SubscriptionStatus.DISPATCHED)).thenReturn(List.of(
+                SubscriptionRecord.createInitial(bank(44), "WS_CONN_0").withStatus(SubscriptionStatus.DISPATCHED, null)));
+
+        var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
+                mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
+                repository, mock(WebSocketLivenessHealthIndicator.class), owner(), scope, selector);
+        manager.replayActiveSubscriptions(connection.getConnectionId());
+
+        verify(client).sendSubscribe(connection, List.of(41L));
+        verify(client).sendSetMode(connection, "QUOTE", List.of(41L));
+        verify(client, org.mockito.Mockito.times(1)).sendSubscribe(eq(connection), any());
+        verify(repository).updateStatusBatch(Set.of(41L), SubscriptionStatus.DISPATCHED,
+                "Re-dispatched on reconnect to WS_CONN_0");
+    }
+
+    private SubscriptionTarget bank(long token) {
+        return new SubscriptionTarget(token, "BANKNIFTY-OLD-" + token, "NFO", SubscriptionMode.FULL,
+                SubscriptionPriority.CRITICAL_SPOT, "fixture");
     }
 
     @Test

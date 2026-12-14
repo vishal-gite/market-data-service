@@ -22,6 +22,15 @@ import com.marketdata.subscription.model.SubscriptionRecord;
 import com.marketdata.subscription.model.SubscriptionStatus;
 import com.marketdata.subscription.model.SubscriptionTarget;
 import com.marketdata.subscription.repository.SubscriptionRepository;
+import com.marketdata.subscription.selection.AdaptiveSubscriptionSelectionEngine;
+import com.marketdata.subscription.selection.AntiChurnResult;
+import com.marketdata.subscription.selection.AntiChurnSelectionManager;
+import com.marketdata.subscription.selection.SelectionMode;
+import com.marketdata.subscription.selection.MarketContext;
+import com.marketdata.subscription.selection.MarketRegime;
+import com.marketdata.subscription.selection.SelectionProperties;
+import com.marketdata.subscription.selection.SelectionRunResult;
+import org.springframework.web.server.ResponseStatusException;
 import com.marketdata.subscription.strategy.SubscriptionStrategy;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +52,45 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doThrow;
 
 class SubscriptionServiceLifecycleTest {
+
+    @Test
+    void restrictedManualChecksSelectionAndAntiChurnCannotRetainUnselectedRows() {
+        var selected = target(101L, SubscriptionMode.QUOTE);
+        var older = SubscriptionRecord.createInitial(target(202L, SubscriptionMode.FULL), "primary")
+                .withStatus(SubscriptionStatus.ACTIVE, null);
+        var repository = mock(SubscriptionRepository.class);
+        when(repository.findAllForReconciliation()).thenReturn(List.of(older));
+        var client = mock(KiteWebSocketClient.class);
+        var connection = connectedPrimary();
+        var manager = mock(WebSocketConnectionManager.class);
+        when(manager.getConnection(any())).thenReturn(Optional.of(connection));
+        var capacity = mock(SubscriptionCapacityManager.class);
+        when(capacity.allocateConnectionId(any())).thenReturn("primary");
+        var properties = new SelectionProperties();
+        properties.setMode(SelectionMode.ADAPTIVE);
+        properties.getUniverse().setRestrictLive(true);
+        var engine = mock(AdaptiveSubscriptionSelectionEngine.class);
+        var evaluated = new SelectionRunResult(java.util.UUID.randomUUID(), Instant.EPOCH, "ADAPTIVE",
+                new MarketContext(MarketRegime.NORMAL_VOLATILITY, BigDecimal.ONE, null, null, null, null,
+                        Instant.EPOCH, "fixture"), Set.of(selected), List.of(), 1, 1, 0);
+        when(engine.evaluate()).thenReturn(evaluated);
+        var churn = mock(AntiChurnSelectionManager.class);
+        when(churn.apply(eq(Set.of(selected)), eq(List.of()), any(), any(), eq(java.util.Map.of())))
+                .thenReturn(new AntiChurnResult(Set.of(selected), java.util.Map.of()));
+        var service = new SubscriptionServiceImpl(repository, List.of(), new SubscriptionReconciler(new SubscriptionModeResolver()),
+                capacity, manager, client, properties, engine, null, churn, owner());
+
+        var forged = new SubscriptionTarget(202L, selected.tradingSymbol(), selected.exchange(), SubscriptionMode.QUOTE,
+                SubscriptionPriority.CRITICAL_SPOT, "manual");
+        org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class,
+                () -> service.subscribeManual(Set.of(forged)));
+        org.mockito.Mockito.verifyNoInteractions(client);
+
+        service.subscribeManual(Set.of(selected));
+        verify(client).sendUnsubscribe(connection, List.of(202L));
+        verify(client).sendSubscribe(connection, List.of(101L));
+        verify(churn).apply(eq(Set.of(selected)), eq(List.of()), any(), any(), eq(java.util.Map.of()));
+    }
 
     @Test
     void dispatchesSubscribeAndRecordsObservationWithoutChangingCommandState() {

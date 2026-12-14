@@ -1,6 +1,8 @@
 package com.marketdata.connectivity.ownership;
 
 import com.marketdata.config.application.ApplicationProperties;
+import com.marketdata.subscription.selection.RestrictedLiveUniverse;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,14 +26,22 @@ public class LiveGatewayOwnership {
     private final JdbcTemplate jdbc;
     private final Role role;
     private final boolean otherLiveIngressEnabled;
+    private final boolean restrictedLive;
     private final UUID ownerId = UUID.randomUUID();
     private volatile boolean acceptingLiveWork;
 
+    LiveGatewayOwnership(JdbcTemplate jdbc, Role role, ApplicationProperties properties, boolean sidecarEnabled) {
+        this(jdbc, role, properties, sidecarEnabled, null);
+    }
+
+    @Autowired
     public LiveGatewayOwnership(JdbcTemplate jdbc, @Value("${marketdata.live.role:GATEWAY}") Role role,
                                 ApplicationProperties properties,
-                                @Value("${marketdata.rust-sidecar.enabled:false}") boolean sidecarEnabled) {
+                                @Value("${marketdata.rust-sidecar.enabled:false}") boolean sidecarEnabled,
+                                RestrictedLiveUniverse restrictedUniverse) {
         this.jdbc = jdbc;
         this.role = role;
+        restrictedLive = restrictedUniverse != null && restrictedUniverse.enabled();
         var provider = properties.provider();
         otherLiveIngressEnabled = sidecarEnabled
                 || provider.dhan() != null && provider.dhan().liveFeedEnabled()
@@ -40,6 +50,9 @@ public class LiveGatewayOwnership {
 
     @PostConstruct
     void initialize() {
+        if (restrictedLive && otherLiveIngressEnabled) {
+            throw new IllegalStateException("Restricted live scope cannot admit independently configured feeds");
+        }
         if (role == Role.HISTORICAL) {
             if (otherLiveIngressEnabled) {
                 throw new IllegalStateException("Historical role requires live provider and sidecar inputs to be disabled");
