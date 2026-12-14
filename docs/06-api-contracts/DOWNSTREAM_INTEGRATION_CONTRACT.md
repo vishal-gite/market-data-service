@@ -2,6 +2,8 @@
 
 ## Restricted live scope pin
 
+The initial `SINGLE_UNDERLYING` policy requires one primary plus authoritative India VIX context. The generic validator checks agreement with the effective configured scope. Operator preflight enforces cardinality and the context requirement today. NIFTY is the current qualification scope. Future BANKNIFTY activation needs external configuration, compatible manifest preparation, a controlled gateway replacement and its own qualification. [Deployment policy](../09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment)
+
 ### Responsibilities and live wire boundary
 
 MBDC owns canonical mappings, event time and quality, normalized observations, finalized candles and authoritative candle corrections. QFAE owns value calculations, cuts, independent knowledge time, analytics coverage and revisions. Service 3 adoption requires an explicitly selected serving contract and qualified eligibility and recovery evidence. [QFAE data and event contracts](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/architecture/DATA_AND_EVENT_CONTRACTS.md)

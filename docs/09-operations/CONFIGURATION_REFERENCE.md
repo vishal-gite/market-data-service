@@ -29,6 +29,16 @@ Boot), overridden at runtime by the environment variables set in
 `application.yml` directly for the authoritative current defaults/property
 names, since configuration evolves faster than documentation.
 
+## Single-underlying deployment
+
+`SINGLE_UNDERLYING` is the initial deployment policy. Run one primary spot and its configured futures and options, with India VIX as market context. The packaged `nifty-first` overlay selects NIFTY for development and qualification. The default multi-underlying selector, independently configured historical ingestion and gateway ownership rules remain available.
+
+The adaptive selector uses the effective `marketdata.subscription.selection.universe.underlyings`, `spot-symbols`, `benchmark-symbols` and `include-futures`. Set `restrict-live=true` and mount the compatible QFAE manifest. For future BANKNIFTY qualification, supply the BANKNIFTY primary and spot mapping, the BANKNIFTY spot plus India VIX benchmarks, and the required derivative policy via external Spring configuration. Use a compatible manifest, exact-expiry routing/schedules and a controlled deployment of the same artifacts. There is no packaged BANKNIFTY-only deployment or tested configuration-only switchover in the current evidence.
+
+`SelectionProperties.Universe` rejects an empty or duplicate restricted underlying list and disallows a disabled configured spot as a benchmark. `RestrictedLiveUniverse` matches configured spot symbols, benchmarks and futures policy to the manifest, then verifies provider identities and timing when granting permits. These checks do not enforce exactly one primary or require India VIX specifically. Before deployment, verify that effective configuration and the manifest contain exactly one primary and the authoritative India VIX context. Leave Dhan, Angel One and the experimental Rust sidecar disabled for the controlled Kite gateway. A separate gateway cannot claim the same database singleton. [Shared preflight and open automation gaps](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment-preflight)
+
+Primary selection is driven by the configured spot map. `MarketContextProvider` still recognizes India VIX by the NSE index symbol, and `MarketContext` retains compatibility accessors for NIFTY and BANKNIFTY. Switching between those primaries does not require changing the VIX symbol. Generalizing the volatility benchmark is outside the approved scope.
+
 ## Datasource / persistence
 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`,
 `SPRING_DATASOURCE_PASSWORD` — TimescaleDB connection.
