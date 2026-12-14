@@ -93,6 +93,11 @@ for the maintenance job details before enabling.
 
 ## Single live gateway and historical replicas
 
+### NIFTY-first release gate
+
+Selecting a narrower automatic universe does not restrict previous subscription rows or manual commands. The gateway can replay an out-of-scope saved subscription during replacement. Do not use a NIFTY-only QFAE manifest as evidence that Service 1 is restricted. Require scope enforcement on the gateway and confirm the resulting supported provider subscriptions against the analytical manifest before activation. Keep the single live gateway and the separately deployed historical role.
+
+
 Use the same MBDC artifact with `MBDC_LIVE_ROLE=GATEWAY` on one live collector and
 `MBDC_LIVE_ROLE=HISTORICAL` on separate historical workers. The default is
 `GATEWAY`. Every deployment for the feed must point to the same authoritative
