@@ -1,5 +1,7 @@
 # Service 1 — Implementation and Live Data Status
 
+This is a dated operational record. For current architecture and NIFTY-first readiness use the [release boundary](docs/01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary). Historical observations and command logs below retain their original scope.
+
 **Verification snapshot:** 2026-11-11, approximately 11:42 IST. Runtime checks were read-only. No application was restarted or deployed, and no production data/configuration was changed.
 
 ## Summary

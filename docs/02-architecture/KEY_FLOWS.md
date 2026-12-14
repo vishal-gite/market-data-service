@@ -2,28 +2,40 @@
 
 ## Broker integration / live-tick flow
 
-```mermaid
-sequenceDiagram
-    participant Broker as Broker WebSocket
-    participant Conn as Connectivity Client
-    participant Dec as Packet Decoder
-    participant Norm as Normalizer
-    participant Ident as Identity Resolver
-    participant Qual as Quality/Dedup
-    participant Cdl as Candle Aggregator
-    participant Pub as Outbox + Kafka Publisher
-    participant DB as TimescaleDB
 
-    Broker->>Conn: binary tick packet
-    Conn->>Dec: decode(packet)
-    Dec->>Norm: raw fields
-    Norm->>Ident: resolve canonical instrument (point-in-time)
-    Ident->>Qual: validate + dedup
-    Qual->>Cdl: accepted tick
-    Cdl->>DB: persist tick / candle update
-    Cdl->>Pub: enqueue normalized event (outbox, same transaction as persist)
-    Pub->>Pub: async publish to Kafka
+```mermaid
+flowchart LR
+    K["Kite WebSocket"] --> Q["Bounded frame inbox"]
+    Q --> P["One binary decoder"]
+    P --> R["Instrument-ordered processing lanes"]
+    R --> N["Normalize, resolve identity, validate and deduplicate"]
+    N --> T["Normalized tick Kafka publisher"]
+    N --> C["Candle aggregation"]
+    N --> L["Local quote and persistence listeners"]
+    L --> D["TimescaleDB buffer and Redis latest"]
+    C --> S["Persist finalized candle"]
+    S --> E["Finalized candle publication"]
+    S --> O["Archive intent for eligible one-minute bars"]
 ```
+
+`IngestionWorker` and `InstrumentPartitionRouter` preserve lane order per instrument. Queue or lane rejection is observable. `MarketDataNormalizationServiceImpl` sends qualifying tick events through the separate Kafka tick publisher and raises local events for buffering and cache updates. These sinks do not share one commit. Finalized candles use persistence-before-publication, and eligible one-minute bars atomically record archive intent with their TimescaleDB write. Corrections use their own transactional outbox. See [Kafka topics](../06-api-contracts/KAFKA_TOPICS_REFERENCE.md) and [quality and dedup](../04-data-processing/DATA_QUALITY_AND_DEDUP.md).
+
+## Restricted gateway subscription lifecycle
+
+```mermaid
+flowchart LR
+    A["V45 singleton gateway ownership"] --> B["Manual Kite session and WebSocket"]
+    P["Profile, shared manifest and current identity"] --> S["Adaptive selection and exact expiry"]
+    B --> R["Restore only matching saved identity and current mode"]
+    S --> R
+    S --> C["Reconcile and apply anti-churn within scope"]
+    M["Manual request"] --> S
+    C --> W["Subscribe, change mode or unsubscribe"]
+    R --> W
+    W --> F["First eligible observation confirms data arrival"]
+```
+
+`RestrictedLiveUniverse` constrains `AdaptiveSubscriptionSelectionEngine`; `SubscriptionServiceImpl` and `WebSocketConnectionManagerImpl` use the authorized selection for dispatch and replay. The ordinary and warmup schedulers still reconcile. Test cold-context recovery separately. [Operator procedure](../09-operations/RUNBOOKS.md#nifty-first-restricted-gateway)
 
 ## Historical ingestion flow
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.2B.2B.3D documentation consolidation
+
+- Consolidate the repository index, operational settings and AI onboarding around the current live and historical paths.
+- Reconcile tick publication, saved subscription filtering, shared-manifest checks and the open NIFTY-first field and recovery gates.
+
 ## Prompt 10.2B.2B.3R restricted live gateway
 
 - Add the selectable NIFTY-first configuration and pin the same read-only live manifest as QFAE.

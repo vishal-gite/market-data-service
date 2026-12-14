@@ -2,6 +2,20 @@
 
 ## Restricted live scope pin
 
+### Responsibilities and live wire boundary
+
+MBDC owns canonical mappings, event time and quality, normalized observations, finalized candles and authoritative candle corrections. QFAE owns value calculations, cuts, independent knowledge time, analytics coverage and revisions. Service 3 adoption requires an explicitly selected serving contract and qualified eligibility and recovery evidence. [QFAE data and event contracts](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/architecture/DATA_AND_EVENT_CONTRACTS.md)
+
+| Boundary | Implemented contract |
+| --- | --- |
+| Source market topics | `marketdata.ticks.normalized`, `marketdata.candles.1m`, `marketdata.candles.5m`, `marketdata.candles.15m`, `marketdata.candles.corrected`. The Java event envelope has `metadata` and `payload` with an event ID, type, schema version and provider/instrument lineage as applicable. Use the [topic reference](KAFKA_TOPICS_REFERENCE.md) for names and partition details. |
+| Keys and time | Publisher resolves the canonical UUID key when possible, with the Java publisher's provider-qualified `kite:<token>` fallback for compatibility. Broker ordering is by partition and the consumer retains the original topic/partition/offset. Market clock provenance distinguishes actual exchange time from last-trade and receipt fallback. QFAE validates provider-qualified binding against the pinned evidence and records local knowledge time. Neither offset order nor receipt time proves exchange time. |
+| Quality and changes | Missing wire fields stay unknown. Finalized exchange candles and corrections retain timeframe and bucket identity. Sequenced correction carries original/revised values and authoritative identity. Shadow dedup uses source event identity and detects conflicting observations. Missing evidence prevents causal certification. |
+| Startup and transition | One fenced restricted gateway first, same immutable manifest bytes, authenticated digest/role/status, QFAE epoch pin and prepared topics/offsets. ATM and expiry in the envelope are re-evaluated by MBDC. Out-of-envelope selection is withheld. A new envelope requires coordinated gateway replacement and QFAE epoch. |
+| QFAE outputs | Legacy `analytics.*` remains authoritative externally. The private shadow writes chain and child revisions in Kafka and independently projects to PostgreSQL with observed-prefix checks. Current views, analytical as-of reads and SQL visibility are distinct. Future Service 3 consumption is deferred. |
+
+For the field checks, manifest preparation, actual enrollment, restart and safe shutdown, use the [shared controlled test checklist](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/09-operations/CONFIGURATION_REFERENCE.md#controlled-nifty-market-data-test).
+
 Service-token-authenticated `GET /api/v1/subscriptions/live-scope` returns `gateway`, `restricted` and `manifestSha256`. The flags identify a process that owns the live gateway and has enabled the restricted adaptive universe. The SHA-256 identifies the exact bytes of the immutable manifest shared with QFAE. An unrestricted process returns a null digest. The response is configuration and ownership evidence. It carries no implication that a provider session is authenticated or any particular quote has reached Kafka. Public market-data event schemas are unchanged.
 
 The [pre-10.2A data assessment](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) distinguishes current provider support, retained archives, and scope limits. The legacy series-level rate endpoint filters declared availability. Use the exact-date contract for correction evidence. QFAE uses the separate latest-applicable endpoint for managed bootstrap and refresh.
@@ -199,7 +213,7 @@ Dedupe guidance differs per topic — see §22.
 ## 14. Historical query APIs
 
 - `GET /api/v1/historical/research-datasets/{datasetId}/revisions/{revisionId}/data`
-  — bounded (≤10,000 rows/request, paginated), snapshot-pinned OHLCV/OI query.
+  — bounded (â‰¤10,000 rows/request, paginated), snapshot-pinned OHLCV/OI query.
 - `GET /api/v1/historical/rolling-options/data` — bounded, paginated
   (`truncated`-flagged) rolling-option query (Part 5 D1, closes KI-59); **not**
   snapshot-pinned (§3, §12).

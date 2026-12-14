@@ -1,63 +1,23 @@
-# System Context
+# System context
+
+MBDC is generic market-data infrastructure. The first deployment selects NIFTY 50, configured derivatives and India VIX. The diagram shows the target qualification topology built with existing MBDC and QFAE components. Provider sessions and the release envelope remain to be qualified.
 
 ```mermaid
-graph TB
-    subgraph External
-        KITE[Kite Connect API]
-        DHAN[Dhan API]
-        ANGEL[Angel One API]
-    end
-
-    subgraph "Service 1 — Market Broker Data Cluster (MBDC)"
-        S1[Market Broker Data Cluster<br/>Java 21 / Spring Boot]
-    end
-
-    subgraph "Service 2 — Market Analytics Service"
-        S2[Analytics Service<br/>Java 21 / Spring Boot]
-    end
-
-    subgraph "Service 3 — Feature Engineering Service"
-        S3[Feature Engineering Service<br/>Python 3.12]
-    end
-
-    subgraph Infrastructure
-        KAFKA[(Kafka)]
-        TSDB[(TimescaleDB)]
-        REDIS[(Redis)]
-        GARAGE[(Garage / S3)]
-        FLINK[Flink Cluster]
-    end
-
-    KITE -->|WebSocket + REST| S1
-    DHAN -->|WebSocket + REST| S1
-    ANGEL -->|WebSocket| S1
-
-    S1 --> TSDB
-    S1 --> REDIS
-    S1 -->|publish normalized data,<br/>candles, corrections,<br/>dataset/export events| KAFKA
-    S1 -->|archive events| KAFKA
-    KAFKA --> FLINK
-    FLINK --> GARAGE
-    FLINK -->|Iceberg catalog| TSDB
-
-    KAFKA -->|consume normalized<br/>market data| S2
-    S2 -->|publish analytics events| KAFKA
-    KAFKA -->|consume market +<br/>analytics events| S3
-
-    S1 -.->|REST: historical query,<br/>export, lineage| S2
-    S1 -.->|REST: historical query,<br/>export, lineage| S3
+flowchart LR
+    Kite["Kite live market data"] --> Gate["One restricted Java MBDC gateway"]
+    Gate --> Bus["Kafka canonical market events"]
+    Gate --> Data["TimescaleDB and Redis"]
+    Gate --> Pin["Authenticated shared manifest pin"]
+    Bus --> Legacy["QFAE legacy external authority"]
+    Bus --> Shadow["QFAE private Kafka Streams shadow"]
+    Pin --> Shadow
+    Shadow --> SQL["Independent SQL projector"]
+    Providers["Configured historical providers"] --> History["Independent MBDC historical role"]
+    History --> Archive["Archive Kafka and Flink jobs"]
+    Archive --> Store["Iceberg and Garage"]
+    SQL -. "Future qualified contract" .-> Features["Service 3 Feature Engineering"]
 ```
 
-## Boundary summary
-- **S1** owns ingestion, normalization, quality, candles, corrections,
-  historical archival/derivation/dataset/export/lineage.
-- **S2** owns pricing, IV, Greeks, options/futures/volatility/liquidity
-  analytics — consumes S1's Kafka output and REST APIs, never implemented
-  inside S1.
-- **S3** owns feature engineering, datasets (ML sense), labels, serving —
-  consumes S1 and S2 Kafka output and REST APIs.
+MBDC owns market-data contracts, storage and lineage. QFAE owns deterministic analytics and operates on declared source and reference evidence. Service 3 owns transformed features, training inputs and labels. Prediction and trading are outside these service boundaries. [Scope](../01-overview/SCOPE_AND_BOUNDARIES.md) · [Execution flows](KEY_FLOWS.md)
 
-See [`../12-decisions/ADR-008-service-boundaries.md`](../12-decisions/ADR-008-service-boundaries.md)
-for the boundary decision record, and
-[`../01-overview/SCOPE_AND_BOUNDARIES.md`](../01-overview/SCOPE_AND_BOUNDARIES.md)
-for the detailed scope statement.
+The same Java gateway can use the broader configuration once BANKNIFTY is qualified. The restricted profile disallows the independent alternative live feeds. Dhan and Angel One status and historical coverage are recorded separately. Additional QFAE workers require compatible epochs and workloads, and full multi-host qualification is still open. Historical Flink processing remains on separate jobs from the selected Java/Kafka Streams live analytics. [Providers](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md) · [Deployment](../09-operations/RUNBOOKS.md)

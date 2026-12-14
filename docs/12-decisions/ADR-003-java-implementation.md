@@ -6,9 +6,7 @@ principle be implemented in C++, Rust, or Java/JVM. The platform originally
 explored a Rust sidecar for the decode-critical path.
 
 ## Decision
-Implement the service primarily in Java 21 / Spring Boot, with a standalone
-Rust decoder library built but **not integrated** as a running sidecar
-process. All production live-path decoding runs in the JVM today.
+Use Java 21 / Spring Boot for the selected restricted Kite gateway. The repository contains optional Rust data-plane integration. It remains disabled and is incompatible with the NIFTY-first restricted gateway's single live enrollment path. Historical Flink jobs have a separate archival and derivation role. [Restricted gateway runbook](../09-operations/RUNBOOKS.md#nifty-first-restricted-gateway)
 
 ## Rationale (inferred from `docs/archive/S1_RUST_DATA_PLANE.md`)
 - Spring Boot's ecosystem (Kafka clients, JDBC, scheduling, Micrometer,
@@ -26,4 +24,4 @@ process. All production live-path decoding runs in the JVM today.
 - See ADR-009 for the sidecar-deferral decision specifically.
 
 ## Status
-Accepted (de facto — this is the implemented state), not formally revisited.
+Accepted for initial NIFTY-first deployment architecture. Live and sustained-capacity qualification remain open.

@@ -1,5 +1,28 @@
 # Configuration Reference
 
+## Deployment, subscription and flow controls
+
+Use the [base application YAML](../../src/main/resources/application.yml), [NIFTY override](../../src/main/resources/application-nifty-first.yml) and [configuration binding](../../src/main/java/com/marketdata/config/application/ApplicationProperties.java) for current keys. The [Compose overlay](../../docker-compose.nifty-first.yml) mounts the operator-supplied manifest. These are settings, not capacity guarantees.
+
+| Key | Base behavior and NIFTY-first override |
+| --- | --- |
+| `marketdata.live.role` / `MBDC_LIVE_ROLE` | Defaults to `GATEWAY`. Exactly one claims the database singleton. `HISTORICAL` has no live broker ownership; separately configured live feeds must be off. |
+| `marketdata.subscription.selection.mode` | `LEGACY` by default. `SHADOW` audits adaptive candidates without giving them subscription authority. `ADAPTIVE` dispatches the selected set and is required by the restricted profile. |
+| `marketdata.subscription.selection.universe.*` | Base underlyings NIFTY/BANKNIFTY, both spot aliases and India VIX benchmarks. `nifty-first` changes the list to NIFTY and NIFTY 50/India VIX benchmarks, with futures on. It sets `restrict-live=true` and reads `manifest` from `MBDC_LIVE_SCOPE_MANIFEST`. The Compose mount takes `MBDC_LIVE_SCOPE_MANIFEST_PATH`. |
+| `marketdata.subscription.selection.expiry.*` | Base enables nearest, next and monthly candidates, bounded by three option and two futures expiries. The restricted profile uses nearest and next, two each, with monthly selection off. The manifest pins exact UTC expiry; the selection policy uses Asia/Kolkata session dates. |
+| `marketdata.subscription.selection.strike.*` | Base adaptive policy `HYBRID` with ten baseline wings. Other enum values are `FIXED_WINGS`, `SPOT_RELATIVE` and `EXPECTED_MOVE`. NIFTY-first uses fixed five wings per side and straight multipliers of 1 for all regimes. Standalone `marketdata.subscription.options.atm-wing-count=10` controls the legacy strategy. |
+| `marketdata.subscription.selection.coverage.*` | Base adaptive cap 48 options per underlying and 150 total. Restricted cap 44 options and 48 total. Availability, exact expiry, liquidity tier and pinned evidence determine actual membership. |
+| `marketdata.subscription.selection.anti-churn.*` | Two-minute cooldown, five-minute minimum dwell and two repeated evaluations by default. Default promotion/demotion scores are 0.75/0.45. In restricted mode out-of-scope targets never use dwell or cooldown as an exception. |
+| `marketdata.subscription.selection.modes.*` | Default core benchmarks `QUOTE`, core options `FULL`, extended `QUOTE`, monitoring `LTP`, futures `FULL`. The restricted profile inherits these values. It excludes out-of-wing monitoring candidates. Mode/field compatibility remains a live-test prerequisite. |
+| `marketdata.subscription.reconciliation-interval-ms` | Periodic lifecycle check defaults to 30,000 ms. Lifecycle scheduling also includes Asia/Kolkata warmup, intraday and close checks. The singleton gate controls writes. |
+| `marketdata.provider.kite.*` | Configured cap one WebSocket and 3,000 tokens per connection. Historical request setting 3/s, separate from the WebSocket. The session validity buffer is 30 minutes. Use manual Kite auth in a controlled run. See provider-specific notes for Dhan and Angel One. |
+| `marketdata.provider.dhan.*` and `marketdata.provider.angel-one.*` | Live feeds default off. Dhan accepts `TICKER`, `QUOTE` or `FULL`. Angel One accepts `LTP`, `QUOTE` or `SNAP_QUOTE`. Leave both feeds off for the controlled Kite deployment. Their configured socket and token limits apply to separate provider integrations. |
+| `marketdata.ingestion.*` | Bounded frame inbox 65,536, one decode worker, four ordering lanes via `worker-threads`, lane capacity 4,096 and 50 ms submit timeout. Idle timeout 5 s and heartbeat audit interval 2,000 ms. Saturation rejection is measured explicitly. |
+| `marketdata.health.*`, `marketdata.buffer.*` | Stale tick threshold 15 s. Reconnect backoff 500 ms–10 s and zero configured attempt cap means retry without a count limit under the existing reconnect policy. Base persistence-buffer settings are 1,000 rows and 1,000 ms flush interval. |
+| Spring datasource, Redis and Kafka | Base hosts, security and connection settings are in YAML and the Compose files. Keep data on persistent volumes. Monitor inbox/lane saturation, producer acknowledgements, SQL/Redis failures, spool backlog, reconnect age, memory and storage independently. |
+
+The tradable Kite `LTP` frame is price-only. `QUOTE` includes quantity, cumulative volume and OHLC, with no wire trade/exchange timestamp, OI or depth in the implemented format. The FULL decoder handles variants with timestamps and depth, and reads OI only for the OI-bearing variant. Index packet types have their own fields. Treat normalized receipt fallback and missing values as such. [Kite field mapping](../03-data-providers/KITE_CONNECT_INTEGRATION.md) · [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md)
+
 Primary configuration source: `src/main/resources/application.yml` (Spring
 Boot), overridden at runtime by the environment variables set in
 `docker-compose.yml`. This document summarizes the categories; always check

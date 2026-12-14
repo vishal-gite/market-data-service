@@ -71,7 +71,7 @@ sequenceDiagram
     Dispatcher->>DB: claimById (FOR UPDATE SKIP LOCKED semantics)
     Dispatcher->>Kafka: publish(envelope) [sync ack wait]
     Dispatcher->>DB: markPublished
-    Note over Dispatcher,DB: sweepPending() runs independently every<br/>sweep-interval-ms, finds any still-PENDING row<br/>(crash recovery; not dependent on the nudge above)
+    Note over Dispatcher,DB: sweepPending() runs independently every<br/>sweep-interval-ms, finds any still-PENDING row<br/>(crash recovery independent of the nudge above)
     Kafka->>Consumer: @KafkaListener onCorrection
     Consumer->>StaleSvc: markStale(instrumentToken, tradingDate, "1m", correctionId)
     Note over StaleSvc: generation-aware, ledger-deduped upsert (rem-4.5)

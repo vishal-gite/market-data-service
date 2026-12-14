@@ -1,5 +1,19 @@
 # Implementation Status
 
+## Current release boundary
+
+MBDC is a generic, configuration-driven service. Kite is the selected restricted live path. The default `LEGACY` selector continues to support the broader configured universe, and historical ingestion retains its own role and provider coverage. The opt-in `nifty-first` profile selects NIFTY 50, configured derivatives and India VIX with one active gateway. BANKNIFTY support remains present and deferred from live activation.
+
+| Capability | Evidence and remaining boundary |
+| --- | --- |
+| Canonical ingestion, live Kafka, SQL and Redis | Implemented, with distinct acknowledgement and persistence boundaries. Earlier live evidence is revision-specific. [Runtime flows](../02-architecture/KEY_FLOWS.md) |
+| Restricted scope, saved replay, expiry and ATM | Implemented. Prompt 10.2B.2B.3R verified saved BANKNIFTY rejection, forged manual enrollment rejection, anti-churn filtering and synthetic exact-expiry rollover. Gateway ownership was also exercised on disposable PostgreSQL. [Runbook](../09-operations/RUNBOOKS.md#nifty-first-restricted-gateway) |
+| Shared manifest | Authenticated pin and QFAE startup rejection on mismatch verified in isolated service-contract tests. It does not report actual provider session or subscription coverage. [Integration](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#restricted-live-scope-pin) |
+| Live readiness | Provider fields by actual packet mode, membership agreement with the analytical cohort, and automatic re-enrollment after a restricted reconnect still need targeted verification. Live demand, sustained completion and complete eligible recovery remain open. [Pending gates](../11-knowledge-base/PENDING_WORK.md) |
+| Historical and other providers | Independent backfill, correction, archival and bounded research paths remain available within provider-specific coverage. Optional other live feeds and the Rust sidecar are outside the restricted gateway. [Capability matrix](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md) |
+
+The following sections retain original batch observations and acceptance context.
+
 F2 added bounded exact-date rate revision lookup using actual retrieval and available publication evidence. The [current pre-10.2A review](../03-data-providers/PROVIDER_CAPABILITY_MATRIX.md#pre-102a-data-scope-and-provider-evidence) records the legacy series selection gap M-G03. G3 adds the authenticated latest-applicable route for pricing callers. The legacy and exact-date contracts stay compatible. Existing live provider policy and MBDC development freeze still apply.
 
 Prompt 10.1-F1 records recoverable live candle identity with new V25 outbox payloads and reads verified prefixes from the audit/outbox transaction. V44 adds separately imported calendar evidence and historical session selection. Existing fallback schedules remain available for their operational callers. [Downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md#candle-and-calendar-evidence)

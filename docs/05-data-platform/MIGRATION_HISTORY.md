@@ -2,6 +2,8 @@
 
 V44 adds verified trading session evidence with a segment/date/recorded-time lookup. Candle recovery extends V25 JSON payloads without changing applied migrations.
 
+The current tree contains V1 through V45. The earlier count of 43 below describes the original Part 5 closure before verified sessions and live gateway ownership. The NIFTY-first profile and shared manifest preflight reuse existing schema.
+
 > Chronological list of every Flyway migration found under
 > [`../../src/main/resources/db/migration`](../../src/main/resources/db/migration) (V1 through V43 — the full
 > set present in the repository). Purpose is derived from the SQL content/header comments of each file; see
@@ -131,7 +133,7 @@ V44 adds verified trading session evidence with a segment/date/recorded-time loo
   required a migration (**V43**, above).
 - No migration has been re-run or re-verified as part of producing this documentation; all status claims above
   are sourced from the pre-existing `EXECUTION_TRACKER.md`.
-- **43 migrations total**, V1 through V43, all present under `src/main/resources/db/migration`.
+- **Part 5 snapshot:** 43 migrations, V1 through V43, all present under `src/main/resources/db/migration`.
 
 
 ## V45 live gateway ownership

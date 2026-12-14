@@ -27,17 +27,17 @@ erDiagram
     }
     exchange_instruments {
         bigint instrument_token PK
-        uuid version_id PK_FK
+        uuid version_id PK, FK
         varchar trading_symbol
     }
     derivative_contracts {
-        uuid version_id PK_FK
+        uuid version_id PK, FK
         bigint instrument_token PK
         text underlying
         date expiry_date
     }
     dhan_historical_instrument_mappings {
-        bigint instrument_token PK_FK
+        bigint instrument_token PK, FK
         uuid version_id FK
         varchar security_id
     }
@@ -209,12 +209,12 @@ erDiagram
         varchar availability_status
     }
     research_dataset_revision_publications {
-        uuid research_dataset_revision_id PK_FK
+        uuid research_dataset_revision_id PK, FK
         varchar event_type PK
         varchar status
     }
     stale_partition_reprocessing_jobs {
-        uuid processing_job_id PK_FK
+        uuid processing_job_id PK, FK
         bigint instrument_token
         date trading_date
         varchar timeframe
