@@ -14,6 +14,8 @@ import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
@@ -32,6 +34,8 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
     private final InstrumentRepository repository;
     private final InstrumentResolver resolver;
     private final ApplicationEventPublisher eventPublisher;
+    private boolean initializing;
+    private InstrumentMasterSyncedEvent startupNotification;
 
     public InstrumentMasterServiceImpl(
             InstrumentProvider provider,
@@ -51,7 +55,16 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
 
     @PostConstruct
     @Override
-    public void initializeCacheOnStartup() {
+    public synchronized void initializeCacheOnStartup() {
+        initializing = true;
+        try {
+            loadInitialMaster();
+        } finally {
+            initializing = false;
+        }
+    }
+
+    private void loadInitialMaster() {
         log.info("Checking for existing active Instrument Master version in database...");
         Optional<MasterVersionRecord> activeVersionOpt = repository.getActiveMasterVersion();
 
@@ -65,7 +78,7 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
 
             resolver.reloadCache(instruments, derivatives);
             log.info("Startup Instrument Cache ready with {} active instruments.", instruments.size());
-            eventPublisher.publishEvent(new InstrumentMasterSyncedEvent(active.versionId(), instruments, derivatives));
+            notifyMasterSync(new InstrumentMasterSyncedEvent(active.versionId(), instruments, derivatives));
         } else {
             log.warn("No active Instrument Master version found in database! Triggering cold master sync...");
             syncMasterDaily();
@@ -130,6 +143,22 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
             repository.updateMasterVersionStatus(newVersionId, MasterSyncStatus.FAILED, 0, 0, 0);
             throw new RuntimeException("Instrument Master synchronization failed: " + e.getMessage(), e);
         }
+    }
+
+    private void notifyMasterSync(InstrumentMasterSyncedEvent event) {
+        if (initializing) {
+            startupNotification = event;
+        } else {
+            eventPublisher.publishEvent(event);
+        }
+    }
+
+    @EventListener(ContextRefreshedEvent.class)
+    synchronized void publishStartupMaster() {
+        // Annotation-based mapping listeners are registered after singleton initialization.
+        var startup = startupNotification;
+        startupNotification = null;
+        if (startup != null) eventPublisher.publishEvent(startup);
     }
 
     @Override

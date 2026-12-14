@@ -21,6 +21,22 @@ import static org.mockito.Mockito.verify;
 class WebSocketFrameListenerTest {
 
     @Test
+    void opensWithTransportActivityBeforeTheFirstProviderFrame() {
+        var connection = new WebSocketConnection(ConnectionIdentifier.primary());
+        var socket = mock(WebSocket.class);
+        var heartbeat = mock(HeartbeatMonitor.class);
+        var ingestion = mock(MarketDataIngestionService.class);
+        var health = mock(WebSocketLivenessHealthIndicator.class);
+        var listener = new WebSocketFrameListener(connection, ingestion, heartbeat, health, () -> {});
+
+        listener.onOpen(socket);
+
+        verify(heartbeat).recordActivity(connection.getConnectionId());
+        verify(socket).request(1);
+        org.mockito.Mockito.verifyNoInteractions(ingestion, health);
+    }
+
+    @Test
     void closeFromTheCurrentActiveSocketInvokesTheClosedCallback() {
         WebSocketConnection connection = new WebSocketConnection(ConnectionIdentifier.primary());
         WebSocket currentSocket = mock(WebSocket.class);

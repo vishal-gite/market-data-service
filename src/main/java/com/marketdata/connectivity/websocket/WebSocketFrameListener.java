@@ -89,6 +89,7 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     public void onOpen(WebSocket webSocket) {
         log.info("WebSocket transport channel OPENED for {}", connection.getConnectionId());
         connection.setSocket(webSocket);
+        heartbeatMonitor.recordActivity(connection.getConnectionId());
         webSocket.request(1);
     }
 
