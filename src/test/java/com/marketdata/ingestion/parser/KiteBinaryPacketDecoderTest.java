@@ -94,6 +94,51 @@ class KiteBinaryPacketDecoderTest {
     }
 
     @Test
+    void fullTradablesAndIndexFramesPreserveOnlyFieldsPresentOnTheWire() {
+        long seconds = 1_767_000_100L;
+        var normalizer = new com.marketdata.normalization.timestamp.ExchangeTimestampNormalizer();
+        var prices = new com.marketdata.normalization.unit.SegmentPriceUnitConverter();
+        var mapper = new com.marketdata.normalization.mapper.DefaultTickNormalizationMapper(prices,
+                new com.marketdata.normalization.unit.VolumeAndOiNormalizer(), normalizer,
+                new com.marketdata.normalization.mapper.DepthNormalizationMapper(prices));
+        var ingress = Instant.ofEpochSecond(seconds + 1);
+        var spot = indexFrame(21, 2_500_000, seconds);
+        var vix = indexFrame(22, 1_500, seconds);
+        byte[] option = fullPacket(seconds);
+        byte[] future = fullPacket(seconds).clone();
+        ByteBuffer.wrap(future).putInt(23);
+        var packets = decode(frame(spot, vix, option, future));
+        assertEquals(4, packets.size());
+        for (var raw : packets) {
+            var tick = mapper.mapToNormalizedEvent(raw, null, ingress).tick();
+            assertEquals(Instant.ofEpochSecond(seconds), tick.exchangeTimestamp());
+            assertEquals(com.marketdata.normalization.model.TimestampSource.EXCHANGE_WIRE, tick.timestampSource());
+            if (raw.tickType() == RawTickType.INDEX_QUOTE) {
+                assertNull(tick.totalVolume());
+                assertNull(tick.openInterest());
+                assertNull(tick.marketDepth());
+            } else {
+                assertEquals(750L, tick.totalVolume());
+                assertEquals(900L, tick.openInterest());
+                assertEquals("123.00", tick.marketDepth().bids()[0].price().toPlainString());
+                org.junit.jupiter.api.Assertions.assertTrue(tick.marketDepth().asks()[0].price().signum() > 0);
+            }
+        }
+        for (var raw : decode(frame(java.util.Arrays.copyOf(spot, 28), java.util.Arrays.copyOf(option, 44)))) {
+            var tick = mapper.mapToNormalizedEvent(raw, null, ingress).tick();
+            assertEquals(com.marketdata.normalization.model.TimestampSource.MISSING, tick.timestampSource());
+            assertNull(tick.exchangeTimestamp());
+            assertNull(tick.openInterest());
+            assertNull(tick.marketDepth());
+        }
+    }
+
+    private static byte[] indexFrame(int token, int lastPrice, long exchangeSeconds) {
+        return ByteBuffer.allocate(32).putInt(token).putInt(lastPrice).putInt(lastPrice)
+                .putInt(lastPrice).putInt(lastPrice).putInt(lastPrice).putInt(0).putInt((int) exchangeSeconds).array();
+    }
+
+    @Test
     void decodesMultiplePacketsFromOneFrame() {
         List<RawQuotePacket> decoded = decode(frame(ltpPacket(100, 1), ltpPacket(200, 2)));
 

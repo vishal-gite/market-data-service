@@ -15,10 +15,11 @@ class RestrictedLiveScopeController {
         this.ownership = ownership;
     }
 
-    record LiveScope(boolean gateway, boolean restricted, String manifestSha256) {}
+    record LiveScope(boolean gateway, boolean restricted, String manifestSha256,
+                     String deploymentPolicy) {}
 
     @GetMapping("/api/v1/subscriptions/live-scope")
     LiveScope read() {
-        return new LiveScope(ownership.acceptsLiveWork(), universe.enabled(), universe.manifestSha256());
+        return new LiveScope(ownership.acceptsLiveWork(), universe.enabled(), universe.manifestSha256(), universe.deploymentPolicy().name());
     }
 }

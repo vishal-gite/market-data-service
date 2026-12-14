@@ -137,13 +137,11 @@ class WebSocketConnectionManagerTest {
                 SubscriptionPriority.CRITICAL_SPOT, "fixture");
         when(selector.evaluate()).thenReturn(selection);
         when(selection.targets()).thenReturn(Set.of(nifty, reassigned));
-        when(repository.findAllActive()).thenReturn(List.of(
-                SubscriptionRecord.createInitial(nifty, "WS_CONN_0").withStatus(SubscriptionStatus.ACTIVE, null),
-                SubscriptionRecord.createInitial(bank(42), "WS_CONN_0").withStatus(SubscriptionStatus.ACTIVE, null)));
         when(repository.findByStatus(SubscriptionStatus.PENDING_ADD)).thenReturn(List.of(
-                SubscriptionRecord.createInitial(bank(43), "WS_CONN_0")));
-        when(repository.findByStatus(SubscriptionStatus.DISPATCHED)).thenReturn(List.of(
-                SubscriptionRecord.createInitial(bank(44), "WS_CONN_0").withStatus(SubscriptionStatus.DISPATCHED, null)));
+                SubscriptionRecord.createInitial(nifty, "WS_CONN_0"),
+                SubscriptionRecord.createInitial(bank(42), "WS_CONN_0"),
+                SubscriptionRecord.createInitial(bank(43), "WS_CONN_0"),
+                SubscriptionRecord.createInitial(bank(44), "WS_CONN_0")));
 
         var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
                 mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
@@ -153,8 +151,124 @@ class WebSocketConnectionManagerTest {
         verify(client).sendSubscribe(connection, List.of(41L));
         verify(client).sendSetMode(connection, "QUOTE", List.of(41L));
         verify(client, org.mockito.Mockito.times(1)).sendSubscribe(eq(connection), any());
+        verify(repository).resetForReconnect("WS_CONN_0");
+        verify(repository).updateModeBatch(Set.of(41L), SubscriptionMode.QUOTE);
         verify(repository).updateStatusBatch(Set.of(41L), SubscriptionStatus.DISPATCHED,
-                "Re-dispatched on reconnect to WS_CONN_0");
+                "Re-dispatched on replacement socket WS_CONN_0");
+    }
+
+    @Test
+    void coldReconnectRestoresSavedStatesOnceAndRecordsOnlyFreshSocketObservations() throws Exception {
+        try (var pg = io.zonky.test.db.postgres.embedded.EmbeddedPostgres.builder().start()) {
+            var ds = pg.getPostgresDatabase();
+            var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+            // Minimal prerequisite tables. The subscription schema itself uses the applied migrations.
+            jdbc.execute("CREATE TABLE special_trading_sessions (pre_open_start TIME, reason TEXT)");
+            jdbc.execute("CREATE TABLE instrument_master_versions (version_id UUID PRIMARY KEY)");
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                    new org.springframework.core.io.ClassPathResource("db/migration/V4__auth_subscriptions_and_calendar.sql"),
+                    new org.springframework.core.io.ClassPathResource("db/migration/V8__adaptive_subscription_selection.sql"))
+                    .execute(ds);
+            var repository = new com.marketdata.subscription.repository.JdbcSubscriptionRepository(
+                    new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(ds));
+            var registry = new ConnectionRegistry();
+            var connection = registry.getPrimary();
+            var socket = mock(WebSocket.class);
+            when(socket.sendText(any(), eq(true))).thenReturn(CompletableFuture.completedFuture(socket));
+            connection.setSocket(socket);
+            connection.setState(ConnectionState.CONNECTED);
+            var application = mock(com.marketdata.config.application.ApplicationProperties.class,
+                    org.mockito.Mockito.RETURNS_DEEP_STUBS);
+            when(application.provider().kite().maxTokensPerConnection()).thenReturn(48);
+            when(application.provider().kite().maxWebsocketConnections()).thenReturn(1);
+            var client = new com.marketdata.connectivity.websocket.JavaNetKiteWebSocketClient(
+                    null, null, null, null, null, null, null, application, "ws://unused");
+            var scope = mock(RestrictedLiveUniverse.class);
+            when(scope.enabled()).thenReturn(true);
+            var selector = mock(AdaptiveSubscriptionSelectionEngine.class);
+            var cold = mock(SelectionRunResult.class);
+            var warmed = mock(SelectionRunResult.class);
+            var primary = new SubscriptionTarget(61, "NIFTY 50", "NSE", SubscriptionMode.FULL,
+                    SubscriptionPriority.CRITICAL_SPOT, "fixture");
+            var active = niftyOption(101);
+            var pending = niftyOption(102);
+            var dispatched = niftyOption(103);
+            when(cold.targets()).thenReturn(Set.of(primary));
+            when(warmed.targets()).thenReturn(Set.of(primary, active, pending, dispatched));
+            when(warmed.decisions()).thenReturn(List.of());
+            when(selector.evaluate()).thenReturn(cold, warmed);
+            var live = owner();
+            var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
+                    mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
+                    repository, mock(WebSocketLivenessHealthIndicator.class), live, scope, selector);
+            var properties = new com.marketdata.subscription.selection.SelectionProperties();
+            properties.setMode(com.marketdata.subscription.selection.SelectionMode.ADAPTIVE);
+            properties.getUniverse().setRestrictLive(true);
+            properties.getUniverse().setDeploymentPolicy(
+                    com.marketdata.subscription.selection.SelectionProperties.DeploymentPolicy.SINGLE_UNDERLYING);
+            var service = new com.marketdata.subscription.service.SubscriptionServiceImpl(
+                    repository, List.of(), new com.marketdata.subscription.manager.SubscriptionReconciler(
+                            new com.marketdata.subscription.manager.SubscriptionModeResolver()),
+                    new com.marketdata.subscription.manager.SubscriptionCapacityManager(application),
+                    manager, client, properties, selector, null, null, live);
+            var id = connection.getConnectionId();
+            repository.upsertBatch(List.of(
+                    SubscriptionRecord.createInitial(primary, id.value()).withStatus(SubscriptionStatus.ACTIVE, null),
+                    SubscriptionRecord.createInitial(active, id.value()).withMode(SubscriptionMode.QUOTE)
+                            .withStatus(SubscriptionStatus.ACTIVE, null),
+                    SubscriptionRecord.createInitial(pending, id.value()),
+                    SubscriptionRecord.createInitial(dispatched, id.value()).withStatus(SubscriptionStatus.DISPATCHED, null),
+                    SubscriptionRecord.createInitial(bank(104), id.value()).withStatus(SubscriptionStatus.ACTIVE, null)));
+            repository.recordObservation(101, Instant.now(), Instant.now());
+
+            manager.replayActiveSubscriptions(id);
+            manager.replayActiveSubscriptions(id);
+            verify(socket).sendText("{\"a\":\"subscribe\",\"v\":[61]}", true);
+            verify(socket).sendText("{\"a\":\"mode\",\"v\":[\"full\",[61]]}", true);
+            for (long token : List.of(101L, 102L, 103L)) {
+                var row = repository.findByToken(token).orElseThrow();
+                assertEquals(SubscriptionStatus.PENDING_ADD, row.status());
+                org.junit.jupiter.api.Assertions.assertNull(row.currentMode());
+                org.junit.jupiter.api.Assertions.assertNull(row.lastDataObservedAt());
+            }
+
+            service.executeReconciliation();
+            service.executeReconciliation();
+            var messages = org.mockito.ArgumentCaptor.forClass(CharSequence.class);
+            verify(socket, org.mockito.Mockito.times(5)).sendText(messages.capture(), eq(true));
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            int optionSubscribes = 0;
+            for (var message : messages.getAllValues()) {
+                var parsed = mapper.readTree(message.toString());
+                if (!parsed.get("a").asText().equals("subscribe")) continue;
+                Set<Long> tokens = new java.util.HashSet<>();
+                parsed.get("v").forEach(token -> tokens.add(token.asLong()));
+                if (tokens.contains(101L)) {
+                    assertEquals(Set.of(101L, 102L, 103L), tokens);
+                    optionSubscribes++;
+                }
+            }
+            assertEquals(1, optionSubscribes);
+            assertEquals(SubscriptionStatus.REMOVED, repository.findByToken(104).orElseThrow().status());
+            for (long token : List.of(101L, 102L, 103L)) {
+                assertEquals(SubscriptionStatus.DISPATCHED, repository.findByToken(token).orElseThrow().status());
+                assertEquals(SubscriptionMode.FULL, repository.findByToken(token).orElseThrow().currentMode());
+            }
+            var fresh = Instant.now().plusMillis(1).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+            var source = com.marketdata.normalization.model.TimestampSource.EXCHANGE_WIRE;
+            var tick = new com.marketdata.common.models.NormalizedTick(101, fresh, java.math.BigDecimal.ONE,
+                    1, 100L, null, 50L, null, null, fresh, source, null);
+            var context = new com.marketdata.normalization.model.NormalizationContext(101, null,
+                    com.marketdata.normalization.model.PriceScaleSpec.STANDARD_PAISE, fresh, fresh, source, 0);
+            service.onNormalizedMarketEvent(new com.marketdata.normalization.model.EnrichedNormalizedEvent(
+                    tick, com.marketdata.ingestion.model.RawTickType.FULL_OI, null, null, null, null, null, null, null, context));
+            assertEquals(fresh, repository.findByToken(101).orElseThrow().lastDataObservedAt());
+        }
+    }
+
+    private SubscriptionTarget niftyOption(long token) {
+        return new SubscriptionTarget(token, "NIFTY-OPT-" + token, "NFO", SubscriptionMode.FULL,
+                SubscriptionPriority.CORE_OPTION_COVERAGE, "fixture");
     }
 
     private SubscriptionTarget bank(long token) {

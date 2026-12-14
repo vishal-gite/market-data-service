@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.2B.2B.3P broker-free preflight
+
+- Enforce the single-underlying profile, request FULL for the bounded pinned cohort, and report the deployment policy with the authenticated manifest digest.
+- Reset subscription state on a replacement restricted socket so deferred enrollment can recover when spot context returns.
+
 ## Prompt 10.2B.2B.3D documentation consolidation
 
 - Consolidate the repository index, operational settings and AI onboarding around the current live and historical paths.
@@ -702,7 +707,7 @@ Part 3 section), `REQUIREMENTS_TRACEABILITY.md` (FR-23 note).
 ### Documentation
 - Restructured all Service 1 engineering documentation into a numbered
   `docs/01-overview` through `docs/13-ai-enablement` knowledge base,
-  consolidating ~95 previously fragmented phase-specific markdown files.
+  consolidating `95 previously fragmented phase-specific markdown files.
 - Added root AI-agent instruction files: `AGENTS.md`, `CLAUDE.md`,
   `.github/copilot-instructions.md`.
 - Added `CONTRIBUTING.md`, `SECURITY.md`, this `CHANGELOG.md`.

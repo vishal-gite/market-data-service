@@ -105,6 +105,13 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     }
 
     private void reconcile(SelectionRunResult preselected) {
+        // Restricted socket replay uses the same monitor while resetting rows and dispatching saved targets.
+        synchronized (connectionManager) {
+            if (ownership.acceptsLiveWork()) reconcileSubscriptions(preselected);
+        }
+    }
+
+    private void reconcileSubscriptions(SelectionRunResult preselected) {
         log.info("Starting scheduled subscription reconciliation cycle...");
         List<SubscriptionRecord> activeRecords = repository.findAllForReconciliation();
         capacityManager.rebuildAllocationCounts(activeRecords);
@@ -118,18 +125,21 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         Set<SubscriptionTarget> desiredTargets = legacyTargets;
         if (selectionMode != SelectionMode.LEGACY) {
             SelectionRunResult adaptive = preselected == null ? adaptiveSelectionEngine.evaluate() : preselected;
-            Map<String, Double> rankingScores = adaptive.decisions().stream()
-                    .filter(decision -> decision.rankingScore() != null)
-                    .collect(java.util.stream.Collectors.toMap(
-                            SelectionDecision::contractIdentity,
-                            SelectionDecision::rankingScore,
-                            Math::max
-                    ));
-            var retentionCandidates = selectionProperties.getUniverse().isRestrictLive()
-                    ? retainedWithinSelection(activeRecords, adaptive.targets()) : activeRecords;
-            AntiChurnResult antiChurn = antiChurnSelectionManager.apply(adaptive.targets(), retentionCandidates,
-                    Instant.now(), java.time.LocalDate.now(MarketTimeConstants.IST_ZONE_ID), rankingScores);
-            adaptive = applyAntiChurn(adaptive, antiChurn);
+            if (selectionProperties.getUniverse().getDeploymentPolicy()
+                    != SelectionProperties.DeploymentPolicy.SINGLE_UNDERLYING) {
+                Map<String, Double> rankingScores = adaptive.decisions().stream()
+                        .filter(decision -> decision.rankingScore() != null)
+                        .collect(java.util.stream.Collectors.toMap(
+                                SelectionDecision::contractIdentity,
+                                SelectionDecision::rankingScore,
+                                Math::max
+                        ));
+                var retentionCandidates = selectionProperties.getUniverse().isRestrictLive()
+                        ? retainedWithinSelection(activeRecords, adaptive.targets()) : activeRecords;
+                AntiChurnResult antiChurn = antiChurnSelectionManager.apply(adaptive.targets(), retentionCandidates,
+                        Instant.now(), java.time.LocalDate.now(MarketTimeConstants.IST_ZONE_ID), rankingScores);
+                adaptive = applyAntiChurn(adaptive, antiChurn);
+            }
             if (selectionAuditService != null) {
                 selectionAuditService.persist(adaptive, selectionMode == SelectionMode.SHADOW
                         ? legacyTargets : Set.of());
@@ -593,6 +603,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     }
 
     private Optional<WebSocketConnection> resolveConnectedSocket(ConnectionIdentifier identifier) {
+        if (!ownership.acceptsLiveWork()) return Optional.empty();
         Optional<WebSocketConnection> connOpt = connectionManager.getConnection(identifier);
         if (connOpt.isPresent()) {
             WebSocketConnection conn = connOpt.get();

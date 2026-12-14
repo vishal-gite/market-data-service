@@ -43,7 +43,7 @@ class RestrictedLiveUniverseTest {
         var properties = configuration();
         var mappings = mock(CanonicalInstrumentMappingService.class);
         var file = manifest();
-        var guard = new RestrictedLiveUniverse(properties, mapper(), mappings, file.toString());
+        var guard = new RestrictedLiveUniverse(properties, mapper(), mappings, application(), file.toString());
         var selector = mock(InstrumentResolver.class);
         var context = mock(MarketContextProvider.class);
         var date = LocalDate.of(2027, 1, 5);
@@ -79,30 +79,122 @@ class RestrictedLiveUniverseTest {
     void manifestPinRejectsGatewayProfileMismatch() throws Exception {
         var config = configuration();
         var file = manifest();
-        var guard = new RestrictedLiveUniverse(config, mapper(), mock(CanonicalInstrumentMappingService.class), file.toString());
+        var guard = new RestrictedLiveUniverse(config, mapper(), mock(CanonicalInstrumentMappingService.class), application(), file.toString());
         assertThat(guard.manifestSha256()).matches("[a-f0-9]{64}");
         Files.writeString(file, "\n", java.nio.file.StandardOpenOption.APPEND);
-        assertThat(new RestrictedLiveUniverse(config, mapper(), mock(CanonicalInstrumentMappingService.class), file.toString())
+        assertThat(new RestrictedLiveUniverse(config, mapper(), mock(CanonicalInstrumentMappingService.class), application(), file.toString())
                 .manifestSha256()).isNotEqualTo(guard.manifestSha256());
         config.getUniverse().setUnderlyings(List.of("NIFTY", "BANKNIFTY"));
         assertThatThrownBy(() -> new RestrictedLiveUniverse(config, mapper(),
-                mock(CanonicalInstrumentMappingService.class), file.toString()))
+                mock(CanonicalInstrumentMappingService.class), application(), file.toString()))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("differs");
+    }
+
+    @Test
+    void packagedProfileBindsSingleUnderlyingAndAllRequiredFullModes() {
+        var env = new org.springframework.core.env.StandardEnvironment();
+        env.setActiveProfiles("nifty-first");
+        org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor.applyTo(env);
+        var props = org.springframework.boot.context.properties.bind.Binder.get(env)
+                .bind("marketdata.subscription.selection", SelectionProperties.class).get();
+        assertThat(props.getUniverse().getUnderlyings()).containsExactly("NIFTY");
+        assertThat(props.getUniverse().effectiveBenchmarkSymbols()).containsExactly("NIFTY 50", "INDIA VIX");
+        assertThat(props.getUniverse().getDeploymentPolicy())
+                .isEqualTo(SelectionProperties.DeploymentPolicy.SINGLE_UNDERLYING);
+        assertThat(props.isPolicyConfigurationValid()).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"NIFTY, NIFTY 50", "BANKNIFTY, NIFTY BANK"})
+    void pinnedCohortUsesExternalPrimaryAndRetainsEligibleStrikesThroughAtmMoves(
+            String underlying, String spotSymbol) throws Exception {
+        var props = configuration();
+        props.getUniverse().setUnderlyings(List.of(underlying));
+        props.getUniverse().setBenchmarkSymbols(List.of(spotSymbol, "INDIA VIX"));
+        props.getUniverse().setDeploymentPolicy(SelectionProperties.DeploymentPolicy.SINGLE_UNDERLYING);
+        props.getModes().setCore(com.marketdata.subscription.model.SubscriptionMode.FULL);
+        props.getModes().setExtended(com.marketdata.subscription.model.SubscriptionMode.FULL);
+        var file = manifest();
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) mapper().readTree(file.toFile());
+        var scope = (com.fasterxml.jackson.databind.node.ObjectNode) root.get("liveScope");
+        scope.put("deploymentPolicy", "SINGLE_UNDERLYING");
+        scope.putObject("underlyings").put(spotSymbol, id(1).toString());
+        var spotBinding = (com.fasterxml.jackson.databind.node.ObjectNode) root.at("/references/entries/0/binding");
+        spotBinding.put("symbol", spotSymbol);
+        mapper().writeValue(file.toFile(), root);
+
+        var mappings = mock(CanonicalInstrumentMappingService.class);
+        var guard = new RestrictedLiveUniverse(props, mapper(), mappings, application(), file.toString());
+        var resolver = mock(InstrumentResolver.class);
+        var context = mock(MarketContextProvider.class);
+        var date = LocalDate.of(2027, 1, 5);
+        when(resolver.resolveBySymbol(spotSymbol)).thenReturn(Optional.of(spot(1, spotSymbol)));
+        when(resolver.resolveBySymbol("INDIA VIX")).thenReturn(Optional.of(spot(2, "INDIA VIX")));
+        when(resolver.getActiveOptionChain(underlying, date)).thenReturn(List.of(
+                derivative(101, date, 100, underlying), derivative(102, date, 110, underlying),
+                derivative(199, date, 120, underlying)));
+        when(resolver.getActiveOptionChain(underlying, date.plusDays(7))).thenReturn(
+                List.of(derivative(103, date.plusDays(7), 110, underlying)));
+        when(resolver.getActiveFutures(underlying)).thenReturn(List.of(derivative(104, date.plusDays(7), null, underlying)));
+        for (Instant at : List.of(BEFORE, CLOSE)) {
+            for (long token : List.of(1L, 2L, 101L, 102L, 103L, 104L)) {
+                when(mappings.resolveCanonicalId(ProviderName.KITE, Long.toString(token), at)).thenReturn(Optional.of(id(token)));
+            }
+        }
+        var before = engine(props, guard, resolver, context, BEFORE);
+        when(context.snapshot()).thenReturn(context(underlying, null));
+        assertThat(tokens(before.evaluate())).containsExactlyInAnyOrder(1L, 2L, 104L);
+        for (int mid : List.of(100, 110, 120)) {
+            when(context.snapshot()).thenReturn(context(underlying, mid));
+            var selection = before.evaluate();
+            assertThat(tokens(selection)).containsExactlyInAnyOrder(1L, 2L, 101L, 102L, 103L, 104L);
+            assertThat(selection.targets()).allMatch(target -> target.requestedMode()
+                    == com.marketdata.subscription.model.SubscriptionMode.FULL);
+        }
+        var after = engine(props, guard, resolver, context, CLOSE);
+        assertThat(tokens(after.evaluate())).containsExactlyInAnyOrder(1L, 2L, 103L, 104L);
+        when(mappings.resolveCanonicalId(ProviderName.KITE, "103", CLOSE)).thenReturn(Optional.empty());
+        assertThat(tokens(after.evaluate())).containsExactlyInAnyOrder(1L, 2L, 104L);
+
+        props.getCoverage().setMaxTotalSelected(4);
+        assertThatThrownBy(() -> new RestrictedLiveUniverse(props, mapper(), mappings, application(), file.toString()))
+                .hasMessageContaining("exceeds");
+        props.getCoverage().setMaxTotalSelected(48);
+        props.getModes().setExtended(com.marketdata.subscription.model.SubscriptionMode.QUOTE);
+        assertThatThrownBy(() -> new RestrictedLiveUniverse(props, mapper(), mappings, application(), file.toString()))
+                .hasMessageContaining("FULL modes");
+        props.getModes().setExtended(com.marketdata.subscription.model.SubscriptionMode.FULL);
+        scope.putObject("context").put("OTHER INDEX", id(2).toString());
+        mapper().writeValue(file.toFile(), root);
+        assertThatThrownBy(() -> new RestrictedLiveUniverse(props, mapper(), mappings, application(), file.toString()))
+                .hasMessageContaining("INDIA VIX");
+    }
+
+    private static MarketContext context(String underlying, Integer value) {
+        var spots = value == null ? java.util.Map.<String, BigDecimal>of()
+                : java.util.Map.of(underlying, BigDecimal.valueOf(value));
+        return new MarketContext(MarketRegime.NORMAL_VOLATILITY, spots.get("NIFTY"), spots.get("BANKNIFTY"),
+                BigDecimal.valueOf(15), null, null, BEFORE, "fixture", spots, java.util.Map.of());
     }
 
     private AdaptiveSubscriptionSelectionEngine engine(SelectionProperties properties, RestrictedLiveUniverse guard,
             InstrumentResolver resolver, MarketContextProvider context, Instant at) {
         var discovery = new InstrumentUniverseDiscovery(resolver);
         var observations = mock(MarketObservationProvider.class);
-        var application = mock(ApplicationProperties.class, RETURNS_DEEP_STUBS);
-        when(application.provider().kite().maxTokensPerConnection()).thenReturn(100);
-        when(application.provider().kite().maxWebsocketConnections()).thenReturn(1);
+        var application = application();
         return new AdaptiveSubscriptionSelectionEngine(resolver, discovery, new CandidateInstrumentProvider(discovery), context,
                 new ExpirySelectionPolicy(properties), new DynamicStrikeRangeCalculator(properties),
                 new CoverageConstraintEvaluator(properties), new SubscriptionTierAssignmentEngine(properties),
                 new LiquidityRankingEngine(observations, new InstrumentDataQualityEvaluator(), properties),
                 new SubscriptionBudgetManager(properties, application, new SubscriptionPriorityManager()),
                 observations, properties, Clock.fixed(at, ZoneOffset.UTC), guard);
+    }
+
+    private static ApplicationProperties application() {
+        var application = mock(ApplicationProperties.class, RETURNS_DEEP_STUBS);
+        when(application.provider().kite().maxTokensPerConnection()).thenReturn(100);
+        when(application.provider().kite().maxWebsocketConnections()).thenReturn(1);
+        return application;
     }
 
     private static SelectionProperties configuration() {
@@ -140,7 +232,9 @@ class RestrictedLiveUniverseTest {
         var entry = entries.addObject().put("effectiveFrom", "2027-01-01T00:00:00Z").put("knownAt", "2027-01-01T01:00:00Z");
         var binding = entry.putObject("binding").put("canonicalId", id(token).toString())
                 .put("underlyingId", id(parent).toString()).put("provider", "kite").put("providerToken", token)
-                .put("symbol", symbol).put("product", product);
+                .put("symbol", symbol).put("product", product)
+                .put("exchange", expiry == null ? "NSE" : "NFO")
+                .put("segment", expiry == null ? "INDICES" : strike == null ? "NFO-FUT" : "NFO-OPT");
         if (expiry != null) {
             entry.put("expiresAt", expiry.toString());
             binding.put("expiry", expiry.atOffset(ZoneOffset.UTC).toLocalDate().toString());
@@ -159,7 +253,11 @@ class RestrictedLiveUniverseTest {
     }
 
     private static DerivativeContract derivative(long token, LocalDate date, Integer strike) {
-        return new DerivativeContract(token, VERSION, "NIFTY", date, strike == null ? null : BigDecimal.valueOf(strike),
+        return derivative(token, date, strike, "NIFTY");
+    }
+
+    private static DerivativeContract derivative(long token, LocalDate date, Integer strike, String underlying) {
+        return new DerivativeContract(token, VERSION, underlying, date, strike == null ? null : BigDecimal.valueOf(strike),
                 strike == null ? null : OptionType.CE, 50, TICK, strike == null ? "FUTURES" : "OPTIONS",
                 "N-" + token, "NFO");
     }

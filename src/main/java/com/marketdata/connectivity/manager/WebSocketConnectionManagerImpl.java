@@ -28,6 +28,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.net.http.WebSocket;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,6 +50,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final LiveGatewayOwnership ownership;
     private final RestrictedLiveUniverse restricted;
     private final AdaptiveSubscriptionSelectionEngine adaptive;
+    private final Map<ConnectionIdentifier, WebSocket> restoredSockets = new ConcurrentHashMap<>();
     private final Map<ConnectionIdentifier, CompletableFuture<Void>> connecting = new ConcurrentHashMap<>();
 
     public WebSocketConnectionManagerImpl(
@@ -119,7 +121,8 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (id == null) {
             return Optional.empty();
         }
-        return registry.get(id);
+        return registry.get(id).filter(connection -> !restrictedReplay()
+                || connection.getSocket() != null && restoredSockets.get(id) == connection.getSocket());
     }
 
     @Override
@@ -136,6 +139,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (!ownership.acceptsLiveWork()) return;
         refreshWebSocketLiveness();
         if (event.newState() == ConnectionState.DISCONNECTED || event.newState() == ConnectionState.FAILED) {
+            restoredSockets.remove(event.connectionId());
             WebSocketConnection conn = registry.get(event.connectionId()).orElse(null);
             if (conn != null) {
                 reconnectManager.scheduleReconnect(conn, this::executeReconnect);
@@ -204,16 +208,15 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     @Override
     public void replayActiveSubscriptions(ConnectionIdentifier id) {
         if (!ownership.acceptsLiveWork()) return;
+        if (restrictedReplay()) {
+            registry.get(id).ifPresent(this::restoreRestrictedSocket);
+            return;
+        }
         List<SubscriptionRecord> recordsToReplay = new ArrayList<>();
         recordsToReplay.addAll(subscriptionRepository.findAllActive());
         recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.PENDING_ADD));
         recordsToReplay.addAll(subscriptionRepository.findByStatus(SubscriptionStatus.DISPATCHED));
-        boolean narrowed = restricted != null && restricted.enabled();
-        var approved = narrowed ? adaptive.evaluate().targets().stream().collect(
-                Collectors.toMap(SubscriptionTarget::instrumentToken, target -> target)) : Map.<Long, SubscriptionTarget>of();
         recordsToReplay = recordsToReplay.stream()
-                .filter(record -> !narrowed || approved.containsKey(record.instrumentToken())
-                        && approved.get(record.instrumentToken()).contractIdentity().equals(record.contractIdentity()))
                 .filter(record -> id.value().equals(record.allocatedConnectionId()))
                 .collect(Collectors.collectingAndThen(
                         Collectors.toMap(SubscriptionRecord::instrumentToken, record -> record, (left, right) -> left),
@@ -230,10 +233,9 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         }
 
         Map<SubscriptionMode, List<Long>> modeMap = recordsToReplay.stream()
-                .filter(record -> narrowed || record.currentMode() != null || record.desiredMode() != null)
+                .filter(record -> record.currentMode() != null || record.desiredMode() != null)
                 .collect(Collectors.groupingBy(
-                        record -> narrowed ? approved.get(record.instrumentToken()).requestedMode()
-                                : record.currentMode() == null ? record.desiredMode() : record.currentMode(),
+                        record -> record.currentMode() == null ? record.desiredMode() : record.currentMode(),
                         Collectors.mapping(SubscriptionRecord::instrumentToken, Collectors.toList())
                 ));
 
@@ -258,10 +260,52 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         log.info("Subscription restoration dispatch completed for [{}]", id);
     }
 
+    private boolean restrictedReplay() {
+        return restricted != null && restricted.enabled();
+    }
+
+    private synchronized void restoreRestrictedSocket(WebSocketConnection connection) {
+        synchronized (connection) {
+            var socket = connection.getSocket();
+            var id = connection.getConnectionId();
+            if (!ownership.acceptsLiveWork() || socket == null || socket.isOutputClosed()
+                    || connection.getState() != ConnectionState.CONNECTED || restoredSockets.get(id) == socket) {
+                return;
+            }
+            var approved = adaptive.evaluate().targets().stream().collect(
+                    Collectors.toMap(SubscriptionTarget::instrumentToken, target -> target));
+            subscriptionRepository.resetForReconnect(id.value());
+            var groups = new EnumMap<SubscriptionMode, List<Long>>(SubscriptionMode.class);
+            for (var record : subscriptionRepository.findByStatus(SubscriptionStatus.PENDING_ADD)) {
+                var target = approved.get(record.instrumentToken());
+                if (id.value().equals(record.allocatedConnectionId()) && target != null
+                        && target.contractIdentity().equals(record.contractIdentity())) {
+                    groups.computeIfAbsent(target.requestedMode(), mode -> new ArrayList<>()).add(record.instrumentToken());
+                }
+            }
+            for (var entry : groups.entrySet()) {
+                for (var batch : chunkList(entry.getValue(), 100)) {
+                    if (!ownership.acceptsLiveWork() || connection.getSocket() != socket) return;
+                    try {
+                        webSocketClient.sendSubscribe(connection, batch);
+                        webSocketClient.sendSetMode(connection, entry.getKey().name(), batch);
+                        var tokens = Set.copyOf(batch);
+                        subscriptionRepository.updateModeBatch(tokens, entry.getKey());
+                        subscriptionRepository.updateStatusBatch(tokens, SubscriptionStatus.DISPATCHED,
+                                "Re-dispatched on replacement socket " + id.value());
+                    } catch (RuntimeException failure) {
+                        log.warn("Restricted replay deferred on socket [{}]; reconciliation will retry", id, failure);
+                    }
+                }
+            }
+            if (connection.getSocket() == socket) restoredSockets.put(id, socket);
+        }
+    }
+
     @Override
     public CompletableFuture<Void> forceReconnect(ConnectionIdentifier id) {
         ownership.requireLiveWork();
-        WebSocketConnection conn = getConnection(id).orElseThrow();
+        WebSocketConnection conn = registry.get(id).orElseThrow();
         log.warn("OPERATOR TRIGGER: Force reconnect requested for [{}]", id);
 
         Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
@@ -295,7 +339,21 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")
     public void runWatchdogAudit() {
-        if (ownership.acceptsLiveWork()) healthMonitor.auditLiveness();
+        if (!ownership.acceptsLiveWork()) return;
+        healthMonitor.auditLiveness();
+        if (restrictedReplay()) {
+            for (var connection : registry.getAll()) {
+                if (connection.getState() == ConnectionState.CONNECTED
+                        && restoredSockets.get(connection.getConnectionId()) != connection.getSocket()) {
+                    try {
+                        restoreRestrictedSocket(connection);
+                    } catch (RuntimeException failure) {
+                        log.warn("Restricted socket preparation failed; watchdog will retry [{}]",
+                                connection.getConnectionId(), failure);
+                    }
+                }
+            }
+        }
     }
 
     private <T> List<List<T>> chunkList(List<T> list, int chunkSize) {

@@ -18,6 +18,7 @@ public interface SubscriptionRepository {
     List<SubscriptionRecord> findAllActive();
     List<SubscriptionRecord> findByStatus(SubscriptionStatus status);
     void updateStatusBatch(Set<Long> instrumentTokens, SubscriptionStatus status, String failureReason);
+    void resetForReconnect(String allocatedConnectionId);
     void updateModeBatch(Set<Long> instrumentTokens, SubscriptionMode mode);
     void recordObservation(long instrumentToken, Instant observedAt, Instant exchangeTimestamp);
     void deleteByTokens(Set<Long> instrumentTokens);

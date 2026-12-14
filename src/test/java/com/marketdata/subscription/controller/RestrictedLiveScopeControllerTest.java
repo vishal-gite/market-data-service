@@ -28,6 +28,8 @@ class RestrictedLiveScopeControllerTest {
     void requiresServiceAuthenticationAndReportsTheGatewayPin() throws Exception {
         when(ownership.acceptsLiveWork()).thenReturn(true);
         when(universe.enabled()).thenReturn(true);
+        when(universe.deploymentPolicy()).thenReturn(
+                com.marketdata.subscription.selection.SelectionProperties.DeploymentPolicy.SINGLE_UNDERLYING);
         when(universe.manifestSha256()).thenReturn("a".repeat(64));
 
         mvc.perform(get("/api/v1/subscriptions/live-scope")).andExpect(status().is4xxClientError());
@@ -35,6 +37,7 @@ class RestrictedLiveScopeControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.gateway").value(true))
                 .andExpect(jsonPath("$.restricted").value(true))
+                .andExpect(jsonPath("$.deploymentPolicy").value("SINGLE_UNDERLYING"))
                 .andExpect(jsonPath("$.manifestSha256").value("a".repeat(64)));
     }
 }

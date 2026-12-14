@@ -202,6 +202,20 @@ public class JdbcSubscriptionRepository implements SubscriptionRepository {
 
     @Override
     @Transactional
+    public void resetForReconnect(String allocatedConnectionId) {
+        jdbcTemplate.update("""
+                UPDATE active_subscriptions
+                   SET status = 'PENDING_ADD', current_mode = NULL,
+                       last_data_observed_at = NULL, last_exchange_timestamp = NULL,
+                       failure_reason = NULL, last_updated_at = :now
+                 WHERE allocated_connection_id = :connection
+                   AND status IN ('ACTIVE', 'DISPATCHED', 'PENDING_ADD')
+                """, new MapSqlParameterSource()
+                .addValue("connection", allocatedConnectionId).addValue("now", Timestamp.from(Instant.now())));
+    }
+
+    @Override
+    @Transactional
     public void updateModeBatch(Set<Long> instrumentTokens, SubscriptionMode mode) {
         if (instrumentTokens == null || instrumentTokens.isEmpty()) return;
 
@@ -230,7 +244,8 @@ public class JdbcSubscriptionRepository implements SubscriptionRepository {
                 last_exchange_timestamp = :exchangeTimestamp,
                 last_updated_at = :observedAt
             WHERE instrument_token = :token
-              AND status <> 'REMOVED'
+              AND status IN ('ACTIVE', 'DISPATCHED')
+              AND last_updated_at <= :observedAt
             """;
         jdbcTemplate.update(sql, new MapSqlParameterSource()
                 .addValue("token", instrumentToken)

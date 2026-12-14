@@ -108,6 +108,9 @@ public class AdaptiveSubscriptionSelectionEngine {
         Set<String> requiredCoverage = new HashSet<>();
 
         discoverBenchmarks(allCandidates, candidateReasons);
+        if (restricted != null && restricted.singleUnderlying()) {
+            return selectPinned(now, runId, context, masterVersion, allCandidates, candidateReasons);
+        }
         for (String underlying : properties.getUniverse().getUnderlyings()) {
             BigDecimal spot = context.spotFor(underlying);
             ContractDiscoveryResult discoveryResult = candidates.optionDiscovery(underlying, today);
@@ -209,6 +212,38 @@ public class AdaptiveSubscriptionSelectionEngine {
         return new SelectionRunResult(runId, now, properties.getMode().name(), context,
                 Collections.unmodifiableSet(selectedTargets), decisions, decisions.size(),
                 selectedTargets.size(), decisions.size() - selectedTargets.size());
+    }
+
+    private SelectionRunResult selectPinned(Instant now, UUID runId, MarketContext context, UUID masterVersion,
+            Map<String, SubscriptionTarget> candidates, Map<String, String> reasons) {
+        String underlying = properties.getUniverse().getUnderlyings().getFirst();
+        if (context.spotFor(underlying) != null) {
+            for (LocalDate expiry : restricted.pinnedOptionDates(now)) {
+                for (var contract : resolver.getActiveOptionChain(underlying, expiry)) {
+                    if (!contract.isOption() || !restricted.containsToken(contract.instrumentToken())) continue;
+                    var target = tierAssignment.option(contract, true, "PINNED_LIVE_COHORT");
+                    candidates.put(target.contractIdentity(), target);
+                }
+            }
+        }
+        if (properties.getUniverse().isIncludeFutures()) {
+            for (var contract : resolver.getActiveFutures(underlying)) {
+                if (!contract.isFuture() || !restricted.containsToken(contract.instrumentToken())) continue;
+                var target = tierAssignment.future(contract, "PINNED_LIVE_COHORT");
+                candidates.put(target.contractIdentity(), target);
+            }
+        }
+        var selected = restricted.authorized(candidates.values(), now);
+        var selectedIds = selected.stream().map(SubscriptionTarget::contractIdentity).collect(Collectors.toSet());
+        var audited = candidates.values().stream().map(target -> new RankedCandidate(target, null, true, 0,
+                "PINNED_LIVE_COHORT", null)).toList();
+        candidates.keySet().stream().filter(identity -> !selectedIds.contains(identity))
+                .forEach(identity -> reasons.put(identity, "OUTSIDE_PINNED_LIVE_SCOPE"));
+        var decisions = createDecisions(runId, now, properties.getMode().name(), masterVersion, context,
+                audited, reasons, selectedIds, candidates);
+        return new SelectionRunResult(runId, now, properties.getMode().name(), context,
+                Collections.unmodifiableSet(selected), decisions, decisions.size(), selectedIds.size(),
+                decisions.size() - selectedIds.size());
     }
 
     private List<DerivativeContract> withoutExpiredContracts(List<DerivativeContract> contracts, Instant now) {

@@ -69,6 +69,10 @@ public class SelectionProperties {
         return universe.getUnderlyings() != null && universe.getUnderlyings().stream()
                 .allMatch(underlying -> underlying != null && universe.spotSymbol(underlying) != null)
                 && (!universe.isRestrictLive() || mode == SelectionMode.ADAPTIVE && universe.isRestrictedConfigurationValid())
+                && (universe.getDeploymentPolicy() != DeploymentPolicy.SINGLE_UNDERLYING
+                        || universe.isRestrictLive() && universe.getUnderlyings().size() == 1
+                        && modes.getCore() == SubscriptionMode.FULL && modes.getCoreOptions() == SubscriptionMode.FULL
+                        && modes.getExtended() == SubscriptionMode.FULL && modes.getFutures() == SubscriptionMode.FULL)
                 && regime.getLowVixUpper() < regime.getHighVixLower()
                 && antiChurn.getPromotionScoreThreshold() > antiChurn.getDemotionScoreThreshold()
                 && antiChurn.getCooldown() != null && !antiChurn.getCooldown().isNegative()
@@ -77,7 +81,14 @@ public class SelectionProperties {
                 && ranking.getObservationMaxAge() != null && !ranking.getObservationMaxAge().isNegative();
     }
 
+    public enum DeploymentPolicy { GENERIC, SINGLE_UNDERLYING }
+
     public static class Universe {
+        @NotNull
+        private DeploymentPolicy deploymentPolicy = DeploymentPolicy.GENERIC;
+
+        public DeploymentPolicy getDeploymentPolicy() { return deploymentPolicy; }
+        public void setDeploymentPolicy(DeploymentPolicy policy) { deploymentPolicy = policy; }
         private List<String> underlyings = new ArrayList<>(List.of("NIFTY", "BANKNIFTY"));
         private List<String> benchmarkSymbols = new ArrayList<>(List.of("NIFTY 50", "NIFTY BANK", "INDIA VIX"));
         private Map<String, String> spotSymbols = new LinkedHashMap<>(Map.of(

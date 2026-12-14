@@ -4,6 +4,7 @@ marketdata:
       mode: ADAPTIVE
       universe:
         restrict-live: true
+        deployment-policy: SINGLE_UNDERLYING
         manifest: ${MBDC_LIVE_SCOPE_MANIFEST:}
         underlyings: [NIFTY]
         benchmark-symbols: [NIFTY 50, INDIA VIX]
@@ -14,9 +15,11 @@ marketdata:
         include-monthly: false
         max-option-expiries: 2
         max-future-expiries: 2
-      strike:
-        policy: FIXED_WINGS
-        baseline-wings: 5
+      modes:
+        core: FULL
+        core-options: FULL
+        extended: FULL
+        futures: FULL
       coverage:
         max-options-per-underlying: 44
         max-total-selected: 48

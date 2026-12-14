@@ -3,7 +3,7 @@
 Primary, agent-neutral instructions for any AI coding agent working in this
 repository. These instructions apply only to Service 1.
 
-Use the [documentation index](docs/README.md) and [current release status](docs/01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary) for the deployed contracts and open gates. The [single-underlying deployment policy](docs/09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment) uses the opt-in NIFTY profile for current qualification. Preserve BANKNIFTY support, independent historical roles, and the gateway/manifest fence. Use manual authentication for owner-approved live tests.
+Use the [documentation index](docs/README.md) and [current release status](docs/01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary) for the deployed contracts and open gates. The [single-underlying deployment policy](docs/09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment) uses the opt-in NIFTY profile for current qualification. Keep the restricted manifest policy aligned with QFAE and preserve BANKNIFTY support, independent historical roles, and the gateway fence. Use manual authentication for owner-approved live tests.
 
 The product's public identity is **Market Broker Data Cluster (MBDC)**
 (renamed from "Market Data Service" upon final development-closure
