@@ -1,5 +1,6 @@
 package com.marketdata.candle.correction.outbox;
 
+import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.CandleCorrectionRecord;
 
 import java.util.UUID;
@@ -11,6 +12,11 @@ import java.util.UUID;
 public record CandleCorrectionOutboxEntry(
         UUID correctionId,
         CandleCorrectionRecord payload,
-        int attemptCount
+        int attemptCount,
+        UUID canonicalId,
+        CandleBar finalizedCandle
 ) {
+    public CandleCorrectionOutboxEntry(UUID correctionId, CandleCorrectionRecord payload, int attemptCount) {
+        this(correctionId, payload, attemptCount, null, null);
+    }
 }

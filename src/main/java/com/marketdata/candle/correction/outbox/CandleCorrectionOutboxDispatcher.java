@@ -7,6 +7,8 @@ import com.marketdata.instrument.canonical.LiveMarketDataProvider;
 import com.marketdata.observability.logging.MdcLoggingContext;
 import com.marketdata.observability.tracing.NumericTraceIdAllocator;
 import com.marketdata.publishing.kafka.KafkaCandleCorrectionEventPublisher;
+import com.marketdata.publishing.kafka.KafkaDurableEventPublisher;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.marketdata.publishing.model.EventMetadata;
 import com.marketdata.publishing.model.EventType;
 import com.marketdata.publishing.model.MarketEventEnvelope;
@@ -59,6 +61,8 @@ public class CandleCorrectionOutboxDispatcher {
 
     private final CandleCorrectionOutboxRepository outboxRepository;
     private final KafkaCandleCorrectionEventPublisher correctionPublisher;
+    @Autowired
+    private KafkaDurableEventPublisher finalizedPublisher;
     private final MarketEventSchemaRegistry schemaRegistry;
     private final NumericTraceIdAllocator traceIdAllocator;
     private final CanonicalInstrumentIdResolver canonicalIdResolver;
@@ -119,14 +123,27 @@ public class CandleCorrectionOutboxDispatcher {
         CandleCorrectionRecord record = entry.payload();
         try {
             String traceId = resolveTraceId();
-            String canonicalId = canonicalIdResolver.resolve(liveProvider.current(), record.instrumentToken()).orElse(null);
-            EventMetadata metadata = EventMetadata.create(
-                    EventType.CANDLE_CORRECTED,
-                    record.instrumentToken(),
-                    traceId,
-                    instanceId,
-                    canonicalId
-            );
+            if (entry.finalizedCandle() != null) {
+                var candle = entry.finalizedCandle();
+                EventType type = switch (candle.timeFrame()) {
+                    case ONE_MINUTE -> EventType.CANDLE_ONE_MINUTE;
+                    case FIVE_MINUTE -> EventType.CANDLE_FIVE_MINUTE;
+                    case FIFTEEN_MINUTE -> EventType.CANDLE_FIFTEEN_MINUTE;
+                    default -> EventType.CANDLE_HIGHER_TIMEFRAME;
+                };
+                var metadata = stableMetadata(entry, type, candle.instrumentToken(), candle.generatedAt(), traceId);
+                var envelope = new MarketEventEnvelope<>(metadata, candle);
+                schemaRegistry.validateOrThrow(envelope);
+                finalizedPublisher.publish(envelope).get(publishAckTimeoutSeconds, TimeUnit.SECONDS);
+                outboxRepository.markPublished(entry.correctionId());
+                return;
+            }
+            String canonicalId = entry.canonicalId() == null
+                    ? canonicalIdResolver.resolve(liveProvider.current(), record.instrumentToken()).orElse(null)
+                    : entry.canonicalId().toString();
+            EventMetadata metadata = "COMMITTED_TICK_RECONSTRUCTION".equals(record.reason())
+                    ? stableMetadata(entry, EventType.CANDLE_CORRECTED, record.instrumentToken(), record.appliedAt(), traceId)
+                    : EventMetadata.create(EventType.CANDLE_CORRECTED, record.instrumentToken(), traceId, instanceId, canonicalId);
 
             MarketEventEnvelope<CandleCorrectionRecord> envelope = new MarketEventEnvelope<>(metadata, record);
             schemaRegistry.validateOrThrow(envelope);
@@ -146,7 +163,9 @@ public class CandleCorrectionOutboxDispatcher {
             // (HistoricalArchiveSpooler/HistoricalArchiveSpoolReplayEngine). The outbox's
             // job is only to guarantee this call is actually *attempted* at least once,
             // even across a process crash -- not to retry it itself.
-            archiveEventPublisher.publishCorrectedCandle(record.correctedCandle(), record);
+            if (!"COMMITTED_TICK_RECONSTRUCTION".equals(record.reason())) {
+                archiveEventPublisher.publishCorrectedCandle(record.correctedCandle(), record);
+            }
 
             outboxRepository.markPublished(entry.correctionId());
         } catch (Exception e) {
@@ -154,6 +173,12 @@ public class CandleCorrectionOutboxDispatcher {
                     entry.correctionId(), entry.attemptCount() + 1, e.toString());
             outboxRepository.markFailed(entry.correctionId(), e.toString(), maxAttempts);
         }
+    }
+
+    private EventMetadata stableMetadata(CandleCorrectionOutboxEntry entry, EventType type, long token,
+                                         java.time.Instant generatedAt, String traceId) {
+        return new EventMetadata(entry.correctionId(), type, type.getCurrentSchemaVersion(), token,
+                generatedAt, System.nanoTime(), traceId, instanceId, entry.canonicalId().toString());
     }
 
     private String resolveTraceId() {

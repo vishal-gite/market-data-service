@@ -216,6 +216,25 @@ class HistoricalArchiveEventPublisherTest {
                         && record.sourceSystem().equals(HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_CORRECTION)));
     }
 
+    @Test
+    void committedReconstructionRecordsPinnedRevisionWithoutDispatchingBeforeCommit() {
+        UUID canonicalId = UUID.randomUUID();
+        UUID correctionId = UUID.randomUUID();
+        var bar = correctedCandle();
+        when(canonicalInstrumentRepository.findById(canonicalId))
+                .thenReturn(Optional.of(canonicalInstrument(canonicalId)));
+
+        publisher.recordCommittedLiveCandleIntent(bar, canonicalId, "KITE", correctionId, 3);
+
+        verify(outboxRepository).insertPending(argThat(record ->
+                record.canonicalInstrumentId().equals(canonicalId.toString())
+                        && record.provider().equals("KITE")
+                        && record.sourceChunkId().equals(correctionId)
+                        && record.archiveSequence() == 3
+                        && record.sourceSystem().equals(HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_CORRECTION)));
+        verifyNoInteractions(mappingService, dispatcher);
+    }
+
     private com.marketdata.candle.model.CandleBar correctedCandle() {
         Instant start = Instant.parse("2024-03-01T09:15:00Z");
         return new com.marketdata.candle.model.CandleBar(

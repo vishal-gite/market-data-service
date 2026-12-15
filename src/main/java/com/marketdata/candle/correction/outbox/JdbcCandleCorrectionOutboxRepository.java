@@ -1,7 +1,10 @@
 package com.marketdata.candle.correction.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.CandleCorrectionRecord;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Instant;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -44,14 +47,19 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
         this.objectMapper = objectMapper;
         this.rowMapper = (ResultSet rs, int rowNum) -> {
             try {
-                CandleCorrectionRecord payload = objectMapper.readerFor(CandleCorrectionRecord.class)
+                var payload = objectMapper.readTree(rs.getString("payload"));
+                UUID id = rs.getObject("correction_id", UUID.class);
+                var canonical = payload.path("recoveryCanonicalId").asText(null);
+                UUID canonicalId = canonical == null ? null : UUID.fromString(canonical);
+                if (payload.has("finalizedCandle")) {
+                    return new CandleCorrectionOutboxEntry(id, null, rs.getInt("attempt_count"), canonicalId,
+                            objectMapper.treeToValue(payload.get("finalizedCandle"), CandleBar.class));
+                }
+                var correction = objectMapper.readerFor(CandleCorrectionRecord.class)
                         .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-                        .readValue(rs.getString("payload"));
-                return new CandleCorrectionOutboxEntry(
-                        UUID.fromString(rs.getString("correction_id")),
-                        payload,
-                        rs.getInt("attempt_count")
-                );
+                        .readValue(payload.traverse(objectMapper));
+                return new CandleCorrectionOutboxEntry(id, (CandleCorrectionRecord) correction,
+                        rs.getInt("attempt_count"), canonicalId, null);
             } catch (Exception e) {
                 throw new SQLException("Failed to deserialize candle_correction_outbox payload for correction_id="
                         + rs.getString("correction_id"), e);
@@ -68,23 +76,34 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
     @Override
     @Transactional
     public void insertPending(CandleCorrectionRecord record, UUID canonicalId) {
-        String payloadJson;
-        try {
-            com.fasterxml.jackson.databind.node.ObjectNode payload = objectMapper.valueToTree(record);
-            if (canonicalId != null) {
-                payload.put("recoveryCanonicalId", canonicalId.toString());
-                payload.put("recoveryProvider", new com.marketdata.instrument.canonical.LiveMarketDataProvider().current().name());
-            }
-            payloadJson = objectMapper.writeValueAsString(payload);
-        } catch (Exception e) {
-            // A failure to serialize the record itself (not a publish/IO failure) means we
-            // cannot durably record publish intent at all -- surfacing this prevents the
-            // enclosing @Transactional method from silently committing a correction with no
-            // recoverable publish trail.
-            throw new IllegalStateException(
-                    "Failed to serialize CandleCorrectionRecord " + record.correctionId() + " for outbox persistence", e);
-        }
+        insertPending(record, canonicalId, new com.marketdata.instrument.canonical.LiveMarketDataProvider().current().name());
+    }
 
+    @Override
+    @Transactional
+    public void insertPending(CandleCorrectionRecord record, UUID canonicalId, String provider) {
+        ObjectNode payload = objectMapper.valueToTree(record);
+        attachEvidence(payload, canonicalId, provider);
+        insert(record.correctionId(), record.instrumentToken(), record.bucketStartTime(), record.timeFrame().getCode(), payload);
+    }
+
+    @Override
+    @Transactional
+    public void insertFinalized(UUID eventId, CandleBar bar, UUID canonicalId, String provider) {
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.set("finalizedCandle", objectMapper.valueToTree(bar));
+        attachEvidence(payload, canonicalId, provider);
+        insert(eventId, bar.instrumentToken(), bar.bucketStartTime(), bar.timeFrame().getCode(), payload);
+    }
+
+    private static void attachEvidence(ObjectNode payload, UUID canonicalId, String provider) {
+        if (canonicalId != null) {
+            payload.put("recoveryCanonicalId", canonicalId.toString());
+            payload.put("recoveryProvider", provider);
+        }
+    }
+
+    private void insert(UUID eventId, long token, Instant bucket, String frame, ObjectNode payload) {
         String sql = """
             INSERT INTO candle_correction_outbox (
                 correction_id, instrument_token, bucket_start_time, timeframe, payload, status
@@ -94,11 +113,11 @@ public class JdbcCandleCorrectionOutboxRepository implements CandleCorrectionOut
             ON CONFLICT (correction_id) DO NOTHING
         """;
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("correctionId", record.correctionId())
-                .addValue("token", record.instrumentToken())
-                .addValue("bucket", Timestamp.from(record.bucketStartTime()))
-                .addValue("tf", record.timeFrame().getCode())
-                .addValue("payload", payloadJson);
+                .addValue("correctionId", eventId)
+                .addValue("token", token)
+                .addValue("bucket", Timestamp.from(bucket))
+                .addValue("tf", frame)
+                .addValue("payload", payload.toString());
 
         jdbcTemplate.update(sql, params);
     }

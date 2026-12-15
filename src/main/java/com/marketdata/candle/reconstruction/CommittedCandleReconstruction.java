@@ -1,0 +1,255 @@
+package com.marketdata.candle.reconstruction;
+
+import com.marketdata.candle.builder.TimeFrameBucketResolver;
+import com.marketdata.candle.correction.outbox.CandleCorrectionOutboxRepository;
+import com.marketdata.candle.model.CandleBar;
+import com.marketdata.candle.model.CandleCorrectionRecord;
+import com.marketdata.candle.model.TimeFrame;
+import com.marketdata.candle.repository.CandleRepository;
+import com.marketdata.candle.validator.CandleIntegrityValidator;
+import com.marketdata.common.constants.MarketTimeConstants;
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
+import com.marketdata.historical.archive.HistoricalArchiveEventPublisher;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+@ConditionalOnProperty(prefix = "marketdata.candle", name = "committed-reconstruction", havingValue = "true")
+public class CommittedCandleReconstruction {
+    static final String REASON = "COMMITTED_TICK_RECONSTRUCTION";
+    private final CommittedCandleStore store;
+    private final CandleRepository candles;
+    private final CandleCorrectionOutboxRepository outbox;
+    private final HistoricalArchiveEventPublisher archive;
+    private final CandleIntegrityValidator validator;
+    private final TimeFrameBucketResolver buckets;
+    private final LiveGatewayOwnership ownership;
+    private final Clock clock;
+    private final TransactionTemplate transaction;
+    private final List<TimeFrame> rollups;
+    private final int batchSize;
+
+    public CommittedCandleReconstruction(CommittedCandleStore store, CandleRepository candles,
+            CandleCorrectionOutboxRepository outbox, HistoricalArchiveEventPublisher archive,
+            CandleIntegrityValidator validator, TimeFrameBucketResolver buckets, LiveGatewayOwnership ownership,
+            Clock clock, PlatformTransactionManager transactionManager,
+            @Value("${marketdata.candle.live-rollup-timeframes:5m,15m}") String configuredFrames,
+            @Value("${marketdata.candle.reconstruction-batch-size:64}") int batchSize) {
+        this.store = store;
+        this.candles = candles;
+        this.outbox = outbox;
+        this.archive = archive;
+        this.validator = validator;
+        this.buckets = buckets;
+        this.ownership = ownership;
+        this.clock = clock;
+        this.transaction = new TransactionTemplate(transactionManager);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.rollups = Arrays.stream(configuredFrames.split(",")).map(String::trim).filter(s -> !s.isEmpty())
+                .map(TimeFrame::fromCode).filter(f -> f != TimeFrame.ONE_MINUTE && f != TimeFrame.ONE_DAY)
+                .distinct().sorted(Comparator.comparingInt(TimeFrame::getSeconds)).toList();
+        if (batchSize < 1) throw new IllegalArgumentException("Candle rebuild batch size must be positive");
+        this.batchSize = batchSize;
+    }
+
+    @Scheduled(fixedDelayString = "${marketdata.candle.reconstruction-interval-ms:1000}")
+    public void sweep() {
+        if (!ownership.acceptsLiveWork()) return;
+        for (int i = 0; i < batchSize && rebuildNext(); i++) {
+            // Take a new transaction and committed snapshot for each bucket.
+        }
+    }
+
+    boolean rebuildNext() {
+        return Boolean.TRUE.equals(transaction.execute(status -> {
+            Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+            var key = store.claim(now).orElse(null);
+            if (key == null) return false;
+            if (!store.lockInstrument(key)) return false;
+            // The repeatable-read snapshot exists after the queue claim. Stamp new
+            // revisions at the ensuing knowledge boundary, never at the original cut.
+            Instant knownAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+            if (!rebuild(key, knownAt)) {
+                store.defer(key, knownAt.plusSeconds(15), "Insufficient committed evidence or incompatible candle identity");
+            } else {
+                store.complete(key);
+            }
+            return true;
+        }));
+    }
+
+    private boolean rebuild(CommittedCandleStore.Key key, Instant now) {
+        var date = key.bucket().atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate();
+        Instant sessionStart = date.atStartOfDay(MarketTimeConstants.IST_ZONE_ID).toInstant();
+        Instant sessionEnd = date.plusDays(1).atStartOfDay(MarketTimeConstants.IST_ZONE_ID).toInstant();
+        var starts = new ArrayList<Instant>();
+        starts.add(key.bucket());
+        store.followingVolume(key, key.bucket().plusSeconds(60), sessionEnd)
+                .map(t -> buckets.resolveFloorBucket(t, TimeFrame.ONE_MINUTE))
+                .filter(t -> !t.plusSeconds(60).isAfter(now)).ifPresent(starts::add);
+        var changes = new ArrayList<Change>();
+        for (Instant start : starts) {
+            var observations = store.observations(key, start, start.plusSeconds(60));
+            if (observations.isEmpty()) return false;
+            CandleBar candidate = computeMinute(key.token(), start, observations, store.priorVolume(key, sessionStart, start), now);
+            var change = prepare(key, candidate);
+            if (change == null) return false;
+            changes.add(change);
+        }
+
+        var minuteChanges = List.copyOf(changes);
+        for (TimeFrame frame : rollups) {
+            for (Instant start : starts.stream().map(t -> buckets.resolveFloorBucket(t, frame)).distinct().toList()) {
+                Instant end = start.plus(frame.getDuration());
+                if (end.isAfter(now)) continue;
+                var constituents = new java.util.TreeMap<Instant, CandleBar>();
+                for (CandleBar candle : store.constituents(key, start, end)) {
+                    constituents.put(candle.bucketStartTime(), candle);
+                }
+                for (var change : minuteChanges) {
+                    CandleBar candle = change.replacement();
+                    if (!candle.bucketStartTime().isBefore(start) && candle.bucketStartTime().isBefore(end)) {
+                        constituents.put(candle.bucketStartTime(), candle);
+                    }
+                }
+                var previous = candles.findForCorrection(key.token(), start, frame).orElse(null);
+                if (!completeWindow(constituents, start, frame)) {
+                    if (previous != null && !previous.isSynthetic()) return false;
+                    continue;
+                }
+                var rolledUp = rollUp(key.token(), frame, List.copyOf(constituents.values()), now);
+                var change = prepare(key, rolledUp, previous);
+                if (change == null) return false;
+                changes.add(change);
+            }
+        }
+        // Preflight every affected predecessor before writing anything. The changes
+        // and their recoverable publication intents commit with the work acknowledgement.
+        for (var change : changes) apply(key, change, now);
+        return true;
+    }
+
+    private record Change(CandleBar previous, CandleBar replacement) {}
+
+    private static boolean completeWindow(java.util.NavigableMap<Instant, CandleBar> minutes, Instant start,
+                                          TimeFrame frame) {
+        long slots = frame.getDuration().toMinutes();
+        if (minutes.size() != slots) return false;
+        for (int i = 0; i < slots; i++) {
+            if (!minutes.containsKey(start.plusSeconds(60L * i))) return false;
+        }
+        return true;
+    }
+
+    private Change prepare(CommittedCandleStore.Key key, CandleBar bar) {
+        return prepare(key, bar, candles.findForCorrection(key.token(), bar.bucketStartTime(), bar.timeFrame()).orElse(null));
+    }
+
+    private Change prepare(CommittedCandleStore.Key key, CandleBar bar, CandleBar previous) {
+        validator.validateOrThrow(bar);
+        if (previous != null && (!store.ownsExisting(key, previous)
+                || (!previous.isSynthetic() && previous.tickCount() > bar.tickCount()))) return null;
+        return new Change(previous, bar);
+    }
+
+    private void apply(CommittedCandleStore.Key key, Change change, Instant now) {
+        var bar = change.replacement();
+        var previous = change.previous();
+        if (previous == null || previous.isSynthetic()) {
+            if (!store.insertBase(key, bar)) throw new IllegalStateException("Committed base candle ownership changed");
+            UUID eventId = identity(key, bar, 0);
+            if (bar.timeFrame() == TimeFrame.ONE_MINUTE) {
+                archive.recordCommittedLiveCandleIntent(bar, key.canonicalId(), key.provider(), eventId, 0);
+            }
+            outbox.insertFinalized(eventId, bar, key.canonicalId(), key.provider());
+        } else if (!sameValues(previous, bar)) {
+            Instant predecessorRecordedAt = store.predecessorVersionTime(key, previous, now);
+            // Legacy SQL rows may lack a usable version clock.
+            // Use their current correction clock so a reconstructed image cannot appear earlier.
+            var before = new CandleBar(previous.instrumentToken(), previous.bucketStartTime(), previous.bucketEndTime(),
+                    previous.timeFrame(), previous.open(), previous.high(), previous.low(), previous.close(),
+                    previous.volume(), previous.openInterest(), previous.tickCount(), previous.isClosed(),
+                    previous.isSynthetic(), predecessorRecordedAt);
+            int sequence = candles.applyCorrection(bar);
+            var correction = new CandleCorrectionRecord(identity(key, bar, sequence), key.token(), bar.bucketStartTime(),
+                    bar.timeFrame(), before, bar, REASON, now, sequence);
+            candles.saveCorrection(correction);
+            if (bar.timeFrame() == TimeFrame.ONE_MINUTE) {
+                archive.recordCommittedLiveCandleIntent(bar, key.canonicalId(), key.provider(),
+                        correction.correctionId(), sequence);
+            }
+            outbox.insertPending(correction, key.canonicalId(), key.provider());
+        }
+    }
+
+    static CandleBar computeMinute(long token, Instant start, List<CommittedCandleStore.Observation> observations,
+                                   Long previousVolume, Instant now) {
+        BigDecimal open = observations.getFirst().price();
+        BigDecimal high = open;
+        BigDecimal low = open;
+        long volume = 0L;
+        Long oi = null;
+        for (var tick : observations) {
+            high = high.max(tick.price());
+            low = low.min(tick.price());
+            if (tick.volume() != null && tick.volume() >= 0) {
+                if (previousVolume != null && previousVolume >= 0 && tick.volume() >= previousVolume) {
+                    volume = Math.addExact(volume, tick.volume() - previousVolume);
+                }
+                previousVolume = tick.volume();
+            }
+            if (tick.oi() != null && tick.oi() >= 0) oi = tick.oi();
+        }
+        return new CandleBar(token, start, start.plusSeconds(60), TimeFrame.ONE_MINUTE,
+                open, high, low, observations.getLast().price(), volume, oi, observations.size(), true, false, now);
+    }
+
+    private static CandleBar rollUp(long token, TimeFrame frame, List<CandleBar> minutes, Instant now) {
+        var first = minutes.getFirst();
+        var last = minutes.getLast();
+        var high = first.high();
+        var low = first.low();
+        long volume = 0;
+        int ticks = 0;
+        Long oi = null;
+        for (var bar : minutes) {
+            high = high.max(bar.high());
+            low = low.min(bar.low());
+            volume = Math.addExact(volume, bar.volume());
+            ticks = Math.addExact(ticks, bar.tickCount());
+            if (bar.openInterest() != null) oi = bar.openInterest();
+        }
+        return new CandleBar(token, first.bucketStartTime(), last.bucketEndTime(), frame,
+                first.open(), high, low, last.close(), volume, oi, ticks, true, false, now);
+    }
+
+    private static boolean sameValues(CandleBar before, CandleBar after) {
+        return before.open().compareTo(after.open()) == 0 && before.high().compareTo(after.high()) == 0
+                && before.low().compareTo(after.low()) == 0 && before.close().compareTo(after.close()) == 0
+                && before.volume() == after.volume() && Objects.equals(before.openInterest(), after.openInterest())
+                && before.tickCount() == after.tickCount() && before.isClosed() == after.isClosed();
+    }
+
+    private static UUID identity(CommittedCandleStore.Key key, CandleBar bar, int sequence) {
+        String coordinate = "mbdc-committed-candle-v1/" + key.provider() + "/" + key.canonicalId() + "/" + key.token()
+                + "/" + bar.bucketStartTime() + "/" + bar.timeFrame().getCode() + "/" + sequence;
+        return UUID.nameUUIDFromBytes(coordinate.getBytes(StandardCharsets.UTF_8));
+    }
+}

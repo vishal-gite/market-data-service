@@ -35,7 +35,8 @@ public record TickEntity(
         // identity is defined by the raw provider-observed fields, not by a derived
         // enrichment that can itself change (e.g. late mapping sync) without the
         // underlying tick being a different tick.
-        String canonicalInstrumentId
+        String canonicalInstrumentId,
+        String candleProvider
 ) implements Serializable {
     private static final long serialVersionUID = 3L;
 
@@ -64,6 +65,17 @@ public record TickEntity(
                     marketDepth
             );
         }
+    }
+
+    public TickEntity(UUID tickId, Instant time, Instant systemIngressTimestamp, long instrumentToken,
+                      BigDecimal lastPrice, Integer lastTradedQuantity, Long volumeTraded, BigDecimal averageTradedPrice,
+                      Long openInterest, Long openInterestDayHigh, Long openInterestDayLow, Integer totalBuyQuantity,
+                      Integer totalSellQuantity, Instant exchangeTimestamp, Instant lastTradedTimestamp,
+                      OrderBookDepth marketDepth, String canonicalInstrumentId) {
+        this(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice, lastTradedQuantity,
+                volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh, openInterestDayLow,
+                totalBuyQuantity, totalSellQuantity, exchangeTimestamp, lastTradedTimestamp,
+                marketDepth, canonicalInstrumentId, null);
     }
 
     /** Legacy 16-arg overload (pre-Task-2.17) retained for callers that do not yet supply lastTradedTimestamp. */
@@ -204,7 +216,14 @@ public record TickEntity(
         return new TickEntity(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice,
                 lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
                 openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, lastTradedTimestamp,
-                marketDepth, canonicalInstrumentId);
+                marketDepth, canonicalInstrumentId, candleProvider);
+    }
+
+    public TickEntity withCandleProvider(String provider) {
+        return new TickEntity(tickId, time, systemIngressTimestamp, instrumentToken, lastPrice,
+                lastTradedQuantity, volumeTraded, averageTradedPrice, openInterest, openInterestDayHigh,
+                openInterestDayLow, totalBuyQuantity, totalSellQuantity, exchangeTimestamp, lastTradedTimestamp,
+                marketDepth, canonicalInstrumentId, provider);
     }
 
     public static UUID computeDeterministicTickId(

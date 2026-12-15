@@ -46,8 +46,12 @@ public class InMemoryCandleAggregator implements CandleAggregator {
         this.clock = clock;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${marketdata.candle.committed-reconstruction:false}")
+    private boolean committedReconstruction;
+
     @Override
     public void processTick(NormalizedTick tick) {
+        if (committedReconstruction) return;
         Instant eventTime = tick.exchangeTimestamp() != null ? tick.exchangeTimestamp() : tick.systemIngressTimestamp();
         TimeFrame baseFrame = TimeFrame.ONE_MINUTE;
 

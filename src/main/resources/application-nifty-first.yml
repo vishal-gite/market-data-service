@@ -1,4 +1,9 @@
 marketdata:
+  candle:
+    committed-reconstruction: true
+    correction:
+      outbox:
+        sweep-interval-ms: 1000
   subscription:
     selection:
       mode: ADAPTIVE

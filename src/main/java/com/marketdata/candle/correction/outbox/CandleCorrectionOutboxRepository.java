@@ -1,5 +1,6 @@
 package com.marketdata.candle.correction.outbox;
 
+import com.marketdata.candle.model.CandleBar;
 import com.marketdata.candle.model.CandleCorrectionRecord;
 
 import java.util.List;
@@ -27,6 +28,10 @@ public interface CandleCorrectionOutboxRepository {
 
     /** Includes the canonical identity of the locked live predecessor in its durable recovery evidence. */
     void insertPending(CandleCorrectionRecord record, UUID canonicalId);
+
+    void insertPending(CandleCorrectionRecord record, UUID canonicalId, String provider);
+
+    void insertFinalized(UUID eventId, CandleBar bar, UUID canonicalId, String provider);
 
     /**
      * Atomically claims up to {@code limit} not-yet-published rows (oldest first),

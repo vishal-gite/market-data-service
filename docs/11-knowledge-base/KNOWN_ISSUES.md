@@ -91,5 +91,5 @@ boundary for this restructuring effort.
 
 | ID | Description | Severity | Evidence and required closure |
 | --- | --- | --- | --- |
-| KI-66 | Persisted late 1m repairs retain old close and cumulative volume. The enclosing rollup does not consume the correction as a replacement. | Release blocker | The retained replay found 30 wrong closes and 26 volume mismatches in the corrected minute, 26 affected successor volumes, and stale counts in all 32 enclosing 5m bars. Rebuild from canonical persisted observations and a verified session baseline, publish linked successor revisions and qualify replay and recovery. |
+| KI-66 | Persisted late 1m repairs retained old close and cumulative volume, and rollups missed revisions. | Remediated on the retained accepted-capture clone | V48 reconstructed the affected and successor minutes and enclosing rollups. Live deployment and exchange-wide coverage remain separate gates. [Correction contract](../04-data-processing/CORRECTIONS_AND_RECONCILIATION.md#committed-live-candle-reconstruction) |
 | KI-67 | The retained NIFTY Kafka deployment stores partition and metadata logs on the broker writable layer. | Release blocker for the retained deployment | The durable overlay passed a disposable restore. Preserve the retained broker until separately authorized migration and verified rollback. |

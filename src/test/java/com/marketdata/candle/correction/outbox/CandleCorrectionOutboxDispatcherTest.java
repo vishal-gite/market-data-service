@@ -160,4 +160,34 @@ class CandleCorrectionOutboxDispatcherTest {
         verifyNoInteractions(correctionPublisher);
         verifyNoInteractions(archiveEventPublisher);
     }
+    @Test
+    void finalizedOutboxRedeliveryRetainsEventIdentityAndWaitsForDurableDelivery() {
+        UUID eventId = UUID.randomUUID();
+        UUID canonical = UUID.randomUUID();
+        var bar = sampleRecord(UUID.randomUUID()).originalCandle();
+        var outbox = mock(CandleCorrectionOutboxRepository.class);
+        var durable = mock(com.marketdata.publishing.kafka.KafkaDurableEventPublisher.class);
+        var entry = new CandleCorrectionOutboxEntry(eventId, null, 0, canonical, bar);
+        when(outbox.claimById(eventId)).thenReturn(Optional.of(entry));
+        when(durable.publish(any())).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("Kafka and spool unavailable")),
+                CompletableFuture.completedFuture(new PublishReceipt(501, "marketdata.candles.1m",
+                        0, 42, 1000, Instant.now())));
+        var dispatcher = newDispatcher(outbox, mock(KafkaCandleCorrectionEventPublisher.class),
+                mock(HistoricalArchiveEventPublisher.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(dispatcher, "finalizedPublisher", durable);
+        dispatcher.dispatchNow(eventId);
+        verify(outbox, never()).markPublished(eventId);
+        dispatcher.dispatchNow(eventId);
+        verify(outbox).markPublished(eventId);
+        verify(outbox).markFailed(eq(eventId), anyString(), eq(10));
+        var messages = ArgumentCaptor.forClass(MarketEventEnvelope.class);
+        verify(durable, times(2)).publish(messages.capture());
+        for (var message : messages.getAllValues()) {
+            assertEquals(eventId, message.metadata().eventId());
+            assertEquals(canonical.toString(), message.metadata().canonicalInstrumentId());
+            assertEquals(bar.generatedAt(), message.metadata().timestamp());
+            assertEquals(bar, message.payload());
+        }
+    }
 }

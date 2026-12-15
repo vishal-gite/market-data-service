@@ -88,6 +88,14 @@ sequenceDiagram
 
 ---
 
+## Committed live candle reconstruction
+
+The NIFTY-first profile enables `marketdata.candle.committed-reconstruction`. V48 records the provider on newly qualified ticks and creates a rebuild queue. The accepted exchange-wire tick batch and its canonical provider/token/minute work keys commit together. Spool replay uses the same batch writer. Existing ticks acquire no retroactive authority from the migration.
+
+The admitted gateway processes ready minutes from repeatable-read snapshots. Each job locks its work row and serializes writes for the same token. The worker orders accepted observations by exchange time, original ingress and persisted tick ID. It starts volume from the preceding observed cumulative value on the same IST date and recomputes the first following observed-volume minute. Missing cumulative values supply no increments. A lower nonnegative value starts a new baseline. OI uses the last nonnegative observation in event order and remains null when missing. Rollups use the exact closed grid of observed 1m bars. A gap, canonical mismatch or loss of previously counted evidence withholds a replacement.
+
+Changed 1m, 5m and 15m bars, row-local sequences, before/after images, and stable base or correction publication intents commit with the work acknowledgement. The base-minute archive intent shares that transaction. The scheduled outboxes publish after commit. A retry keeps the same logical identity. Live rollup corrections use the ordinary correction topic. Historical derivation follows the revised base minute. Existing archived revisions and source dispositions retain their original boundaries. Wire timestamps and the reconstruction time serve different purposes. The latter is the earliest availability of the newly computed version.
+
 ## 2. Correction detection and outbox-based durable publication
 
 ### 2.1 Detection and sequence assignment

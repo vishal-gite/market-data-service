@@ -2,6 +2,8 @@ package com.marketdata.persistence.repository;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.marketdata.common.models.OrderBookDepth;
+import com.marketdata.candle.reconstruction.CommittedCandleStore;
+import org.springframework.beans.factory.ObjectProvider;
 import com.marketdata.persistence.entity.TickEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,12 +37,25 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
     private final NamedParameterJdbcTemplate namedJdbcTemplate;
     private final ObjectMapper objectMapper;
 
+    private final CommittedCandleStore candleStore;
+
     @Autowired
+    public JdbcTimescaleTickRepository(JdbcTemplate jdbcTemplate, NamedParameterJdbcTemplate namedJdbcTemplate,
+                                      ObjectMapper objectMapper, ObjectProvider<CommittedCandleStore> candleStore) {
+        this(jdbcTemplate, namedJdbcTemplate, objectMapper, candleStore.getIfAvailable());
+    }
+
     public JdbcTimescaleTickRepository(
             JdbcTemplate jdbcTemplate,
             NamedParameterJdbcTemplate namedJdbcTemplate,
             ObjectMapper objectMapper
     ) {
+        this(jdbcTemplate, namedJdbcTemplate, objectMapper, (CommittedCandleStore) null);
+    }
+
+    private JdbcTimescaleTickRepository(JdbcTemplate jdbcTemplate, NamedParameterJdbcTemplate namedJdbcTemplate,
+                                      ObjectMapper objectMapper, CommittedCandleStore candleStore) {
+        this.candleStore = candleStore;
         this.jdbcTemplate = jdbcTemplate;
         this.namedJdbcTemplate = namedJdbcTemplate;
         this.objectMapper = objectMapper;
@@ -160,7 +175,9 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
         """;
 
         int[][] batchResult = jdbcTemplate.batchUpdate(
-                sql,
+                candleStore == null ? sql : sql
+                        .replace("canonical_instrument_id, last_traded_timestamp", "canonical_instrument_id, last_traded_timestamp, candle_provider")
+                        .replace("CAST(? AS jsonb), ?, ?)", "CAST(? AS jsonb), ?, ?, ?)"),
                 ticks,
                 ticks.size(),
                 (PreparedStatement ps, TickEntity t) -> {
@@ -187,8 +204,11 @@ public class JdbcTimescaleTickRepository implements TimescaleTickRepository {
                     UUID canonicalId = parseCanonicalId(t.canonicalInstrumentId());
                     ps.setObject(16, canonicalId, Types.OTHER);
                     ps.setTimestamp(17, t.lastTradedTimestamp() != null ? Timestamp.from(t.lastTradedTimestamp()) : null);
+                    if (candleStore != null) ps.setString(18, t.candleProvider());
                 }
         );
+
+        if (candleStore != null) candleStore.enqueue(ticks, batchResult);
 
         int successfulInserts = 0;
         if (batchResult != null) {

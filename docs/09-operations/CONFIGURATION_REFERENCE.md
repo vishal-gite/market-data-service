@@ -29,6 +29,10 @@ Boot), overridden at runtime by the environment variables set in
 `application.yml` directly for the authoritative current defaults/property
 names, since configuration evolves faster than documentation.
 
+## Committed candle reconstruction
+
+The NIFTY-first profile enables `marketdata.candle.committed-reconstruction` and polls the existing candle correction outbox every second. The reconstruction worker defaults to a one-second delay and up to 64 work rows per pass. Check oldest ready work, `last_error`, and pending or failed publication intents during controlled verification. Retain unresolved work and review the recorded scope evidence before retrying an incompatible predecessor. Keep any historical requalification in a separate namespace and dataset revision. [Reconstruction contract](../04-data-processing/CORRECTIONS_AND_RECONCILIATION.md#committed-live-candle-reconstruction)
+
 ## Single-underlying deployment
 
 `SINGLE_UNDERLYING` is the initial deployment policy. Run one primary spot and its configured futures and options, with India VIX as market context. The packaged `nifty-first` overlay selects NIFTY for development and qualification. The default multi-underlying selector, independently configured historical ingestion and gateway ownership rules remain available.

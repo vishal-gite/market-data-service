@@ -7,6 +7,7 @@ import com.marketdata.normalization.model.EnrichedNormalizedEvent;
 import com.marketdata.observability.metrics.MarketDataMetricsFacade;
 import com.marketdata.persistence.entity.TickEntity;
 import com.marketdata.persistence.mapper.PersistenceEntityMapper;
+import com.marketdata.normalization.model.TimestampSource;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
@@ -55,6 +56,10 @@ public class PersistenceEventListener {
 
         // 2. Enqueue into lock-free TimescaleDB Micro-Batch Buffer
         TickEntity tickEntity = mapper.toTickEntity(event.tick()).withCanonicalInstrumentId(canonicalId);
+        if (canonicalId != null && event.tick().timestampSource() == TimestampSource.EXCHANGE_WIRE
+                && event.tick().exchangeTimestamp() != null) {
+            tickEntity = tickEntity.withCandleProvider(liveProvider.current().name());
+        }
         persistenceWriter.bufferTickForPersistence(tickEntity);
     }
 }

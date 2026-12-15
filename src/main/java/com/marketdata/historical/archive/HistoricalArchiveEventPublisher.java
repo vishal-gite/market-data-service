@@ -296,12 +296,24 @@ public class HistoricalArchiveEventPublisher {
         recordAndDispatch(event);
     }
 
-    /**
-     * Durably records archival intent (idempotent on the record's deterministic logical event
-     * id) and nudges the dispatcher for a low-latency first attempt. Propagates a genuine
-     * outbox-insert failure to the caller -- the {@code *OrThrow} methods above rely on this
-     * for same-transaction atomicity; the non-throwing public methods catch it themselves.
-     */
+    /** Records an archive intent inside the reconstruction transaction for the scheduled dispatcher. */
+    public void recordCommittedLiveCandleIntent(CandleBar bar, UUID canonicalId, String provider,
+                                               UUID eventId, int sequence) {
+        var instrument = canonicalInstrumentRepository.findById(canonicalId)
+                .orElseThrow(() -> new IllegalStateException("Missing canonical instrument for candle archive"));
+        boolean corrected = sequence > 0;
+        outboxRepository.insertPending(new HistoricalArchiveRecord(
+                HistoricalArchiveRecord.CURRENT_SCHEMA_VERSION, eventId, canonicalId.toString(), provider,
+                bar.instrumentToken(), instrument.exchange(), instrument.segment(), instrument.tradingSymbol(),
+                bar.timeFrame().name(), bar.bucketStartTime(), bar.bucketEndTime(), bar.open(), bar.high(),
+                bar.low(), bar.close(), bar.volume(), bar.openInterest(), corrected
+                        ? HistoricalArchiveRecord.LIVE_CORRECTION_PSEUDO_JOB_ID
+                        : HistoricalArchiveRecord.LIVE_NORMAL_PSEUDO_JOB_ID,
+                eventId, bar.generatedAt(), corrected ? HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_CORRECTION
+                        : HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_NORMAL, sequence));
+    }
+
+    /** Records an intent and nudges the existing archive dispatcher for legacy callers. */
     private void recordAndDispatch(HistoricalArchiveRecord event) {
         outboxRepository.insertPending(event);
         UUID logicalEventId = HistoricalArchiveRecord.computeLogicalEventId(

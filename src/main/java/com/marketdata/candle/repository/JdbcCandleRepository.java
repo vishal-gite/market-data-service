@@ -418,6 +418,7 @@ public class JdbcCandleRepository implements CandleRepository {
                 open_interest = :oi,
                 tick_count = :ticks,
                 is_closed = :isClosed,
+                source_updated_at = :sourceUpdatedAt,
                 correction_sequence = market_candles_1m.correction_sequence + 1
             WHERE instrument_token = :token
               AND bucket = :bucket
@@ -433,6 +434,7 @@ public class JdbcCandleRepository implements CandleRepository {
                 .addValue("oi", correctedCandle.openInterest(), Types.BIGINT)
                 .addValue("ticks", correctedCandle.tickCount())
                 .addValue("isClosed", correctedCandle.isClosed())
+                .addValue("sourceUpdatedAt", Timestamp.from(correctedCandle.generatedAt()))
                 .addValue("token", correctedCandle.instrumentToken())
                 .addValue("bucket", Timestamp.from(correctedCandle.bucketStartTime()))
                 .addValue("tf", tf.getCode());

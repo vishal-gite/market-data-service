@@ -24,11 +24,11 @@ import java.time.ZoneId;
  * durably-published correction event, per the explicit "RETAIN, INTRODUCE NEW CONSUMER" decision
  * in the target architecture doc.
  *
- * <p>The partition key is always the 1-minute timeframe ({@code "1m"}): a correction always
- * originates against the base 1m candle (see {@code CandleCorrectionEngine}), and the derived
+ * <p>The archive partition key is the 1-minute timeframe ({@code "1m"}). A base-minute
+ * correction invalidates the archive inputs, and the derived
  * 3m/5m/10m/15m/30m/1h/1d timeframes for that instrument/date are all re-derived together as one
- * unit by {@link StalePartitionReprocessingScheduler} from the corrected 1m data -- there is no
- * independent "timeframe" dimension on the correction event itself to mark stale per-timeframe.</p>
+ * unit by {@link StalePartitionReprocessingScheduler} from the corrected 1m data. Live rollup
+ * revisions already have a base-minute change driving the applicable archive derivation.</p>
  */
 @Component
 public class CandleCorrectionReconciliationConsumer {
@@ -58,6 +58,11 @@ public class CandleCorrectionReconciliationConsumer {
                 return;
             }
 
+            if ("COMMITTED_TICK_RECONSTRUCTION".equals(correction.reason())
+                    && correction.timeFrame() != com.marketdata.candle.model.TimeFrame.ONE_MINUTE) {
+                acknowledgment.acknowledge();
+                return;
+            }
             LocalDate tradingDate = correction.bucketStartTime().atZone(MarketSessionResolver.IST_ZONE).toLocalDate();
             staleCandlePartitionService.markStale(correction.instrumentToken(), tradingDate, BASE_TIMEFRAME_CODE,
                     correction.correctionId().toString());
