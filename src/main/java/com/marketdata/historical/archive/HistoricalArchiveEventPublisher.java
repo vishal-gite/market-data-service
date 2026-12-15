@@ -313,9 +313,12 @@ public class HistoricalArchiveEventPublisher {
                         : HistoricalArchiveRecord.SOURCE_SYSTEM_LIVE_NORMAL, sequence));
     }
 
-    /** Records an intent and nudges the existing archive dispatcher for legacy callers. */
+    /** Transactional callers leave the intent for the scheduled dispatcher after commit. */
     private void recordAndDispatch(HistoricalArchiveRecord event) {
         outboxRepository.insertPending(event);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            return;
+        }
         UUID logicalEventId = HistoricalArchiveRecord.computeLogicalEventId(
                 event.canonicalInstrumentId(), event.provider(), event.interval(),
                 event.bucketStartTime(), event.sourceSystem(), event.archiveSequence());

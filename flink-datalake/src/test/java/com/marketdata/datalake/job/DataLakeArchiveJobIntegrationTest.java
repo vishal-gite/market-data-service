@@ -149,6 +149,69 @@ class DataLakeArchiveJobIntegrationTest {
         }
     }
 
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "mbdc.archive.kafka-test", matches = "true")
+    void archivePreservesCommittedVersionsAndExcludesAbortedCorrection() throws Exception {
+        String endpoint = System.getProperty("mbdc.archive.test-bootstrap", "");
+        assertThat(endpoint).matches("127\\.0\\.0\\.1:[0-9]+");
+        String topic = "f3-archive-fixture-" + UUID.randomUUID();
+        var client = java.util.Map.<String, Object>of("bootstrap.servers", endpoint);
+        try (var admin = org.apache.kafka.clients.admin.Admin.create(client)) {
+            admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic(topic, 1, (short) 1)))
+                    .all().get(10, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var producerConfig = new java.util.HashMap<>(client);
+        producerConfig.put("transactional.id", topic);
+        var serializer = new org.apache.kafka.common.serialization.ByteArraySerializer();
+        Instant start = Instant.parse("2026-12-15T06:16:00Z");
+        String canonical = UUID.randomUUID().toString();
+        try (var producer = new org.apache.kafka.clients.producer.KafkaProducer<>(producerConfig, serializer, serializer)) {
+            producer.initTransactions();
+            for (int sequence = 0; sequence < 3; sequence++) {
+                var candle = sampleRecord(UUID.randomUUID().toString(), 10L + sequence);
+                candle.setCanonicalInstrumentId(canonical);
+                candle.setTradingSymbol("NIFTY 50");
+                candle.setInterval("ONE_MINUTE");
+                candle.setBucketStartTime(start);
+                candle.setBucketEndTime(start.plusSeconds(60));
+                candle.setSchemaVersion(2);
+                candle.setArchiveSequence(sequence);
+                candle.setSourceSystem(sequence == 0 ? "s1-live-normal" : "s1-live-correction");
+                candle.setIngestedAt(start.plusSeconds(70L + sequence));
+                var bytes = com.marketdata.datalake.serde.ArchiveJsonMapper.get().writeValueAsBytes(candle);
+                producer.beginTransaction();
+                producer.send(new org.apache.kafka.clients.producer.ProducerRecord<byte[], byte[]>(topic, bytes))
+                        .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                if (sequence < 2) producer.commitTransaction();
+                else producer.abortTransaction();
+            }
+        }
+        var env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        var source = DataLakeArchiveJob.archiveSource(endpoint, topic, topic + "-reader")
+                .setBounded(org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer.latest()).build();
+        var parsed = env.fromSource(source, WatermarkStrategy.noWatermarks(), "archive-source");
+        var valid = parsed.process(new RecordRouter());
+        valid.getSideOutput(RecordRouter.DLQ_TAG).addSink(new CollectingDlqSink());
+        var rows = valid.map(ArchiveRecordRowConverter::toRow).returns(ArchiveRowTableSchema.ROW_TYPE_INFO);
+        var identifier = TableIdentifier.of(HistoricalCandleIcebergSchema.NAMESPACE, HistoricalCandleIcebergSchema.TABLE_NAME);
+        var catalog = IcebergCatalogBootstrap.createCatalogLoader(icebergConfig, hadoopConf);
+        FlinkSink.forRow(rows, ArchiveRowTableSchema.SCHEMA)
+                .tableLoader(TableLoader.fromCatalog(catalog, identifier)).upsert(false).append();
+        env.execute("archive-transaction-visibility-fixture");
+
+        assertThat(COLLECTED_DLQ_EVENTS).isEmpty();
+        Table table = IcebergCatalogBootstrap.createCatalog(icebergConfig, hadoopConf).loadTable(identifier);
+        try (var result = IcebergGenerics.read(table).build()) {
+            var archived = StreamSupport.stream(result.spliterator(), false).toList();
+            assertThat(archived).extracting(r -> r.getField("archive_sequence")).containsExactlyInAnyOrder(0, 1);
+            assertThat(archived).extracting(r -> r.getField("canonical_instrument_id")).containsOnly(canonical);
+            assertThat(archived).extracting(r -> r.getField("volume")).containsExactlyInAnyOrder(10L, 11L);
+            assertThat(archived).extracting(r -> r.getField("ingested_at").toString())
+                    .containsExactlyInAnyOrder("2026-12-15T06:17:10Z", "2026-12-15T06:17:11Z");
+        }
+    }
+
     private ArchiveCandleRecord sampleRecord(String recordId, long volume) {
         ArchiveCandleRecord record = new ArchiveCandleRecord();
         record.setSchemaVersion(1);

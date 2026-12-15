@@ -275,6 +275,15 @@ class UpsertWithArchiveIntentAtomicityPostgresTest {
         Instant bucketStart = Instant.parse("2026-11-11T07:00:00Z");
         CandleBar candle = sampleCandle(token, bucketStart);
 
+        var rollback = new org.springframework.transaction.support.TransactionTemplate(
+                new DataSourceTransactionManager(dataSource));
+        rollback.executeWithoutResult(transaction -> {
+            proxy.upsertWithArchiveIntent(candle);
+            transaction.setRollbackOnly();
+        });
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM historical_archive_outbox", Integer.class));
+        org.mockito.Mockito.verifyNoInteractions(dispatcher);
+
         proxy.upsertWithArchiveIntent(candle);
 
         Integer candleRows = jdbc.queryForObject(

@@ -8,6 +8,8 @@ MBDC owns generic provider connectivity, instrument identity, data qualification
 | Decoder, quality, storage or events | `IngestionWorker`, `InstrumentPartitionRouter`, `KiteBinaryPacketDecoder`, `MarketDataNormalizationServiceImpl` and the [downstream contract](../06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md). |
 | Historical, corrections or schema | [Execution entry points](../07-implementation/EXECUTION_ENTRY_POINTS.md), [invariants](CRITICAL_INVARIANTS.md), [migration history](../05-data-platform/MIGRATION_HISTORY.md) and [change impact guide](CHANGE_IMPACT_GUIDE.md). |
 
+For durability and archive work, start with the [F.3 Kafka runbook evidence](../09-operations/RUNBOOKS.md#kafka-data-directory-verification) and the paired QFAE execution tracker. Keep the incumbent broker attached to its original storage until an authorized maintenance and cutover procedure succeeds.
+
 Before editing, verify local and remote revisions, working-tree changes and the authorized phase. The `nifty-first` gateway profile is an opt-in configuration. Keep BANKNIFTY and the historical role available. Use source and YAML defaults before older notes. Keep deployed manifests private and versioned, use additive database migrations and preserve Kafka schema, keys, ownership and correction lineage.
 
 Use Java 21, `mvn test` or `mvn verify` for targeted paths, and `mvn -pl flink-datalake test` for archive changes. For live work follow the owner-approved manual authentication checklist. Use disposable infrastructure for broker-free tests. Never place orders, reset shared offsets, delete stores, clear an unfenced gateway claim, or include credentials in evidence. [Testing](../08-testing/TESTING_STRATEGY.md) · [Runbooks](../09-operations/RUNBOOKS.md)

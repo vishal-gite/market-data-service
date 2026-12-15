@@ -89,13 +89,7 @@ public final class DataLakeArchiveJob {
                 CheckpointConfig.ExternalizedCheckpointCleanup.RETAIN_ON_CANCELLATION);
         streamEnv.setRestartStrategy(RestartStrategies.fixedDelayRestart(5, Duration.ofSeconds(30).toMillis()));
 
-        KafkaSource<ParsedEnvelope> kafkaSource = KafkaSource.<ParsedEnvelope>builder()
-                .setBootstrapServers(bootstrapServers)
-                .setTopics(archiveTopic)
-                .setGroupId(consumerGroup)
-                .setStartingOffsets(OffsetsInitializer.committedOffsets(org.apache.kafka.clients.consumer.OffsetResetStrategy.EARLIEST))
-                .setDeserializer(new ArchiveRecordDeserializationSchema())
-                .build();
+        KafkaSource<ParsedEnvelope> kafkaSource = archiveSource(bootstrapServers, archiveTopic, consumerGroup).build();
 
         DataStream<ParsedEnvelope> rawStream = streamEnv.fromSource(
                 kafkaSource, WatermarkStrategy.noWatermarks(), "historical-archive-kafka-source");
@@ -135,6 +129,17 @@ public final class DataLakeArchiveJob {
         log.info("Starting DataLakeArchiveJob: topic={} dlqTopic={} table={}.{}", archiveTopic, dlqTopic,
                 HistoricalCandleIcebergSchema.NAMESPACE, HistoricalCandleIcebergSchema.TABLE_NAME);
         streamEnv.execute("historical-data-lake-archive");
+    }
+
+    static org.apache.flink.connector.kafka.source.KafkaSourceBuilder<ParsedEnvelope> archiveSource(
+            String bootstrapServers, String archiveTopic, String consumerGroup) {
+        return KafkaSource.<ParsedEnvelope>builder()
+                .setBootstrapServers(bootstrapServers)
+                .setTopics(archiveTopic)
+                .setGroupId(consumerGroup)
+                .setProperty("isolation.level", "read_committed")
+                .setStartingOffsets(OffsetsInitializer.committedOffsets(org.apache.kafka.clients.consumer.OffsetResetStrategy.EARLIEST))
+                .setDeserializer(new ArchiveRecordDeserializationSchema());
     }
 
     private static String requireEnv(Map<String, String> env, String key) {
