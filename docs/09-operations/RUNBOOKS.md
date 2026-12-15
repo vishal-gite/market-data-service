@@ -41,6 +41,12 @@ unreachable. On recovery:
    package (`src/main/java/com/marketdata/recovery/**`) for the replay entry
    point before manually intervening.
 
+## Kafka data directory verification
+
+Before any release rehearsal, run the broker's `/opt/kafka/bin/kafka-log-dirs.sh --bootstrap-server kafka:29092 --describe` and compare each reported directory with `docker inspect` mount destinations. The 15 December 2026 isolated broker wrote approximately 5.49 GB of partition logs under `/tmp/kafka-logs`. Its `/var/lib/kafka/data` mount was effectively empty. Recreating that container could lose topic identities, transactions and offsets.
+
+Keep the incumbent broker and its local data intact. For a fresh isolated namespace, set `KAFKA_LOG_DIRS` to the mounted data path and verify broker restart and retained topic identities before admitting market data. For an existing namespace on the container layer, first establish an authorized backup and migration that carries the actual broker and KRaft metadata. Verify identities, retained offsets and changelog recovery before proceeding. Do not switch `log.dirs` on the populated namespace or remove its container as a diagnostic.
+
 ## Kafka unavailable (publication fallback)
 
 Ticks/candles/events spool to

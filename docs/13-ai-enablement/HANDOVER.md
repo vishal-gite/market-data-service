@@ -10,4 +10,6 @@ Start with the [current release status](../01-overview/IMPLEMENTATION_STATUS.md)
 - **Verification.** Java 21 and Maven are the standard. Run focused tests after a targeted change. Run main and Flink tests sequentially for release qualification, with disposable infrastructure. On Windows copy the built JAR before starting a fixture process to keep the Maven output unlocked.
 - **Resume.** Use the published revisions, Git status and the active QFAE execution-tracker entry. Retain prior test counts and fixture boundaries. Continue from the first unverified obligation.
 
+The 15 December live run verified pinned FULL delivery, normalized-tick persistence and same-gateway reconnection. Before repeating live qualification, use the [3L execution evidence](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/11-roadmap/EXECUTION_TRACKER.md#prompt-102b2b3l-live-qualification) and confirm the Kafka data path. Preserve the existing broker container and its observations. The confirmed candle correction gap blocks complete qualification.
+
 Prior implementation reports and datasets remain [archived](../archive/README.md). Live and historical ownership stay independent.
