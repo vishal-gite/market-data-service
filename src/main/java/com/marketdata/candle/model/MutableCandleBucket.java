@@ -2,6 +2,8 @@ package com.marketdata.candle.model;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 public class MutableCandleBucket {
 
@@ -15,8 +17,23 @@ public class MutableCandleBucket {
     private BigDecimal low;
     private BigDecimal close;
 
-    private long startingDayVolume = -1L;
-    private long lastDayVolume = -1L;
+    private record ObservationOrder(Instant eventAt, Instant ingressAt, int admittedIndex)
+            implements Comparable<ObservationOrder> {
+        @Override
+        public int compareTo(ObservationOrder other) {
+            int eventComparison = eventAt.compareTo(other.eventAt);
+            if (eventComparison != 0) return eventComparison;
+            int ingressComparison = ingressAt.compareTo(other.ingressAt);
+            if (ingressComparison != 0) return ingressComparison;
+            return Integer.compare(admittedIndex, other.admittedIndex);
+        }
+    }
+
+    private ObservationOrder firstPrice;
+    private ObservationOrder lastPrice;
+    private ObservationOrder lastOpenInterest;
+    private final NavigableMap<ObservationOrder, Long> cumulativeVolumes = new TreeMap<>();
+    private Long baselineVolume;
     private long barVolume = 0L;
     private long latestOpenInterest = 0L;
     private int tickCount = 0;
@@ -35,62 +52,67 @@ public class MutableCandleBucket {
      * so volume traded between bucket boundary and first tick is not lost.
      */
     public synchronized void seedBaselineVolume(long previousCumulativeVolume) {
-        if (this.startingDayVolume == -1L && previousCumulativeVolume >= 0L) {
-            this.startingDayVolume = previousCumulativeVolume;
-            this.lastDayVolume = previousCumulativeVolume;
+        if (this.baselineVolume == null && previousCumulativeVolume >= 0L) {
+            replaceBaselineVolume(previousCumulativeVolume);
         }
     }
 
+    public synchronized void replaceBaselineVolume(long previousCumulativeVolume) {
+        if (closed || previousCumulativeVolume < 0L) return;
+        if (!cumulativeVolumes.isEmpty()) {
+            Long firstVolume = cumulativeVolumes.firstEntry().getValue();
+            barVolume += positiveDelta(previousCumulativeVolume, firstVolume)
+                    - positiveDelta(baselineVolume, firstVolume);
+        }
+        baselineVolume = previousCumulativeVolume;
+    }
+
     public synchronized void updateWithTick(BigDecimal price, Long cumulativeDayVolume, Long openInterest) {
-        if (!tryUpdateWithTick(price, cumulativeDayVolume, openInterest)) {
+        if (!tryUpdateWithTick(price, cumulativeDayVolume, openInterest, bucketStartTime, bucketStartTime)) {
             throw new IllegalStateException("Attempted to update a closed candle bucket: " + bucketStartTime);
         }
     }
 
-    public synchronized boolean tryUpdateWithTick(BigDecimal price, Long cumulativeDayVolume, Long openInterest) {
-        if (closed) {
-            return false;
+    public synchronized boolean tryUpdateWithTick(BigDecimal price, Long cumulativeDayVolume, Long openInterest,
+                                                  Instant eventAt, Instant ingressAt) {
+        if (closed) return false;
+
+        // Provider exchange time may tie within a second. Use observed ingress order,
+        // then the instrument lane's admission order if ingress clocks also tie.
+        var order = new ObservationOrder(eventAt, ingressAt, tickCount);
+        if (firstPrice == null || order.compareTo(firstPrice) < 0) {
+            open = price;
+            firstPrice = order;
+        }
+        if (lastPrice == null || order.compareTo(lastPrice) > 0) {
+            close = price;
+            lastPrice = order;
+        }
+        high = high == null ? price : high.max(price);
+        low = low == null ? price : low.min(price);
+
+        if (cumulativeDayVolume != null && cumulativeDayVolume >= 0) {
+            var previous = cumulativeVolumes.lowerEntry(order);
+            var next = cumulativeVolumes.higherEntry(order);
+            Long before = previous == null ? baselineVolume : previous.getValue();
+            Long after = next == null ? null : next.getValue();
+            // Inserting a delayed observation replaces the single surrounding delta.
+            barVolume += positiveDelta(before, cumulativeDayVolume)
+                    + positiveDelta(cumulativeDayVolume, after) - positiveDelta(before, after);
+            cumulativeVolumes.put(order, cumulativeDayVolume);
         }
 
-        // 1. OHLC Price updates
-        if (this.open == null) {
-            this.open = price;
-            this.high = price;
-            this.low = price;
-            this.close = price;
-        } else {
-            if (price.compareTo(this.high) > 0) {
-                this.high = price;
-            }
-            if (price.compareTo(this.low) < 0) {
-                this.low = price;
-            }
-            this.close = price;
+        if (openInterest != null && openInterest >= 0
+                && (lastOpenInterest == null || order.compareTo(lastOpenInterest) > 0)) {
+            latestOpenInterest = openInterest;
+            lastOpenInterest = order;
         }
-
-        // 2. Cumulative Volume Delta Calculation (V_interval = sum of positive deltas)
-        if (cumulativeDayVolume != null && cumulativeDayVolume >= 0L) {
-            if (this.startingDayVolume == -1L) {
-                this.startingDayVolume = cumulativeDayVolume;
-                this.lastDayVolume = cumulativeDayVolume;
-            } else if (cumulativeDayVolume >= this.lastDayVolume) {
-                long delta = cumulativeDayVolume - this.lastDayVolume;
-                this.barVolume += delta;
-                this.lastDayVolume = cumulativeDayVolume;
-            } else {
-                // Exchange session reset or counter rollover: reset baseline without corrupting accumulated barVolume
-                this.startingDayVolume = cumulativeDayVolume;
-                this.lastDayVolume = cumulativeDayVolume;
-            }
-        }
-
-        // 3. Open Interest update
-        if (openInterest != null && openInterest >= 0L) {
-            this.latestOpenInterest = openInterest;
-        }
-
-        this.tickCount++;
+        tickCount++;
         return true;
+    }
+
+    private static long positiveDelta(Long before, Long after) {
+        return before != null && after != null && after >= before ? after - before : 0L;
     }
 
     public synchronized CandleBar toImmutable(boolean markClosed) {
@@ -133,5 +155,8 @@ public class MutableCandleBucket {
     public synchronized int getTickCount() { return tickCount; }
     public synchronized BigDecimal getClose() { return close; }
     public synchronized long getLatestOpenInterest() { return latestOpenInterest; }
-    public synchronized long getLastDayVolume() { return lastDayVolume; }
+    public synchronized long getLastDayVolume() {
+        var last = cumulativeVolumes.lastEntry();
+        return last != null ? last.getValue() : baselineVolume != null ? baselineVolume : -1L;
+    }
 }

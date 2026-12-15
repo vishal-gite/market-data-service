@@ -150,6 +150,56 @@ class InMemoryCandleAggregatorTest {
                 "A single genuine tick must not be marked synthetic even though volume/price are flat");
     }
 
+    @Test
+    void usesExchangeTimeForDelayedTicksInAnOpenBucket() {
+        Instant start = Instant.parse("2026-12-15T04:30:00Z");
+        RollingCandleBuffer buffer = new RollingCandleBuffer();
+        InMemoryCandleAggregator aggregator = new InMemoryCandleAggregator(
+                new TimeFrameBucketResolver(), buffer, mock(CandleIntegrityValidator.class),
+                mock(LateTickHandler.class), mock(ApplicationEventPublisher.class),
+                Clock.fixed(start.plusSeconds(50), ZoneOffset.UTC));
+
+        aggregator.processTick(orderedTick(start.plusSeconds(15), start.plusSeconds(25), "101", 110L, 15L));
+        aggregator.processTick(orderedTick(start.plusSeconds(30), start.plusSeconds(31), "103", 135L, 18L));
+        aggregator.processTick(orderedTick(start.plusSeconds(10), start.plusSeconds(33), "100", 100L, 10L));
+        aggregator.processTick(orderedTick(start.plusSeconds(30), start.plusSeconds(34), "104", 140L, 19L));
+        aggregator.processTick(orderedTick(start.plusSeconds(20), start.plusSeconds(35), "105", 125L, 16L));
+
+        var bar = buffer.getBucket(new CandleKey(501, start, TimeFrame.ONE_MINUTE)).orElseThrow().toImmutable(true);
+        assertEquals(new BigDecimal("100"), bar.open());
+        assertEquals(new BigDecimal("104"), bar.close());
+        assertEquals(new BigDecimal("105"), bar.high());
+        assertEquals(new BigDecimal("100"), bar.low());
+        assertEquals(40L, bar.volume());
+        assertEquals(19L, bar.openInterest());
+        assertEquals(5, bar.tickCount());
+    }
+
+    @Test
+    void rebasesTheStillOpenSuccessorWhenThePriorMinuteReceivesALaterCumulativeReading() {
+        Instant start = Instant.parse("2026-12-15T04:30:00Z");
+        RollingCandleBuffer buffer = new RollingCandleBuffer();
+        InMemoryCandleAggregator aggregator = new InMemoryCandleAggregator(
+                new TimeFrameBucketResolver(), buffer, mock(CandleIntegrityValidator.class),
+                mock(LateTickHandler.class), mock(ApplicationEventPublisher.class),
+                Clock.fixed(start.plusSeconds(63), ZoneOffset.UTC));
+        buffer.getOrCreateBucket(501, start, start.plusSeconds(60), TimeFrame.ONE_MINUTE);
+        aggregator.processTick(orderedTick(start.plusSeconds(58), start.plusSeconds(58), "100", 100L, 15L));
+        aggregator.processTick(orderedTick(start.plusSeconds(61), start.plusSeconds(61), "102", 130L, 18L));
+        aggregator.processTick(orderedTick(start.plusSeconds(59), start.plusSeconds(62), "101", 110L, 16L));
+
+        var previous = buffer.getBucket(new CandleKey(501, start, TimeFrame.ONE_MINUTE)).orElseThrow().toImmutable(false);
+        var current = buffer.getBucket(new CandleKey(501, start.plusSeconds(60), TimeFrame.ONE_MINUTE))
+                .orElseThrow().toImmutable(false);
+        assertEquals(10L, previous.volume());
+        assertEquals(20L, current.volume());
+    }
+
+    private NormalizedTick orderedTick(Instant exchange, Instant ingress, String price, long volume, long oi) {
+        return NormalizedTick.withoutDepth(501, ingress, new BigDecimal(price), 1, volume,
+                null, oi, null, null, exchange, TimestampSource.EXCHANGE_WIRE);
+    }
+
     private NormalizedTick tick(Instant timestamp, Long volume) {
         return NormalizedTick.withoutDepth(
                 501,

@@ -1,0 +1,6 @@
+# Enable for a fresh namespace or after an explicitly verified broker data migration.
+services:
+  kafka:
+    environment:
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_METADATA_LOG_DIR: /var/lib/kafka/data

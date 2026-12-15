@@ -87,8 +87,8 @@ class HistoricalArchiveOutboxPostgresTest {
                     option_type VARCHAR(2),
                     exchange VARCHAR(16) NOT NULL,
                     segment VARCHAR(16) NOT NULL,
-                    lot_size INTEGER NOT NULL,
-                    tick_size NUMERIC(18, 6) NOT NULL,
+                    lot_size INTEGER NOT NULL CONSTRAINT ck_canonical_lot_size CHECK (lot_size > 0),
+                    tick_size NUMERIC(18, 6) NOT NULL CONSTRAINT ck_canonical_tick_size CHECK (tick_size > 0),
                     trading_symbol VARCHAR(64) NOT NULL,
                     status VARCHAR(16) NOT NULL
                 )

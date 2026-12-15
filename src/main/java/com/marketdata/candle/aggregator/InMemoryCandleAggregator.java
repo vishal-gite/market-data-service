@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -66,13 +67,14 @@ public class InMemoryCandleAggregator implements CandleAggregator {
         if (bucket == null) {
             bucket = candleBuffer.getOrCreateBucket(tick.instrumentToken(), bucketStart, bucketEnd, baseFrame);
         }
-        if (!bucket.tryUpdateWithTick(tick.lastPrice(), tick.totalVolume(), tick.openInterest())) {
+        if (!bucket.tryUpdateWithTick(tick.lastPrice(), tick.totalVolume(), tick.openInterest(),
+                eventTime, tick.systemIngressTimestamp())) {
             lateTickHandler.handleLateArrivingTick(tick, key);
             return;
         }
 
         // Record latest cumulative day volume for the current IST session
-        candleBuffer.recordObservedCumulativeVolume(tick.instrumentToken(), eventTime, tick.totalVolume());
+        candleBuffer.recordObservedCumulativeVolume(key, eventTime, tick.systemIngressTimestamp(), tick.totalVolume());
     }
 
     @Override
@@ -80,7 +82,8 @@ public class InMemoryCandleAggregator implements CandleAggregator {
         List<CandleBar> finalizedBars = new ArrayList<>();
         Map<CandleKey, MutableCandleBucket> activeBuckets = candleBuffer.getAllActiveBuckets();
 
-        for (Map.Entry<CandleKey, MutableCandleBucket> entry : activeBuckets.entrySet()) {
+        for (Map.Entry<CandleKey, MutableCandleBucket> entry : activeBuckets.entrySet().stream()
+                .sorted(Comparator.comparing(entry -> entry.getKey().bucketStartTime())).toList()) {
             CandleKey key = entry.getKey();
             MutableCandleBucket bucket = entry.getValue();
 

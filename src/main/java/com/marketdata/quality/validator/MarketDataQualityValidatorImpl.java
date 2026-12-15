@@ -162,7 +162,7 @@ public class MarketDataQualityValidatorImpl implements MarketDataQualityValidato
             // (set above) still distinguishes it from CRITICAL rejections downstream.
             return LockedOutcome.of(QualityCheckResult.quarantine(List.of(new QualityViolationRecord(
                     QualityViolationType.DUPLICATE_TICK_PAYLOAD, ValidationSeverity.INFO, "DEDUPLICATOR",
-                    "Identical payload retransmitted by broker", "DUPLICATE", "UNIQUE"))), true);
+                    "Consecutive normalized provider fields are identical", "DUPLICATE", "UNIQUE"))), true);
         }
 
         TickSanityState prevState = previous != null ? previous.tick() : null;

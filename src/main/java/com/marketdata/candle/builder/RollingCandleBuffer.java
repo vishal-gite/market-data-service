@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,9 +23,18 @@ public class RollingCandleBuffer {
     // Latest finalized closed candle per instrument token
     private final Map<Long, CandleBar> lastFinalizedCandles = new ConcurrentHashMap<>(4096);
 
-    // Tracks latest cumulative day volume and IST trading date per instrument token for baseline carry-over
-    private final Map<Long, Long> lastSessionCumulativeVolumes = new ConcurrentHashMap<>(4096);
-    private final Map<Long, LocalDate> lastSessionDates = new ConcurrentHashMap<>(4096);
+    private record ObservedVolume(Instant eventAt, Instant ingressAt, long amount) {
+        boolean isBefore(Instant event, Instant ingress) {
+            int marketOrder = eventAt.compareTo(event);
+            return marketOrder < 0 || (marketOrder == 0 && !ingressAt.isAfter(ingress));
+        }
+
+        LocalDate tradingDate() {
+            return eventAt.atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate();
+        }
+    }
+
+    private final Map<Long, ObservedVolume> latestVolume = new ConcurrentHashMap<>(4096);
 
     public MutableCandleBucket getOrCreateBucket(
             long token,
@@ -36,29 +46,35 @@ public class RollingCandleBuffer {
         return activeBuckets.computeIfAbsent(key, k -> {
             MutableCandleBucket newBucket = new MutableCandleBucket(token, bucketStart, bucketEnd, timeFrame);
             LocalDate bucketTradingDate = bucketStart.atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate();
-            LocalDate recordedDate = lastSessionDates.get(token);
-
-            if (bucketTradingDate.equals(recordedDate)) {
-                Long priorCumulativeVolume = lastSessionCumulativeVolumes.get(token);
-                if (priorCumulativeVolume != null && priorCumulativeVolume >= 0L) {
-                    newBucket.seedBaselineVolume(priorCumulativeVolume);
-                }
-            } else if (recordedDate != null && bucketTradingDate.isAfter(recordedDate)) {
-                // Day rollover: clear stale session volume baseline
-                lastSessionCumulativeVolumes.remove(token);
-                lastSessionDates.put(token, bucketTradingDate);
+            ObservedVolume previous = latestVolume.get(token);
+            if (previous != null && bucketTradingDate.equals(previous.tradingDate())
+                    && previous.eventAt().isBefore(bucketStart)) {
+                newBucket.seedBaselineVolume(previous.amount());
             }
             return newBucket;
         });
     }
 
-    public void recordObservedCumulativeVolume(long token, Instant eventTime, Long cumulativeDayVolume) {
-        if (cumulativeDayVolume == null || cumulativeDayVolume < 0L) {
-            return;
-        }
-        LocalDate eventDate = eventTime.atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate();
-        lastSessionDates.put(token, eventDate);
-        lastSessionCumulativeVolumes.put(token, cumulativeDayVolume);
+    public void recordObservedCumulativeVolume(
+            CandleKey key, Instant eventAt, Instant ingressAt, Long cumulativeDayVolume) {
+        if (cumulativeDayVolume == null || cumulativeDayVolume < 0) return;
+        ObservedVolume current = new ObservedVolume(eventAt, ingressAt, cumulativeDayVolume);
+        ObservedVolume latest = latestVolume.compute(key.instrumentToken(),
+                (token, previous) -> previous == null || previous.isBefore(eventAt, ingressAt) ? current : previous);
+        if (current == latest || !current.tradingDate().equals(latest.tradingDate())) return;
+
+        // A prior-minute update can arrive while its successor is still open.
+        // Carry the last event-ordered cumulative reading into that successor.
+        MutableCandleBucket preceding = activeBuckets.get(key);
+        if (preceding == null) return;
+        activeBuckets.entrySet().stream()
+                .filter(entry -> entry.getKey().instrumentToken() == key.instrumentToken()
+                        && entry.getKey().timeFrame() == key.timeFrame()
+                        && entry.getKey().bucketStartTime().isAfter(key.bucketStartTime())
+                        && entry.getKey().bucketStartTime().atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate()
+                                .equals(current.tradingDate()))
+                .min(Comparator.comparing(entry -> entry.getKey().bucketStartTime()))
+                .ifPresent(entry -> entry.getValue().replaceBaselineVolume(preceding.getLastDayVolume()));
     }
 
     public Optional<MutableCandleBucket> getBucket(CandleKey key) {
@@ -66,13 +82,9 @@ public class RollingCandleBuffer {
     }
 
     public void archiveAndEvict(CandleKey key, CandleBar finalizedBar) {
-        MutableCandleBucket removed = activeBuckets.remove(key);
-        if (removed != null && removed.getLastDayVolume() >= 0L) {
-            LocalDate barDate = finalizedBar.bucketStartTime().atZone(MarketTimeConstants.IST_ZONE_ID).toLocalDate();
-            lastSessionDates.put(key.instrumentToken(), barDate);
-            lastSessionCumulativeVolumes.put(key.instrumentToken(), removed.getLastDayVolume());
-        }
-        lastFinalizedCandles.put(key.instrumentToken(), finalizedBar);
+        activeBuckets.remove(key);
+        lastFinalizedCandles.merge(key.instrumentToken(), finalizedBar,
+                (old, newer) -> newer.bucketStartTime().isAfter(old.bucketStartTime()) ? newer : old);
     }
 
     public Optional<CandleBar> getLastFinalizedCandle(long token) {
