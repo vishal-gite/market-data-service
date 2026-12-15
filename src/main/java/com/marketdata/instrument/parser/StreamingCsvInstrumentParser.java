@@ -26,6 +26,11 @@ public class StreamingCsvInstrumentParser implements InstrumentParser {
     private static final Logger log = LoggerFactory.getLogger(StreamingCsvInstrumentParser.class);
     private static final DateTimeFormatter KITE_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
+    private static BigDecimal optionTypeStrike(BigDecimal strike, OptionType optionType) {
+        // Kite uses both blank and zero for the inapplicable strike on futures.
+        return optionType == null && strike != null && strike.signum() == 0 ? null : strike;
+    }
+
     @Override
     public ParsedMasterResult parse(InputStream inputStream, UUID versionId) {
         long startNanos = System.nanoTime();
@@ -98,7 +103,7 @@ public class StreamingCsvInstrumentParser implements InstrumentParser {
                                     versionId,
                                     name.isEmpty() ? extractUnderlyingFromSymbol(tradingSymbol) : name,
                                     expiryDate,
-                                    strikePrice,
+                                    optionTypeStrike(strikePrice, optType),
                                     optType,
                                     lotSize,
                                     tickSize,

@@ -373,11 +373,12 @@ public class CanonicalInstrumentMappingServiceImpl implements CanonicalInstrumen
         if (attributes.tradingSymbol() == null || attributes.tradingSymbol().isBlank()) {
             violations.add("tradingSymbol is required");
         }
-        if (attributes.lotSize() <= 0) {
-            violations.add("lotSize must be strictly positive");
+        boolean index = attributes.instrumentClass() == InstrumentClass.INDEX;
+        if (attributes.lotSize() < (index ? 0 : 1)) {
+            violations.add(index ? "index lotSize must be nonnegative" : "lotSize must be strictly positive");
         }
-        if (attributes.tickSize() == null || attributes.tickSize().signum() <= 0) {
-            violations.add("tickSize must be strictly positive");
+        if (attributes.tickSize() == null || attributes.tickSize().signum() < (index ? 0 : 1)) {
+            violations.add(index ? "index tickSize must be present and nonnegative" : "tickSize must be strictly positive");
         }
         boolean isDerivative = attributes.instrumentClass() == InstrumentClass.FUTURE
                 || attributes.instrumentClass() == InstrumentClass.OPTION;

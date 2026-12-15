@@ -129,7 +129,7 @@ public class InstrumentMasterServiceImpl implements InstrumentMasterService {
 
             // 7. R7 remediation: notify canonical-identity sync listeners (e.g.
             // KiteInstrumentMappingSyncService) that a new instrument set is live.
-            eventPublisher.publishEvent(new InstrumentMasterSyncedEvent(
+            notifyMasterSync(new InstrumentMasterSyncedEvent(
                     newVersionId, parsedResult.instruments(), parsedResult.derivatives()));
 
             long totalDuration = System.currentTimeMillis() - startDownloadTime;

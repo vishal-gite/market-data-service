@@ -28,9 +28,14 @@ public class VerifiedSessionController {
 
     public enum Type { REGULAR, SPECIAL, CLOSED }
     public record ImportDay(LocalDate date, Type type, Instant start, Instant end,
-                            String sourceReference, Instant publishedAt) {}
+                            String sourceReference, Instant publishedAt, Instant expiringIndexContractsEnd) {
+        public ImportDay(LocalDate date, Type type, Instant start, Instant end,
+                         String sourceReference, Instant publishedAt) {
+            this(date, type, start, end, sourceReference, publishedAt, null);
+        }
+    }
     public record Day(UUID evidenceId, LocalDate date, Type type, Instant start, Instant end,
-                      String sourceReference, Instant publishedAt, Instant recordedAt) {}
+                      String sourceReference, Instant publishedAt, Instant recordedAt, Instant expiringIndexContractsEnd) {}
     public record Window(String status, MarketSegment segment, LocalDate endDate, Instant knownBy,
                          List<Day> sessions, List<Day> coveredDays) {}
 
@@ -42,6 +47,9 @@ public class VerifiedSessionController {
         for (var day : days) {
             if (day == null || day.date() == null || day.type() == null || !dates.add(day.date())
                     || day.sourceReference() == null || day.sourceReference().isBlank() || day.sourceReference().length() > 512
+                    || (day.expiringIndexContractsEnd() != null && (segment != MarketSegment.NSE_FNO
+                        || day.type() == Type.CLOSED || day.start() == null || day.end() == null
+                        || !day.start().isBefore(day.expiringIndexContractsEnd()) || day.expiringIndexContractsEnd().isAfter(day.end())))
                     || day.publishedAt() != null && day.publishedAt().isAfter(Instant.now())
                     || (day.type() == Type.CLOSED ? day.start() != null || day.end() != null
                         : day.start() == null || day.end() == null || !day.start().isBefore(day.end())
@@ -49,10 +57,10 @@ public class VerifiedSessionController {
                             || !day.date().equals(day.end().minusNanos(1).atZone(EXCHANGE_ZONE).toLocalDate()))) badRequest();
             jdbc.update("""
                     INSERT INTO verified_trading_session_evidence (evidence_id, segment, session_date, session_type,
-                        session_start, session_end, source_reference, published_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        session_start, session_end, source_reference, published_at, expiring_index_contracts_end)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, UUID.randomUUID(), segment.name(), day.date(), day.type().name(),
-                    sqlTime(day.start()), sqlTime(day.end()), day.sourceReference(), sqlTime(day.publishedAt()));
+                    sqlTime(day.start()), sqlTime(day.end()), day.sourceReference(), sqlTime(day.publishedAt()), sqlTime(day.expiringIndexContractsEnd()));
         }
     }
 
@@ -72,7 +80,7 @@ public class VerifiedSessionController {
             indexed.put(date, new Day(rs.getObject("evidence_id", UUID.class), date,
                     Type.valueOf(rs.getString("session_type")), timestamp(rs, "session_start"),
                     timestamp(rs, "session_end"), rs.getString("source_reference"), timestamp(rs, "published_at"),
-                    timestamp(rs, "recorded_at")));
+                    timestamp(rs, "recorded_at"), timestamp(rs, "expiring_index_contracts_end")));
         }, segment.name(), endDate.minusDays(63), endDate, sqlTime(knownBy));
         var sessions = new ArrayList<Day>();
         var covered = new ArrayList<Day>();

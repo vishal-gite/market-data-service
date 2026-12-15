@@ -2,6 +2,8 @@
 
 ## Current release boundary
 
+3FR repaired cold startup mapping delivery and handling of provider zero sentinels for benchmark index quantities and futures strikes. V46 records verified expiry cutoffs independently of the session close. V47 admits non-tradable index zero quantities. The controlled NIFTY feed still requires a verified private session manifest and owner-approved live qualification.
+
 MBDC is a generic, configuration-driven service. Kite is the selected restricted live path. The default `LEGACY` selector continues to support the broader configured universe, and historical ingestion retains its own role and provider coverage. The opt-in `nifty-first` profile selects NIFTY 50, configured derivatives and India VIX with one active gateway. BANKNIFTY support remains present and deferred from live activation.
 
 | Capability | Evidence and remaining boundary |

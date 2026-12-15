@@ -72,6 +72,8 @@ class CandleCorrectionEnginePostgresTest {
                 java.nio.file.Path.of("src/main/resources/db/migration/V25__candle_correction_outbox.sql")));
         new JdbcTemplate(postgres.getPostgresDatabase()).execute(java.nio.file.Files.readString(
                 java.nio.file.Path.of("src/main/resources/db/migration/V44__verified_trading_session_evidence.sql")));
+        new JdbcTemplate(postgres.getPostgresDatabase()).execute(java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/resources/db/migration/V46__verified_index_contract_expiry_cutoff.sql")));
     }
 
     @AfterAll
@@ -219,7 +221,7 @@ class CandleCorrectionEnginePostgresTest {
                 new VerifiedSessionController.ImportDay(fri, VerifiedSessionController.Type.REGULAR,
                         fridayStart, fridayStart.plusSeconds(22500), "controlled evidence", null),
                 new VerifiedSessionController.ImportDay(monday, VerifiedSessionController.Type.SPECIAL,
-                        mondayStart, mondayStart.plusSeconds(3600), "controlled special session", null)));
+                        mondayStart, mondayStart.plusSeconds(3600), "controlled special session", null, mondayStart.plusSeconds(2700))));
         var unavailable = calendar.resolve(segment, monday, Instant.now(), 2);
         assertEquals("UNAVAILABLE", unavailable.status());
         calendar.record(segment, List.of(
@@ -232,6 +234,7 @@ class CandleCorrectionEnginePostgresTest {
         assertEquals("COMPLETE", verified.status());
         assertEquals(List.of(fri, monday), verified.sessions().stream().map(VerifiedSessionController.Day::date).toList());
         assertEquals(4, verified.coveredDays().size());
+        assertEquals(mondayStart.plusSeconds(2700), verified.sessions().getLast().expiringIndexContractsEnd());
         calendar.record(segment, List.of(new VerifiedSessionController.ImportDay(monday, VerifiedSessionController.Type.SPECIAL,
                 mondayStart, mondayStart.plusSeconds(1800), "controlled early closure revision", null)));
         var revised = calendar.resolve(segment, monday, Instant.now(), 2);
