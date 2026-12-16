@@ -1,5 +1,7 @@
 # MBDC agent onboarding
 
+The current NIFTY boundary lives in the [published F.4/F.4R qualification](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md). Recovering the evidence is read-only and preserves the freeze. Do not reopen the damaged Kafka epoch or resume the operator's market session based on an older active-run checkpoint.
+
 MBDC owns generic provider connectivity, instrument identity, data qualification, normalization, distribution and historical data. It does not own analytics or predictions. Start with [AGENTS.md](../../AGENTS.md), [current release status](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary), [runtime flows](../02-architecture/KEY_FLOWS.md), and the [configuration reference](../09-operations/CONFIGURATION_REFERENCE.md).
 
 | Change | Start with |

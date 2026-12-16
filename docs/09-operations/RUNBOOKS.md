@@ -1,5 +1,9 @@
 # Runbooks
 
+## F.4R power-loss evidence hold
+
+Leave application and archive writers stopped when a recovered position is ahead of the topic end. Verify the mounted Kafka and KRaft path, cluster and topic IDs, read-committed stable ends, SQL identities, spool/checkpoint state and Iceberg checkpoint independently. SQL copies cannot restore the original Kafka availability coordinates. Preserve the affected epoch and obtain owner approval for any replay, offset repair, migration or new authentication. The observed broker tail, reconnect failure, and archive tail are documented in the [F.4/F.4R qualification](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md#unexpected-power-shutdown).
+
 Operational procedures for common scenarios. Each assumes `docker-compose.yml`
 as the deployment topology — see [`DEPLOYMENT_TOPOLOGY.md`](DEPLOYMENT_TOPOLOGY.md).
 

@@ -1,5 +1,7 @@
 # Key Flows
 
+The [F.4/F.4R deployed evidence](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md) distinguishes the normalized topic, committed TimescaleDB persistence, candle corrections and archive checkpoint. A mounted Kafka volume and a healthy process establish neither power-loss retention nor source position continuity. Preserve authoritative MBDC contracts and the established separation from QFAE eligibility.
+
 ## Broker integration / live-tick flow
 
 

@@ -1,0 +1,974 @@
+{
+  "archive": {
+    "archiveTiming": {
+      "archivePublishingTimingCoverage": 1978,
+      "outboxCreationToKafkaObservationSeconds": {
+        "p100": 15.834245,
+        "p50": 6.993332,
+        "p90": 14.145698,
+        "p95": 14.585982,
+        "p99": 15.005752
+      }
+    },
+    "currentAndPreviousMetadataReadHttpStatus": [
+      200,
+      200
+    ],
+    "deadLetterRecords": 0,
+    "icebergDuplicateRecords": 0,
+    "icebergMatchedIdentities": 2106,
+    "initialPartitionsAssigned": 1,
+    "kafkaCommittedIdentities": 2138,
+    "kafkaDuplicateRecords": 0,
+    "latestCompletedCheckpoint": 105,
+    "missingBeforeCheckpoint": 0,
+    "partitionCountAfterSameBuildSavepointRestore": 8,
+    "pendingAfterCheckpoint": 32,
+    "sqlOutboxIdentities": 2138,
+    "verifiedMidrunCheckpoint": 65,
+    "verifiedMidrunRows": 826
+  },
+  "evidenceSchema": 1,
+  "market": {
+    "candleVerification": {
+      "cohorts": {
+        "15m": {
+          "closedSqlRows": 96,
+          "exactFieldAndLineageMatch": 96
+        },
+        "1m": {
+          "closedSqlRows": 2116,
+          "exactFieldAndLineageMatch": 2116
+        },
+        "5m": {
+          "closedSqlRows": 416,
+          "exactFieldAndLineageMatch": 416
+        }
+      },
+      "discrepancies": 0,
+      "linkedCorrectionCounts": {
+        "15m": 0,
+        "1m": 22,
+        "5m": 0
+      },
+      "reconstructedMinuteBuckets": 2148,
+      "run": "nifty-f4-20261216-01"
+    },
+    "marketFieldCountsByClass": {
+      "CE": {
+        "asks:levels": 303650,
+        "averagePrice:present": 60730,
+        "bids:levels": 303650,
+        "clock:EXCHANGE_WIRE": 60730,
+        "exchangeTimestamp:present": 60730,
+        "lastPrice:present": 60730,
+        "lastTradedQuantity:present": 60730,
+        "lastTradedTimestamp:present": 60730,
+        "marketDepth:present": 60730,
+        "observed": 60730,
+        "oiDayHigh:present": 60730,
+        "oiDayLow:present": 60730,
+        "openInterest:present": 60730,
+        "systemIngressTimestamp:present": 60730,
+        "totalBuyQuantity:present": 60730,
+        "totalSellQuantity:present": 60730,
+        "totalVolume:present": 60730
+      },
+      "FUT": {
+        "asks:levels": 29525,
+        "averagePrice:present": 5905,
+        "bids:levels": 29525,
+        "clock:EXCHANGE_WIRE": 5905,
+        "exchangeTimestamp:present": 5905,
+        "lastPrice:present": 5905,
+        "lastTradedQuantity:present": 5905,
+        "lastTradedTimestamp:present": 5905,
+        "marketDepth:present": 5905,
+        "observed": 5905,
+        "oiDayHigh:present": 5905,
+        "oiDayLow:present": 5905,
+        "openInterest:present": 5905,
+        "systemIngressTimestamp:present": 5905,
+        "totalBuyQuantity:present": 5905,
+        "totalSellQuantity:present": 5905,
+        "totalVolume:present": 5905
+      },
+      "INDIA VIX": {
+        "averagePrice:unsupported_index_field": 3990,
+        "clock:EXCHANGE_WIRE": 3990,
+        "exchangeTimestamp:present": 3990,
+        "lastPrice:present": 3990,
+        "lastTradedQuantity:unsupported_index_field": 3990,
+        "lastTradedTimestamp:unsupported_index_field": 3990,
+        "marketDepth:unsupported_index_field": 3990,
+        "observed": 3990,
+        "oiDayHigh:unsupported_index_field": 3990,
+        "oiDayLow:unsupported_index_field": 3990,
+        "openInterest:unsupported_index_field": 3990,
+        "systemIngressTimestamp:present": 3990,
+        "totalBuyQuantity:unsupported_index_field": 3990,
+        "totalSellQuantity:unsupported_index_field": 3990,
+        "totalVolume:unsupported_index_field": 3990
+      },
+      "NIFTY 50": {
+        "averagePrice:unsupported_index_field": 14723,
+        "clock:EXCHANGE_WIRE": 14723,
+        "exchangeTimestamp:present": 14723,
+        "lastPrice:present": 14723,
+        "lastTradedQuantity:unsupported_index_field": 14723,
+        "lastTradedTimestamp:unsupported_index_field": 14723,
+        "marketDepth:unsupported_index_field": 14723,
+        "observed": 14723,
+        "oiDayHigh:unsupported_index_field": 14723,
+        "oiDayLow:unsupported_index_field": 14723,
+        "openInterest:unsupported_index_field": 14723,
+        "systemIngressTimestamp:present": 14723,
+        "totalBuyQuantity:unsupported_index_field": 14723,
+        "totalSellQuantity:unsupported_index_field": 14723,
+        "totalVolume:unsupported_index_field": 14723
+      },
+      "PE": {
+        "asks:levels": 274790,
+        "averagePrice:present": 54958,
+        "bids:levels": 274790,
+        "clock:EXCHANGE_WIRE": 54958,
+        "exchangeTimestamp:present": 54958,
+        "lastPrice:present": 54958,
+        "lastTradedQuantity:present": 54958,
+        "lastTradedTimestamp:present": 54958,
+        "marketDepth:present": 54958,
+        "observed": 54958,
+        "oiDayHigh:present": 54958,
+        "oiDayLow:present": 54958,
+        "openInterest:present": 54958,
+        "systemIngressTimestamp:present": 54958,
+        "totalBuyQuantity:present": 54958,
+        "totalSellQuantity:present": 54958,
+        "totalVolume:present": 54958
+      }
+    },
+    "oldSignatureCounterexamples": {
+      "counts": {
+        "acceptedAdjacentPairs": 140274,
+        "fieldDistinctAcceptedLegacyCollisions": 597,
+        "lastTradedQuantity": 334,
+        "marketDepth": 263,
+        "totalBuyQuantity": 249,
+        "totalSellQuantity": 251
+      },
+      "qualification": "Valid accepted adjacent pairs per Kafka partition and instrument, exact equality under the pre-fix price, cumulative volume, OI and millisecond clock tuple. Does not infer outcomes from unavailable raw ingress.",
+      "run": "nifty-f4-20261216-01"
+    },
+    "resourceCounterAtLastGatewayScrape": {
+      "atUtc": "2026-12-16T08:56:10.002856Z",
+      "corruptPackets": 0,
+      "decodedQuotePackets": 148974,
+      "ingressQueueOverflow": 0
+    },
+    "retainedKafkaThroughput": {
+      "all": {
+        "meanPerSecond": 35.19087032856785,
+        "measuredSpanSeconds": 3987,
+        "observations": 140306,
+        "peak1SecondCount": 160,
+        "peak5SecondCount": 296,
+        "peak60SecondCount": 2367
+      },
+      "cohorts": {
+        "CE": {
+          "meanPerSecond": 15.232004013042388,
+          "measuredSpanSeconds": 3987,
+          "observations": 60730,
+          "peak1SecondCount": 68,
+          "peak5SecondCount": 133,
+          "peak60SecondCount": 1068
+        },
+        "CE 2026-12-22": {
+          "meanPerSecond": 9.477050413844996,
+          "measuredSpanSeconds": 3987,
+          "observations": 37785,
+          "peak1SecondCount": 47,
+          "peak5SecondCount": 84,
+          "peak60SecondCount": 623
+        },
+        "CE 2026-12-29": {
+          "meanPerSecond": 5.754953599197392,
+          "measuredSpanSeconds": 3987,
+          "observations": 22945,
+          "peak1SecondCount": 23,
+          "peak5SecondCount": 58,
+          "peak60SecondCount": 461
+        },
+        "FUT": {
+          "meanPerSecond": 1.4810634562327565,
+          "measuredSpanSeconds": 3987,
+          "observations": 5905,
+          "peak1SecondCount": 7,
+          "peak5SecondCount": 14,
+          "peak60SecondCount": 108
+        },
+        "FUT 2026-12-29": {
+          "meanPerSecond": 0.8234261349385503,
+          "measuredSpanSeconds": 3987,
+          "observations": 3283,
+          "peak1SecondCount": 4,
+          "peak5SecondCount": 9,
+          "peak60SecondCount": 67
+        },
+        "FUT 2027-01-25": {
+          "meanPerSecond": 0.6576373212942062,
+          "measuredSpanSeconds": 3987,
+          "observations": 2622,
+          "peak1SecondCount": 4,
+          "peak5SecondCount": 8,
+          "peak60SecondCount": 49
+        },
+        "INDIA VIX": {
+          "meanPerSecond": 1.000752445447705,
+          "measuredSpanSeconds": 3987,
+          "observations": 3990,
+          "peak1SecondCount": 5,
+          "peak5SecondCount": 9,
+          "peak60SecondCount": 64
+        },
+        "NIFTY 50": {
+          "meanPerSecond": 3.692751442187108,
+          "measuredSpanSeconds": 3987,
+          "observations": 14723,
+          "peak1SecondCount": 17,
+          "peak5SecondCount": 32,
+          "peak60SecondCount": 243
+        },
+        "PE": {
+          "meanPerSecond": 13.784298971657888,
+          "measuredSpanSeconds": 3987,
+          "observations": 54958,
+          "peak1SecondCount": 66,
+          "peak5SecondCount": 124,
+          "peak60SecondCount": 942
+        },
+        "PE 2026-12-22": {
+          "meanPerSecond": 8.38525206922498,
+          "measuredSpanSeconds": 3987,
+          "observations": 33432,
+          "peak1SecondCount": 42,
+          "peak5SecondCount": 74,
+          "peak60SecondCount": 555
+        },
+        "PE 2026-12-29": {
+          "meanPerSecond": 5.399046902432907,
+          "measuredSpanSeconds": 3987,
+          "observations": 21526,
+          "peak1SecondCount": 24,
+          "peak5SecondCount": 52,
+          "peak60SecondCount": 432
+        }
+      },
+      "firstReceiptUtc": "2026-12-16T07:49:47+00:00",
+      "lastReceiptUtc": "2026-12-16T08:56:13+00:00",
+      "observed": 32,
+      "subscribedTarget": 32
+    },
+    "rootDispositionEvidence": {
+      "applicableQuoteObligations": {
+        "applicable": 136316,
+        "kafkaQualified": 136110,
+        "kafkaQualifiedWithoutContemporaneousMeasurement": 209,
+        "sqlQualified": 136110,
+        "withoutApplicableEligibleQuote": 206
+      },
+      "canonicalJournalEvidence": 140282,
+      "journalQuality": {
+        "ACCEPTED": 140282
+      },
+      "qualityQuarantines": {
+        "DUPLICATE_TICK_PAYLOAD": 8772
+      },
+      "quoteObligationsBySessionPhase": {
+        "regular_while_cash_continuous": {
+          "applicable": 136316,
+          "kafkaQualified": 136110,
+          "noEligibleQuoteInObservedPrefix": 206
+        }
+      },
+      "routeEvidence": 140282,
+      "routeTerminalAccounting": {
+        "contextCoverageDiscrepancy": 1,
+        "exactShardIdentityCoverage": 140274,
+        "missingIngress": 24,
+        "missingOrAmbiguousRouter": 24,
+        "router:ACCEPTED": 140282,
+        "shard:ACCEPTED": 1280,
+        "shard:RETAINED_WITH_EVICTION": 196868,
+        "shardIdentityCoverageDiscrepancy": 8
+      }
+    },
+    "tickIdentityReconciliation": {
+      "committedKafka": 140306,
+      "kafkaOnly": 0,
+      "kafkaRepeatedLogicalIdentities": 0,
+      "persistedSQL": 140350,
+      "sqlDuplicateRows": 0,
+      "sqlOnly": 44
+    }
+  },
+  "performance": {
+    "activeLagPositionsByRole": {
+      "archive": {
+        "maxGroupAggregate": 32,
+        "maxSinglePartition": 8,
+        "peakAt": "2026-12-16T08:15:04.495440Z",
+        "samples": 1214
+      },
+      "tickPersistence": {
+        "maxGroupAggregate": 191,
+        "maxSinglePartition": 41,
+        "peakAt": "2026-12-16T08:13:04.962533400Z",
+        "samples": 1243
+      }
+    },
+    "meterHistogramSummary": {
+      "note": "Histogram bounds use deltas of the same cumulative bucket counters. A scrape that overlaps a fault is excluded from healthy aggregates. Timer maxima are observed rolling maxima.",
+      "observedMeters": {
+        "gatewayWireReceiptToKafkaAckCallback": {
+          "counterResets": 0,
+          "intervals": {
+            "faultWindowOrBoundary": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0.016777216,
+                  0.022369621
+                ],
+                "p90": [
+                  0.134217727,
+                  0.156587348
+                ],
+                "p95": [
+                  0.268435456,
+                  0.357913941
+                ],
+                "p99": [
+                  0.805306366,
+                  0.894784851
+                ]
+              },
+              "meanSeconds": 0.0684918591934085,
+              "rollingTimerMaximumObservedSeconds": 2.286309289,
+              "sampleCount": 6918.0
+            },
+            "healthy": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0.006990506,
+                  0.008388607
+                ],
+                "p90": [
+                  0.022369621,
+                  0.027962026
+                ],
+                "p95": [
+                  0.039146836,
+                  0.044739241
+                ],
+                "p99": [
+                  0.223696211,
+                  0.246065832
+                ]
+              },
+              "meanSeconds": 0.022228279568935836,
+              "rollingTimerMaximumObservedSeconds": 4.130979708,
+              "sampleCount": 132442.0
+            }
+          },
+          "scrapes": 67
+        },
+        "ingestionWorkerPerFrame": {
+          "counterResets": 0,
+          "intervals": {
+            "faultWindowOrBoundary": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0.001,
+                  0.001048576
+                ],
+                "p90": [
+                  0.003495251,
+                  0.003844776
+                ],
+                "p95": [
+                  0.006990506,
+                  0.008388607
+                ],
+                "p99": [
+                  0.039146836,
+                  0.044739241
+                ]
+              },
+              "meanSeconds": 0.0030100569306930696,
+              "rollingTimerMaximumObservedSeconds": 0.191375,
+              "sampleCount": 808.0
+            },
+            "healthy": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0,
+                  0.001
+                ],
+                "p90": [
+                  0.001048576,
+                  0.001398101
+                ],
+                "p95": [
+                  0.001398101,
+                  0.001747626
+                ],
+                "p99": [
+                  0.009786708,
+                  0.011184809
+                ]
+              },
+              "meanSeconds": 0.0011950949262500765,
+              "rollingTimerMaximumObservedSeconds": 1.083551,
+              "sampleCount": 16339.0
+            }
+          },
+          "scrapes": 67
+        },
+        "localPersistenceBatchWrite": {
+          "counterResets": 0,
+          "intervals": {
+            "faultWindowOrBoundary": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0.016777216,
+                  0.022369621
+                ],
+                "p90": [
+                  0.111848106,
+                  0.134217727
+                ],
+                "p95": [
+                  0.246065832,
+                  0.268435456
+                ],
+                "p99": [
+                  2.147483647,
+                  2.505397588
+                ]
+              },
+              "meanSeconds": 0.08432885279005524,
+              "rollingTimerMaximumObservedSeconds": 2.892591188,
+              "sampleCount": 181.0
+            },
+            "healthy": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0.003844776,
+                  0.004194304
+                ],
+                "p90": [
+                  0.015379112,
+                  0.016777216
+                ],
+                "p95": [
+                  0.022369621,
+                  0.027962026
+                ],
+                "p99": [
+                  0.111848106,
+                  0.134217727
+                ]
+              },
+              "meanSeconds": 0.013578059985013626,
+              "rollingTimerMaximumObservedSeconds": 3.843477812,
+              "sampleCount": 3670.0
+            }
+          },
+          "scrapes": 62
+        },
+        "normalizationCompute": {
+          "counterResets": 0,
+          "intervals": {
+            "faultWindowOrBoundary": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0,
+                  0.001
+                ],
+                "p90": [
+                  0,
+                  0.001
+                ],
+                "p95": [
+                  0,
+                  0.001
+                ],
+                "p99": [
+                  0.001048576,
+                  0.001398101
+                ]
+              },
+              "meanSeconds": 0.00012324935271582982,
+              "rollingTimerMaximumObservedSeconds": 0.140134695,
+              "sampleCount": 7309.0
+            },
+            "healthy": {
+              "histogramIntervalSeconds": {
+                "p50": [
+                  0,
+                  0.001
+                ],
+                "p90": [
+                  0,
+                  0.001
+                ],
+                "p95": [
+                  0,
+                  0.001
+                ],
+                "p99": [
+                  0,
+                  0.001
+                ]
+              },
+              "meanSeconds": 4.827908580727669e-05,
+              "rollingTimerMaximumObservedSeconds": 2.695414408,
+              "sampleCount": 139184.0
+            }
+          },
+          "scrapes": 62
+        }
+      },
+      "run": "nifty-f4-20261216-01"
+    },
+    "pairedLatenciesSeconds": {
+      "envelopePublicationClockToObservedKafka": {
+        "max": 6.842981,
+        "min": 0.00164,
+        "n": 132571,
+        "negative": 0,
+        "p50": 0.007754,
+        "p90": 0.020687,
+        "p95": 0.033844,
+        "p99": 0.172235
+      },
+      "exchangeWireTimestampToReceipt": {
+        "max": 4.950073,
+        "min": 0.123392,
+        "n": 140306,
+        "negative": 0,
+        "p50": 0.716875,
+        "p90": 1.144771,
+        "p95": 1.198829,
+        "p99": 1.563418
+      },
+      "independentKafkaObservationToSqlTickCommitSigned": {
+        "max": 5.01646,
+        "min": -6.820782,
+        "n": 132571,
+        "negative": 4330,
+        "p50": 0.005177,
+        "p90": 0.021509,
+        "p95": 0.038494,
+        "p99": 0.241928
+      },
+      "marketReceiptToSqlTickCommit": {
+        "max": 5.302835,
+        "min": 0.00305,
+        "n": 140306,
+        "negative": 0,
+        "p50": 0.01356,
+        "p90": 0.048321,
+        "p95": 0.084147,
+        "p99": 0.589187
+      },
+      "mbdcReceiptToQfaeReceipt": {
+        "max": 8.878253,
+        "min": 0.001914,
+        "n": 140282,
+        "negative": 0,
+        "p50": 0.008482,
+        "p90": 0.072398,
+        "p95": 0.19299,
+        "p99": 1.72865
+      },
+      "receiptToIndependentReadCommittedKafka": {
+        "max": 6.843045,
+        "min": 0.00167,
+        "n": 132571,
+        "negative": 0,
+        "p50": 0.007819,
+        "p90": 0.020901,
+        "p95": 0.034237,
+        "p99": 0.173603
+      }
+    },
+    "sampledResourceSummary": {
+      "note": "CPU, heap, connection pools and RSS are sampled. Counter resets at application restart require segmented deltas. Network and disk snapshots cover whole processes and mounted deployments.",
+      "series": {
+        "8080:jvm.gc.pause COUNT": {
+          "first": 17.0,
+          "last": 64.0,
+          "maximum": 64.0,
+          "minimum": 17.0,
+          "n": 327,
+          "p50": 40.0,
+          "p95": 62.0,
+          "p99": 63.0
+        },
+        "8080:jvm.gc.pause MAX": {
+          "first": 0.082,
+          "last": 0.032,
+          "maximum": 2.566,
+          "minimum": 0.011,
+          "n": 327,
+          "p50": 0.135,
+          "p95": 2.566,
+          "p99": 2.566
+        },
+        "8080:jvm.gc.pause TOTAL_TIME": {
+          "first": 2.095,
+          "last": 8.592,
+          "maximum": 8.592,
+          "minimum": 2.095,
+          "n": 327,
+          "p50": 4.28,
+          "p95": 8.548,
+          "p99": 8.58
+        },
+        "app CPU Percent": {
+          "first": 184.65,
+          "last": 20.35,
+          "maximum": 190.4,
+          "minimum": 4.77,
+          "n": 67,
+          "p50": 11.73,
+          "p95": 79.06,
+          "p99": 190.4
+        },
+        "app NetworkReceiveBytes": {
+          "first": 97500000.0,
+          "last": 480000000.0,
+          "maximum": 480000000.0,
+          "minimum": 97500000.0,
+          "n": 67,
+          "p50": 342000000.0,
+          "p95": 467000000.0,
+          "p99": 480000000.0
+        },
+        "app NetworkTransmitBytes": {
+          "first": 37400000.0,
+          "last": 866000000.0,
+          "maximum": 866000000.0,
+          "minimum": 37400000.0,
+          "n": 67,
+          "p50": 498000000.0,
+          "p95": 834000000.0,
+          "p99": 866000000.0
+        },
+        "app cgroupMemoryBytes": {
+          "first": 920754585.6,
+          "last": 1038509670.4,
+          "maximum": 1058013184.0,
+          "minimum": 920754585.6,
+          "n": 67,
+          "p50": 1043647692.8,
+          "p95": 1055916032.0,
+          "p99": 1058013184.0
+        },
+        "kafka CPU Percent": {
+          "first": 374.36,
+          "last": 42.32,
+          "maximum": 518.77,
+          "minimum": 4.83,
+          "n": 67,
+          "p50": 32.46,
+          "p95": 224.23,
+          "p99": 518.77
+        },
+        "kafka NetworkReceiveBytes": {
+          "first": 6570000.0,
+          "last": 6100000000.0,
+          "maximum": 6100000000.0,
+          "minimum": 6570000.0,
+          "n": 67,
+          "p50": 2810000000.0,
+          "p95": 5820000000.0,
+          "p99": 6100000000.0
+        },
+        "kafka NetworkTransmitBytes": {
+          "first": 7290000.0,
+          "last": 2450000000.0,
+          "maximum": 2450000000.0,
+          "minimum": 7290000.0,
+          "n": 67,
+          "p50": 1120000000.0,
+          "p95": 2290000000.0,
+          "p99": 2450000000.0
+        },
+        "kafka cgroupMemoryBytes": {
+          "first": 582693683.2,
+          "last": 1152124977.152,
+          "maximum": 2032593272.832,
+          "minimum": 502897049.6,
+          "n": 67,
+          "p50": 1090921693.184,
+          "p95": 1341103538.176,
+          "p99": 2032593272.832
+        },
+        "mbdc Threads": {
+          "first": 101.0,
+          "last": 58.0,
+          "maximum": 104.0,
+          "minimum": 58.0,
+          "n": 62,
+          "p50": 101.0,
+          "p95": 103.0,
+          "p99": 104.0
+        },
+        "mbdc VmHWM": {
+          "first": 1038876.0,
+          "last": 1038876.0,
+          "maximum": 1038876.0,
+          "minimum": 1038876.0,
+          "n": 62,
+          "p50": 1038876.0,
+          "p95": 1038876.0,
+          "p99": 1038876.0
+        },
+        "mbdc VmRSS": {
+          "first": 1012604.0,
+          "last": 985064.0,
+          "maximum": 1013812.0,
+          "minimum": 982056.0,
+          "n": 62,
+          "p50": 1002432.0,
+          "p95": 1013528.0,
+          "p99": 1013812.0
+        },
+        "mbdc hikaricp.connections.active VALUE": {
+          "first": 0.0,
+          "last": 0.0,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "n": 62,
+          "p50": 0.0,
+          "p95": 1.0,
+          "p99": 2.0
+        },
+        "mbdc hikaricp.connections.max VALUE": {
+          "first": 25.0,
+          "last": 25.0,
+          "maximum": 25.0,
+          "minimum": 25.0,
+          "n": 62,
+          "p50": 25.0,
+          "p95": 25.0,
+          "p99": 25.0
+        },
+        "mbdc hikaricp.connections.pending VALUE": {
+          "first": 0.0,
+          "last": 0.0,
+          "maximum": 0.0,
+          "minimum": 0.0,
+          "n": 62,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.0
+        },
+        "mbdc jvm.memory.used?tag=area:heap VALUE": {
+          "first": 576581232.0,
+          "last": 315585632.0,
+          "maximum": 586696032.0,
+          "minimum": 218959696.0,
+          "n": 62,
+          "p50": 397805992.0,
+          "p95": 577384640.0,
+          "p99": 586696032.0
+        },
+        "mbdc jvm.memory.used?tag=area:nonheap VALUE": {
+          "first": 171723408.0,
+          "last": 163881984.0,
+          "maximum": 175034896.0,
+          "minimum": 160585296.0,
+          "n": 62,
+          "p50": 162115776.0,
+          "p95": 173531304.0,
+          "p99": 175034896.0
+        },
+        "mbdc jvm.threads.live VALUE": {
+          "first": 87.0,
+          "last": 44.0,
+          "maximum": 90.0,
+          "minimum": 44.0,
+          "n": 62,
+          "p50": 87.0,
+          "p95": 89.0,
+          "p99": 90.0
+        },
+        "postgres CPU Percent": {
+          "first": 31.07,
+          "last": 17.99,
+          "maximum": 129.27,
+          "minimum": 1.38,
+          "n": 67,
+          "p50": 10.69,
+          "p95": 46.99,
+          "p99": 129.27
+        },
+        "postgres NetworkReceiveBytes": {
+          "first": 37500000.0,
+          "last": 1120000000.0,
+          "maximum": 1120000000.0,
+          "minimum": 37500000.0,
+          "n": 67,
+          "p50": 615000000.0,
+          "p95": 1080000000.0,
+          "p99": 1120000000.0
+        },
+        "postgres NetworkTransmitBytes": {
+          "first": 97500000.0,
+          "last": 336000000.0,
+          "maximum": 336000000.0,
+          "minimum": 97500000.0,
+          "n": 67,
+          "p50": 277000000.0,
+          "p95": 331000000.0,
+          "p99": 336000000.0
+        },
+        "postgres cgroupMemoryBytes": {
+          "first": 292238131.2,
+          "last": 874617241.6,
+          "maximum": 926102323.2,
+          "minimum": 292238131.2,
+          "n": 67,
+          "p50": 607754649.6,
+          "p95": 850499993.6,
+          "p99": 926102323.2
+        }
+      }
+    }
+  },
+  "powerLoss": {
+    "afterCrashBrokerCoordinatesWithoutAuditCopy": 0,
+    "applicationWritersRestarted": false,
+    "auditedPartitions": 77,
+    "causeEvidenceBoundary": "Kafka recovery identified log corruption and truncation after unclean power loss. The exact host cache or persistence failure point was not instrumented.",
+    "identifiedPinnedTopics": 25,
+    "independentlyObservedReadCommittedBeforeCrash": {
+      "chains": 3,
+      "contracts": 42,
+      "normalizedTicks": 16
+    },
+    "inferredPowerBoundaryUtc": "2026-12-16T08:56:14Z",
+    "mountedLogAndKRaftDirectory": "/var/lib/kafka/data",
+    "positionsAheadOfRecoveredEnd": [
+      {
+        "recoveredEnd": 4322,
+        "role": "chainJdbcConsumer",
+        "savedPosition": 4326
+      },
+      {
+        "recoveredEnd": 40336,
+        "role": "contractSqlProjection",
+        "savedPosition": 40388
+      }
+    ],
+    "possibleExternalObservationLossDuringHostOutage": "unmeasured",
+    "sealedCoordinateOrTimestampMismatch": 0,
+    "singleReplicaBroker": true,
+    "sqlOnly": {
+      "chains": 3,
+      "contracts": 50,
+      "normalizedTicks": 44
+    },
+    "storageFindings": {
+      "kafkaStartupDiagnostic": "Corruption found in segment 0, truncating to offset \u2026",
+      "observedDefaultPeriodicFlush": false,
+      "pgWalRecoveryCompleted": true,
+      "redisKeysWithExpiryAtAudit": 64,
+      "redisRdbKeysAtAudit": 65,
+      "rocksDbCurrentFiles": 38,
+      "rocksDbSstFiles": 8,
+      "spoolFiles": 0,
+      "volatilityAuthenticatorBytes": 32,
+      "volatilityContinuationGeneration": 65
+    },
+    "unsealedGzipCompleteRecords": 1925,
+    "visibleAuditedCoordinates": 1105290
+  },
+  "provenance": {
+    "baselineChecks": {
+      "activeGatewayCount": 1,
+      "approvedMarkers": [
+        "committed tick persistence",
+        "committed candle reconstruction",
+        "gateway fencing",
+        "read-committed archive with post-commit outbox",
+        "managed reference leases",
+        "private volatility certification with authenticated continuation"
+      ],
+      "clockProbe": {
+        "databaseClockBestRoundTripSeconds": 0.00219464,
+        "ntpOffsetsSeconds": [
+          0.0177533,
+          0.0360534,
+          0.0362683
+        ],
+        "windowsTimeServiceReportsSynchronized": false
+      },
+      "emptyNewMarketState": true,
+      "finalMigrations": {
+        "mbdc": 48,
+        "qfae": 20
+      },
+      "isolatedFromPriorProjects": true,
+      "managedReferenceScopeCount": 2,
+      "priorComparisonBundleVerified": true,
+      "privatePrefeedProjection": {
+        "eligible": 0,
+        "newEpochMissingContracts": 98,
+        "newEpochUnavailableChains": 7
+      },
+      "wireTimeCaveat": "Windows time-service status flagged unsynchronized. Independent NTP and JDBC probes were recorded separately."
+    },
+    "instrumentScope": {
+      "allReceived": 32,
+      "indiaVix": 1,
+      "niftyFutures": 2,
+      "niftyOptions": 28,
+      "niftySpot": 1,
+      "providerMode": "FULL",
+      "selected": 32,
+      "twoManagedExpiryScopes": true
+    },
+    "readOnlyCompliance": {
+      "included": [
+        "manual approved login",
+        "profile verification",
+        "instrument master",
+        "WebSocket market data, subscriptions and mode selection"
+      ],
+      "operatorManualAuthentication": true,
+      "orderOperations": 0,
+      "postCrashProviderOperations": 0
+    },
+    "runLabel": "nifty-f4-20261216-01",
+    "sessionDate": "2026-12-16",
+    "testedArtifacts": {
+      "flink": {
+        "artifactSha256": "8eed6d74a0c3a5d5ce89c20279254e53775af5d024c0b341f70c6d0d2d0942f4",
+        "revision": "33bbd4493dadce7a086b0ba0f434ddaa2f1fbb2a"
+      },
+      "mbdc": {
+        "artifactSha256": "2eeb693bb435a1e81b7da82aba39334bc7ada5fef51bf04a0803638ed2864f29",
+        "revision": "33bbd4493dadce7a086b0ba0f434ddaa2f1fbb2a"
+      },
+      "qfae": {
+        "artifactSha256": "b325969bb7ce983a26002ca82129006695ded87583025ebc67af785139a581c6",
+        "revision": "a7da50b966617ca1348260f058b0a0fe3d34793d"
+      }
+    },
+    "timezone": "Asia/Kolkata"
+  }
+}

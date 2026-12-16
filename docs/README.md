@@ -2,7 +2,7 @@
 
 | Domain | Authoritative entry points |
 | --- | --- |
-| Responsibilities and status | [Purpose](01-overview/SERVICE_PURPOSE.md), [requirements](01-overview/FUNCTIONAL_REQUIREMENTS.md), [scope](01-overview/SCOPE_AND_BOUNDARIES.md), [current release boundary](01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary) |
+| Responsibilities and status | [Purpose](01-overview/SERVICE_PURPOSE.md), [requirements](01-overview/FUNCTIONAL_REQUIREMENTS.md), [scope](01-overview/SCOPE_AND_BOUNDARIES.md), [current release boundary](01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary), [F.4/F.4R qualification](01-overview/NIFTY_F4_F4R_QUALIFICATION.md) |
 | Implemented live and historical flows | [Architecture and sequence diagrams](02-architecture/KEY_FLOWS.md), [execution paths](07-implementation/EXECUTION_ENTRY_POINTS.md), [source navigation](13-ai-enablement/CODEBASE_NAVIGATION.md) |
 | Providers and data quality | [Capability matrix](03-data-providers/PROVIDER_CAPABILITY_MATRIX.md), [Kite session and fields](03-data-providers/KITE_CONNECT_INTEGRATION.md), [field mapping](03-data-providers/FIELD_MAPPING_REFERENCE.md), [canonical identity](04-data-processing/NORMALIZATION_AND_IDENTITY.md), [quality and dedup](04-data-processing/DATA_QUALITY_AND_DEDUP.md), [candles and corrections](04-data-processing/CORRECTIONS_AND_RECONCILIATION.md) |
 | Operational and downstream contracts | [Configuration](09-operations/CONFIGURATION_REFERENCE.md), [runbooks](09-operations/RUNBOOKS.md), [Kafka topics](06-api-contracts/KAFKA_TOPICS_REFERENCE.md), [QFAE integration](06-api-contracts/DOWNSTREAM_INTEGRATION_CONTRACT.md), [REST](06-api-contracts/REST_API_REFERENCE.md) |

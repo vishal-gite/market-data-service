@@ -1,5 +1,7 @@
 # MBDC handover
 
+Use the [December 16 qualification](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md) before the historical December 15 advice below. The owner froze MBDC development. Offline upstream-contract work can use entitled or synthetic inputs at verified retained coordinates. The affected December 16 Kafka epoch and the current QFAE private outputs have no new authoritative live release.
+
 MBDC owns provider connectivity, canonical instruments, live and historical normalization, candles, corrections and delivery. The current qualification scope is NIFTY 50, its configured futures and options, and India VIX. NIFTY and BANKNIFTY use the same implementation. BANKNIFTY activation is deferred. QFAE and the initial Service 3 integration are NIFTY-first, with separate authority gates.
 
 Start with the [current release status](../01-overview/IMPLEMENTATION_STATUS.md) and [repository instructions](../../AGENTS.md). For the next controlled session use the [shared operator runbook](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/09-operations/CONFIGURATION_REFERENCE.md#controlled-nifty-market-data-test). Keep the controlled scope pinned with the same policy and manifest bytes in both services. Provider login remains manual and owner-authorized. When launching a JAR directly, bind the operator-supplied token with the same Spring property used by Compose. A successful socket handshake starts the liveness timer without counting as a market observation. Keep credentials, live manifests and raw data outside Git.

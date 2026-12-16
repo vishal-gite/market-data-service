@@ -2,6 +2,8 @@
 
 ## Qualification boundary
 
+The [December 16 F.4/F.4R measurements](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md#comparison-and-performance) record 35.19 accepted Kafka observations/s on average and a 160/s one-second peak in a 66.43-minute partial window. Paired MBDC receipt to read-committed observation p99 was 0.174 s across 132,571 pairs. The public evidence includes source-side histogram coverage and active lag. The interrupted window does not establish sustained deployment capacity or close recovery gates.
+
 The restricted NIFTY deployment is not production-capacity-qualified. Distinguish broker packets, normalized Kafka records, durable publication, persistence and QFAE eligible cut coverage. Existing benchmarks are scoped by revision, fixture, tier and observation window. A developer configuration, queue size, provider connection cap or a successful drain does not establish sustained capacity. [QFAE offer, drain and recovery evidence](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/architecture/PERFORMANCE_ARCHITECTURE.md#102b2b3-nifty-first-target)
 
 **Read this document literally.** It distinguishes what has actually been

@@ -1,5 +1,7 @@
 # Downstream Integration Contract (S1 → S2/S3)
 
+For separately authorized offline Service 3 development, use the [joint upstream inventory](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/architecture/SERVICE_3_UPSTREAM_CONTRACTS.md) to retain market, knowledge and consumer availability clocks plus canonical instrument and exact source coordinates. The interrupted live epoch cannot establish unavailable Kafka source coordinates from surviving SQL rows. See the [MBDC F.4/F.4R reconciliation](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md).
+
 ## Restricted live scope pin
 
 The initial `SINGLE_UNDERLYING` policy requires one primary plus authoritative India VIX context. Both services validate the declared policy against effective scope and the shared manifest. NIFTY is the current qualification scope. Future BANKNIFTY activation needs external configuration, compatible manifest preparation, a controlled gateway replacement and its own qualification. [Deployment policy](../09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment)

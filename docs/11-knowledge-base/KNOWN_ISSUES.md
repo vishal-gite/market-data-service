@@ -2,6 +2,8 @@
 
 ## F.4R actual power interruption and live reconnect evidence
 
+The [full qualification and aggregate evidence](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md) include exact sample definitions, the real power-loss chronology, duplicate-accounting scopes, archive checkpoint 105, and the dispositions of all interrupted checks.
+
 | Issue | Severity | Verified result |
 |---|---|---|
 | Single-broker durable tail loss after abrupt host power failure | Critical for a zero acknowledged-loss release | The mounted Kafka volume and KRaft/topic identities survived. Kafka reported damaged unflushed segments and truncated them. PostgreSQL retained 140,350 tick IDs against 140,306 in the recovered broker. Sixteen SQL-only ticks had been captured by an independent read-committed consumer before power loss. The other 28 SQL-only ticks remain corroborated by SQL. Do not reset the affected Kafka epoch or infer historical source proof from the SQL copies. |
