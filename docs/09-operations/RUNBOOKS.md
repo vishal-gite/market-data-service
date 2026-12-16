@@ -41,6 +41,14 @@ unreachable. On recovery:
    package (`src/main/java/com/marketdata/recovery/**`) for the replay entry
    point before manually intervening.
 
+## Recover committed live tick identities
+
+Kafka acknowledgement and asynchronous SQL commit have separate failure boundaries. A hard gateway stop can leave a broker-visible tick in neither SQL nor a fallback spool. Use the topic-pinned recovery consumer to reconcile newly marked accepted live ticks. It reads committed data, checks the gateway owner inside the SQL transaction, inserts through the existing tick and candle-rebuild transaction, then lets Kafka commit the batch offset. An ambiguous offset commit can replay the same SQL identity.
+
+Set `marketdata.persistence.committed-tick-recovery.enabled=true` and supply `marketdata.persistence.committed-tick-recovery.topic-id=<normalized-topic-uuid>` on the fenced gateway. Check the approved exact source and stable positions before boot. The derived group starts at zero for a new partition and refuses an unavailable retained position. Preserve its offsets during takeover. An advanced retained start requires a separately reconciled bootstrap decision. Check the consumer's committed positions, identify gaps by the deterministic tick ID, and check the candle rebuild queue after drainage. Historical replay and unmarked legacy records are outside automatic recovery. For an approved legacy repair, require exact retained source coordinates, original tick identities and independent provenance.
+
+The F.3A isolated legacy repair reconciled all 32 missing identities on a copy, reaching all 8,275 distinct IDs after replay. Repeated insertion kept the same identity set. The original fixture was preserved. Use the role and owner fencing procedure below before replacing a stopped gateway.
+
 ## Kafka data directory verification
 
 Before any release rehearsal, run the broker's `/opt/kafka/bin/kafka-log-dirs.sh --bootstrap-server kafka:29092 --describe` and compare each reported directory with `docker inspect` mount destinations. The 15 December 2026 isolated broker wrote approximately 5.49 GB of partition logs under `/tmp/kafka-logs`. Its `/var/lib/kafka/data` mount was effectively empty. Recreating that container could lose topic identities, transactions and offsets.

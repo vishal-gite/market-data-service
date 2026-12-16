@@ -128,6 +128,8 @@ Example payload (`MarketEventEnvelope<NormalizedTick>`):
 }
 ```
 
+The gateway appends `/<provider>/accepted-live-v1` to the existing `metadata.sourceInstanceId` when a tick passes live acceptance. Historical replay uses the ordinary instance identifier. The suffix survives the existing disk spool envelope and lets the topic-pinned MBDC SQL recovery consumer distinguish accepted live input from historical replay and legacy envelopes.
+
 **`marketDepth` is `null` whenever the subscription mode for this instrument did not
 request depth** (`MODE_LTP`/`MODE_QUOTE`), or when the provider's packet type carries no
 depth (see `FIELD_MAPPING_REFERENCE.md`'s depth-capability matrix) — this is never

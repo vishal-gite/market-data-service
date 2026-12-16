@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 
 public interface MarketDataPublishingService {
     CompletableFuture<PublishReceipt> publishNormalizedTick(NormalizedTick tick, String traceId);
+    CompletableFuture<PublishReceipt> publishReplayedTick(NormalizedTick tick, String traceId);
     CompletableFuture<PublishReceipt> publishFinalizedCandle(CandleBar candle, String traceId);
     void publishSystemEvent(String eventName, Object payload);
 }

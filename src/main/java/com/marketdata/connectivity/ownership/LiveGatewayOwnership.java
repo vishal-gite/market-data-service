@@ -80,6 +80,16 @@ public class LiveGatewayOwnership {
         }
     }
 
+    /** Called within the same transaction as recovered live writes. */
+    public void lockCurrentOwner() {
+        requireLiveWork();
+        var active = jdbc.query("SELECT owner_id FROM live_gateway_ownership WHERE singleton FOR SHARE",
+                rows -> rows.next() ? rows.getObject(1, UUID.class) : null);
+        if (!ownerId.equals(active)) {
+            throw new IllegalStateException("Live tick recovery lost its gateway claim");
+        }
+    }
+
     @EventListener(ContextClosedEvent.class)
     void stopAdmitting() {
         acceptingLiveWork = false;

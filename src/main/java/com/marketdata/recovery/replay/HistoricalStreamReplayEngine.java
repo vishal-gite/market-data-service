@@ -98,7 +98,7 @@ public class HistoricalStreamReplayEngine implements ReplayEngine {
                         t.totalSellQuantity(),
                         t.lastTradedTimestamp()
                 );
-                publishingService.publishNormalizedTick(normTick, traceId);
+                publishingService.publishReplayedTick(normTick, traceId);
                 ticksReplayed++;
             }
         }

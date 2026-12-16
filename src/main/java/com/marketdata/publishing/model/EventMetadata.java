@@ -3,6 +3,7 @@ package com.marketdata.publishing.model;
 import java.time.Instant;
 import java.util.UUID;
 
+import com.marketdata.instrument.canonical.ProviderName;
 import com.marketdata.observability.tracing.NumericTraceIdAllocator;
 
 public record EventMetadata(
@@ -55,6 +56,10 @@ public record EventMetadata(
                 instanceId,
                 canonicalInstrumentId
         );
+    }
+
+    public static String livePersistenceSuffix(ProviderName provider) {
+        return "/" + provider.name().toLowerCase(java.util.Locale.ROOT) + "/accepted-live-v1";
     }
 
     private static String requireTraceId(String traceId) {

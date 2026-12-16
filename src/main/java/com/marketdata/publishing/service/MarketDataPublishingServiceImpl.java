@@ -76,13 +76,22 @@ public class MarketDataPublishingServiceImpl implements MarketDataPublishingServ
 
     @Override
     public CompletableFuture<PublishReceipt> publishNormalizedTick(NormalizedTick tick, String traceId) {
+        return publishTick(tick, traceId, instanceId + EventMetadata.livePersistenceSuffix(liveProvider.current()));
+    }
+
+    @Override
+    public CompletableFuture<PublishReceipt> publishReplayedTick(NormalizedTick tick, String traceId) {
+        return publishTick(tick, traceId, instanceId);
+    }
+
+    private CompletableFuture<PublishReceipt> publishTick(NormalizedTick tick, String traceId, String sourceInstance) {
         String resolvedTraceId = resolveTraceId(traceId);
         String canonicalId = canonicalIdResolver.resolve(liveProvider.current(), tick.instrumentToken()).orElse(null);
         EventMetadata metadata = EventMetadata.create(
                 EventType.TICK_NORMALIZED,
                 tick.instrumentToken(),
                 resolvedTraceId,
-                instanceId,
+                sourceInstance,
                 canonicalId
         );
 
