@@ -2,6 +2,8 @@ services:
   app:
     environment:
       SPRING_PROFILES_ACTIVE: nifty-first
+      MARKETDATA_PERSISTENCE_COMMITTED_TICK_RECOVERY_ENABLED: "true"
+      MARKETDATA_PERSISTENCE_COMMITTED_TICK_RECOVERY_TOPIC_ID: "${MBDC_COMMITTED_TICK_TOPIC_ID:?Set the pinned marketdata.ticks.normalized topic ID}"
       MBDC_LIVE_SCOPE_MANIFEST: /etc/marketdata/live-manifest.json
     volumes:
       - ${MBDC_LIVE_SCOPE_MANIFEST_PATH:?Set the shared live manifest path}:/etc/marketdata/live-manifest.json:ro

@@ -61,6 +61,18 @@ F.3 rechecked the incumbent using read-only broker metadata and its mount invent
 
 For the incumbent, require recorded owner authorization for the maintenance window, writer fencing, stopping the original broker, and cutover to the verified restored instance. Capture the exact effective directory and mount inventory before the stop. Export that entire directory from the stopped container with permissions preserved into a private backup and verify its file manifest. Restore only into a fresh volume. Use the incumbent cluster and node configuration, explicit durable log paths and separate endpoints to run the checks above. Reconcile the original source and internal offsets, and have QFAE confirm restored epoch and current eligibility before releasing writers. Preserve the original stopped container and local layer for the rollback. Reversing a cutover after new writes also requires preserving and reconciling those writes before restarting the original broker. An isolated restore does not authorize a live cutover.
 
+### Fresh F.3B project broker
+
+The approved offline F.3B setup created a fresh Kafka cluster in the stopped NIFTY testing project. The original storage was disposable. Use the base Compose file, the project loopback endpoint overlay, and the durable Kafka overlay when managing the fresh broker. Keep its cluster ID and named volume fixed across ordinary recreation. A different source epoch requires fresh topic pins and a reconciled initial consumer boundary. Keep the actual gateway and analytical applications stopped until the coordinated manifest and manual live-session authorization are in place.
+
+The verified F.3B broker used /var/lib/kafka/data for the partition logs and KRaft metadata, mounted from nifty-3l-20261215_kafka-data. The loopback endpoint remains port 59092. The new cluster's synthetic transactional check preserved the topic IDs, group offset, compacted state and committed payload digest across container recreation. The aborted transaction remained invisible. The project's PostgreSQL and Redis containers also passed their existing health checks. The normalized tick topic uses the configured 16 partitions, 48-hour retention and Snappy compression. No provider session was started.
+
+### Archive restore after an additive Iceberg schema change
+
+Review the registered Flink checkpoint ID, verified Iceberg snapshot, committed source positions and JDBC catalogue before restart. The candle archive writer uses the table's current schema on submission and maps known fields into that order. Additional optional fields receive explicit nulls. Missing, renamed or incompatible existing fields and newly required fields fail during submission. Preserve the existing job topology, source offsets and catalogue when resuming a checkpoint.
+
+The original F.3A.1 archive checkpoint 42 survived engine recovery. The previous writer restored it, then failed checkpointing the next committed record with a Parquet empty-page error because the archive row omitted an optional field added in Iceberg. The adjusted writer restored the same checkpoint and reconciled all three expected committed revisions across Kafka, the PostgreSQL control and Garage-backed Iceberg. A second restore from checkpoint 44 completed at checkpoint 45 and kept the same Iceberg snapshot. The aborted record remained absent and the old and new rows remained queryable.
+
 ## Kafka unavailable (publication fallback)
 
 Ticks/candles/events spool to

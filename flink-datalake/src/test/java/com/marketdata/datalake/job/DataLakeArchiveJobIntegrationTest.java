@@ -94,8 +94,22 @@ class DataLakeArchiveJobIntegrationTest {
         COLLECTED_DLQ_EVENTS.clear();
     }
 
-    @Test
-    void validRecordsReachIcebergAndInvalidRecordsReachDlq() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void validRecordsReachIcebergAndInvalidRecordsReachDlq(boolean evolved) throws Exception {
+        var identifier = TableIdentifier.of(HistoricalCandleIcebergSchema.NAMESPACE,
+                HistoricalCandleIcebergSchema.TABLE_NAME);
+        ArchiveRowTableSchema.Projection projection;
+        try (JdbcCatalog catalog = IcebergCatalogBootstrap.createCatalog(icebergConfig, hadoopConf)) {
+            Table table = catalog.loadTable(identifier);
+            if (evolved) {
+                table.updateSchema()
+                        .addColumn("archive_note", org.apache.iceberg.types.Types.StringType.get())
+                        .moveFirst("archive_note")
+                        .commit();
+            }
+            projection = ArchiveRowTableSchema.projectTo(table.schema());
+        }
         List<ParsedEnvelope> input = new ArrayList<>();
         input.add(ParsedEnvelope.ofRecord(sampleRecord("rec-valid-1", 1_000L)));
         input.add(ParsedEnvelope.ofRecord(sampleRecord("rec-valid-2", 2_000L)));
@@ -117,15 +131,15 @@ class DataLakeArchiveJobIntegrationTest {
                         .withTimestampAssigner((r, ts) -> r.getBucketStartTime().toEpochMilli()));
 
         DataStream<Row> rowStream = watermarked
-                .map(ArchiveRecordRowConverter::toRow)
-                .returns(ArchiveRowTableSchema.ROW_TYPE_INFO)
+                .map(projection.converter())
+                .returns(projection.rowType())
                 .name("to-iceberg-row");
 
         CatalogLoader catalogLoader = IcebergCatalogBootstrap.createCatalogLoader(icebergConfig, hadoopConf);
         TableLoader tableLoader = TableLoader.fromCatalog(catalogLoader,
                 TableIdentifier.of(HistoricalCandleIcebergSchema.NAMESPACE, HistoricalCandleIcebergSchema.TABLE_NAME));
 
-        FlinkSink.forRow(rowStream, ArchiveRowTableSchema.SCHEMA)
+        FlinkSink.forRow(rowStream, projection.schema())
                 .tableLoader(tableLoader)
                 .upsert(false)
                 .append();
@@ -146,6 +160,10 @@ class DataLakeArchiveJobIntegrationTest {
             assertThat(records).hasSize(2);
             assertThat(records.stream().map(r -> r.getField("record_id")))
                     .containsExactlyInAnyOrder("rec-valid-1", "rec-valid-2");
+            if (evolved) {
+                assertThat(table.schema().findField("archive_note")).isNotNull();
+                assertThat(records).allSatisfy(row -> assertThat(row.getField("archive_note")).isNull());
+            }
         }
     }
 

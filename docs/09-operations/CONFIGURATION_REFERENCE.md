@@ -31,6 +31,8 @@ names, since configuration evolves faster than documentation.
 
 ## Committed candle reconstruction
 
+The NIFTY-first Compose overlay enables the committed tick persistence consumer and requires the normalized Kafka topic ID in MBDC_COMMITTED_TICK_TOPIC_ID. Resolve the ID from the broker selected for this epoch before starting the gateway. When provisioning fresh Kafka storage, resolve and record its new per-topic IDs, use a matching QFAE epoch, and reconcile SQL and consumer positions to that source. The [durable Kafka overlay](../../docker-compose.kafka-durable.yml) configures both log directories on the Kafka data volume. [Committed tick recovery](RUNBOOKS.md#recover-committed-live-tick-identities)
+
 The NIFTY-first profile enables `marketdata.candle.committed-reconstruction` and polls the existing candle correction outbox every second. The reconstruction worker defaults to a one-second delay and up to 64 work rows per pass. Check oldest ready work, `last_error`, and pending or failed publication intents during controlled verification. Retain unresolved work and review the recorded scope evidence before retrying an incompatible predecessor. Keep any historical requalification in a separate namespace and dataset revision. [Reconstruction contract](../04-data-processing/CORRECTIONS_AND_RECONCILIATION.md#committed-live-candle-reconstruction)
 
 ## Single-underlying deployment

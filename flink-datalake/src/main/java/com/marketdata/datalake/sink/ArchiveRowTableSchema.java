@@ -1,11 +1,18 @@
 package com.marketdata.datalake.sink;
 
+import com.marketdata.datalake.iceberg.HistoricalCandleIcebergSchema;
+import com.marketdata.datalake.model.ArchiveCandleRecord;
+import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.java.typeutils.RowTypeInfo;
 import org.apache.flink.table.api.DataTypes;
 import org.apache.flink.table.api.TableSchema;
 import org.apache.flink.types.Row;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.flink.FlinkSchemaUtil;
+
+import java.util.Arrays;
 
 /**
  * Flink {@link TableSchema} mirroring {@link
@@ -61,6 +68,61 @@ public final class ArchiveRowTableSchema {
             .field("schema_version", DataTypes.INT().notNull())
             .field("archive_sequence", DataTypes.INT())
             .build();
+
+    public record Projection(TableSchema schema, TypeInformation<Row> rowType,
+                             MapFunction<ArchiveCandleRecord, Row> converter) {
+    }
+
+    /**
+     * Match the writer to the Iceberg schema seen at job submission. Older archive
+     * events have no value for additive optional columns, so write explicit nulls.
+     */
+    public static Projection projectTo(Schema tableSchema) {
+        if (tableSchema.sameSchema(HistoricalCandleIcebergSchema.SCHEMA)) {
+            return new Projection(SCHEMA, ROW_TYPE_INFO, ArchiveRecordRowConverter::toRow);
+        }
+
+        var expectedFields = HistoricalCandleIcebergSchema.SCHEMA.columns();
+        var names = Arrays.asList(SCHEMA.getFieldNames());
+        var evolved = FlinkSchemaUtil.toSchema(tableSchema);
+        var builder = TableSchema.builder();
+        var fields = tableSchema.columns();
+        var types = new TypeInformation<?>[fields.size()];
+        int[] sourcePositions = new int[fields.size()];
+
+        for (var expected : expectedFields) {
+            var actual = tableSchema.findField(expected.fieldId());
+            if (actual == null || !actual.name().equals(expected.name())
+                    || !actual.type().equals(expected.type()) || actual.isRequired() && expected.isOptional()) {
+                throw new IllegalArgumentException("Incompatible archive column: " + expected.name());
+            }
+        }
+        for (int i = 0; i < fields.size(); i++) {
+            var field = fields.get(i);
+            int source = names.indexOf(field.name());
+            sourcePositions[i] = source;
+            if (source < 0) {
+                if (field.isRequired()) {
+                    throw new IllegalArgumentException("Archive events cannot supply required column: " + field.name());
+                }
+                builder.field(field.name(), evolved.getFieldDataType(i).orElseThrow());
+                types[i] = Types.VOID;
+            } else {
+                builder.field(field.name(), SCHEMA.getFieldDataType(source).orElseThrow());
+                types[i] = ((RowTypeInfo) ROW_TYPE_INFO).getTypeAt(source);
+            }
+        }
+        return new Projection(builder.build(), new RowTypeInfo(types, evolved.getFieldNames()), record -> {
+            var original = ArchiveRecordRowConverter.toRow(record);
+            var row = new Row(sourcePositions.length);
+            for (int i = 0; i < sourcePositions.length; i++) {
+                if (sourcePositions[i] >= 0) {
+                    row.setField(i, original.getField(sourcePositions[i]));
+                }
+            }
+            return row;
+        });
+    }
 
     private ArchiveRowTableSchema() {
     }

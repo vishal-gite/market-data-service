@@ -8,7 +8,6 @@ import com.marketdata.datalake.model.DlqEvent;
 import com.marketdata.datalake.serde.ArchiveRecordDeserializationSchema;
 import com.marketdata.datalake.serde.DlqEventSerializationSchema;
 import com.marketdata.datalake.serde.ParsedEnvelope;
-import com.marketdata.datalake.sink.ArchiveRecordRowConverter;
 import com.marketdata.datalake.sink.ArchiveRowTableSchema;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.restartstrategy.RestartStrategies;
@@ -72,8 +71,10 @@ public final class DataLakeArchiveJob {
 
         // Bootstrap the namespace/table once at job startup via a short-lived direct
         // catalog connection (separate from the per-task CatalogLoader used by the sink).
-        JdbcCatalog bootstrapCatalog = IcebergCatalogBootstrap.createCatalog(icebergConfig);
-        IcebergCatalogBootstrap.bootstrapTable(bootstrapCatalog);
+        ArchiveRowTableSchema.Projection archiveSchema;
+        try (JdbcCatalog bootstrapCatalog = IcebergCatalogBootstrap.createCatalog(icebergConfig)) {
+            archiveSchema = ArchiveRowTableSchema.projectTo(IcebergCatalogBootstrap.bootstrapTable(bootstrapCatalog).schema());
+        }
 
         StreamExecutionEnvironment streamEnv = StreamExecutionEnvironment.getExecutionEnvironment();
 
@@ -106,15 +107,15 @@ public final class DataLakeArchiveJob {
                         .withTimestampAssigner((record, recordTimestamp) -> record.getBucketStartTime().toEpochMilli()));
 
         DataStream<Row> rowStream = watermarkedStream
-                .map(ArchiveRecordRowConverter::toRow)
-                .returns(ArchiveRowTableSchema.ROW_TYPE_INFO)
+                .map(archiveSchema.converter())
+                .returns(archiveSchema.rowType())
                 .name("to-iceberg-row");
 
         CatalogLoader catalogLoader = IcebergCatalogBootstrap.createCatalogLoader(icebergConfig);
         TableLoader tableLoader = TableLoader.fromCatalog(catalogLoader,
                 TableIdentifier.of(HistoricalCandleIcebergSchema.NAMESPACE, HistoricalCandleIcebergSchema.TABLE_NAME));
 
-        FlinkSink.forRow(rowStream, ArchiveRowTableSchema.SCHEMA)
+        FlinkSink.forRow(rowStream, archiveSchema.schema())
                 .tableLoader(tableLoader)
                 .upsert(false)
                 .append();
