@@ -1,5 +1,15 @@
 # Known Issues
 
+## F.4R actual power interruption and live reconnect evidence
+
+| Issue | Severity | Verified result |
+|---|---|---|
+| Single-broker durable tail loss after abrupt host power failure | Critical for a zero acknowledged-loss release | The mounted Kafka volume and KRaft/topic identities survived. Kafka reported damaged unflushed segments and truncated them. PostgreSQL retained 140,350 tick IDs against 140,306 in the recovered broker. Sixteen SQL-only ticks had been captured by an independent read-committed consumer before power loss. The other 28 SQL-only ticks remain corroborated by SQL. Do not reset the affected Kafka epoch or infer historical source proof from the SQL copies. |
+| Kite profile transport failure removes date-valid reconnect authority | High for automatic live restoration | A read-only profile call failed with SocketException. The exception was wrapped and the service marked the persisted session invalid. The operator reconnect endpoint later acknowledged the request while its work had no active token. The prior WebSocket remained connected until power loss. |
+| Archive startup can miss partitions added after source assignment | High for archive completeness when deployment ordering varies | The deployed archive job initially attached to one source partition before the configured expansion to eight. A same-binary savepoint restore attached all eight and matched 826 rows at the verified checkpoint. Pre-create all configured partitions and verify the sink's persisted partition progress before live capture. Matching archive snapshot 105 holds 2,106 of 2,138 committed live archive rows; 32 remained at the interruption boundary. |
+
+The qualification used the existing packaged source and the owner froze further production development. The SQL records, local data, approved evidence and archive checkpoint remain preserved. Reopening a remediation requires a separate decision.
+
 Each issue has a unique ID, affected subsystem, severity, status, and
 recommended remediation. These were identified during source inspection for
 this documentation pass (and consolidated from historical audit documents in
