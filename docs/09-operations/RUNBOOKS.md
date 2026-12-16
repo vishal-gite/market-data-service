@@ -49,6 +49,12 @@ Set `marketdata.persistence.committed-tick-recovery.enabled=true` and supply `ma
 
 The F.3A isolated legacy repair reconciled all 32 missing identities on a copy, reaching all 8,275 distinct IDs after replay. Repeated insertion kept the same identity set. The original fixture was preserved. Use the role and owner fencing procedure below before replacing a stopped gateway.
 
+## Fresh NIFTY qualification deployment
+
+Keep the preceding run and evidence in their existing namespace. Initialize the next qualification in a separate labelled Compose project with its own durable broker, PostgreSQL, Redis, Garage, Flink checkpoints and gateway spools. The Garage image is shell-less. Its readiness probe invokes /garage status directly. Initialize new named application log and spool mounts for the configured non-root application UID before starting the app.
+
+On the first deployment, wait for the instrument master and all selected canonical mappings. Verify that the registered loopback callback, fresh database session state, committed source pin and the single restricted gateway are correct. The owner authenticates manually after both services pass pre-feed. Broker operations in the qualification path cover session establishment and read-only market data.
+
 ## Kafka data directory verification
 
 Before any release rehearsal, run the broker's `/opt/kafka/bin/kafka-log-dirs.sh --bootstrap-server kafka:29092 --describe` and compare each reported directory with `docker inspect` mount destinations. The 15 December 2026 isolated broker wrote approximately 5.49 GB of partition logs under `/tmp/kafka-logs`. Its `/var/lib/kafka/data` mount was effectively empty. Recreating that container could lose topic identities, transactions and offsets.
