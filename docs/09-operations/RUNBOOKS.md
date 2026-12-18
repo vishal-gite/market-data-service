@@ -57,7 +57,7 @@ The F.3A isolated legacy repair reconciled all 32 missing identities on a copy, 
 
 Keep the preceding run and evidence in their existing namespace. Initialize the next qualification in a separate labelled Compose project with its own durable broker, PostgreSQL, Redis, Garage, Flink checkpoints and gateway spools. The Garage image is shell-less. Its readiness probe invokes /garage status directly. Initialize new named application log and spool mounts for the configured non-root application UID before starting the app.
 
-On the first deployment, wait for the instrument master and all selected canonical mappings. Verify that the registered loopback callback, fresh database session state, committed source pin and the single restricted gateway are correct. The owner authenticates manually after both services pass pre-feed. Broker operations in the qualification path cover session establishment and read-only market data.
+On the first deployment, wait for the instrument master and all selected canonical mappings. Verify the BSS callback registration, the BSS session state, the committed source pin and the single restricted gateway. The owner authenticates manually after both services pass pre-feed. [BSS migration and manual login](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md)
 
 ## Kafka data directory verification
 
@@ -135,6 +135,20 @@ for the maintenance job details before enabling.
 
 ## Single live gateway and historical replicas
 
+Kite login, rotation and logout go through BSS. Use the protected S1 session status to check credential usability independently of WebSocket connectivity and database readiness. Gateway replacement still requires the exact S1 database fence. If a process also left a BSS socket allocation held, clear that claim through BSS after confirming the old process and transports are fenced. [BSS socket recovery](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md#socket-recovery)
+
+After a terminal network error or close timeout the gateway stops using the affected transport and can open a replacement within its BSS allocation. If every granted slot is still charged, connectivity reports `SUSPENDED` pending peer confirmation or operator fencing. A late peer close lets the watchdog retry. Keep the old claim if closure is uncertain and the old process can still reach the broker. Check the current generation, fresh authorized subscriptions and the source coverage gap after recovery. [BSS consumer settings](CONFIGURATION_REFERENCE.md#broker-session-client)
+
+### Retire an isolated Kite gateway
+
+Confirm the exact isolated project and preserve its acceptance evidence. Compare the committed Kafka and SQL identity sets at a bounded ingress cutoff before stopping the gateway. Keep BSS, Kafka and TimescaleDB available during shutdown and the final reconciliation.
+
+```powershell
+docker container stop --signal SIGTERM --timeout=-1 <verified-gateway-container>
+```
+
+The stop waits for the application without a forced-kill timeout. Confirm the gateway exited and the SQL writer drained. Reconcile the final committed identities. Use BSS `GET /owner/v1/kite/socket-owners` to confirm the exact consumer claim is clear and `GET /owner/v1/kite/status` to read the retained generation. Keep an uncertain BSS claim fenced. The separate S1 database gateway claim remains until the fenced replacement procedure. Preserve all retained volumes and evidence. [Docker stop reference](https://docs.docker.com/reference/cli/docker/container/stop/) · [BSS-01C shutdown evidence](../08-testing/BSS_RELEASE_CLOSURE.md#isolated-gateway-retirement)
+
 ### NIFTY-first restricted gateway
 
 Use the [cross-service controlled NIFTY checklist](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/09-operations/CONFIGURATION_REFERENCE.md#controlled-nifty-market-data-test) as the single session checklist. This runbook owns the MBDC-specific gateway, manual login and replacement steps.
@@ -183,13 +197,22 @@ For rolling back or replacing a gateway:
     RETURNING owner_id;
    ```
 
-4. Start exactly one replacement gateway. Verify that it records a new UUID
-   before opening its socket. Validate subscription reconciliation and stream
-   continuity. Use manual authentication if a broker login is required.
-   Route Kite login, callback, status and revocation traffic to the gateway
-   since the existing auth API can change shared credential state. Historical
-   clients may use the stored session for provider REST reads. Multiple
-   historical processes can remain active during the gateway move.
+4. Verify the old process's BSS socket claim was released. If it remains after
+   external fencing and proven socket closure, compare the exact BSS instance UUID
+   and release it through the owner fence endpoint. This claim is separate from
+   the S1 database gateway UUID. [BSS socket recovery](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md#socket-recovery)
+5. Start exactly one replacement gateway. Verify its new gateway UUID, configured
+   BSS scope, and manifest before accepting socket and subscription continuity.
+   Use the S1 service API bearer for `GET /api/v1/broker-session/kite/status`
+   and `GET /api/v1/connectivity/status`. Historical workers can stay active
+   through the gateway move using the separate zero-slot BSS consumer identity.
+6. Direct owner operations to BSS. With the BSS owner bearer, use
+   `GET /owner/v1/kite/status` to check session state and
+   `POST /owner/v1/kite/login` to start manual login if required. Open the returned
+   URL privately in a browser. Kite returns to the registered BSS
+   `GET /callback/v1/kite`. Reserve `POST /owner/v1/kite/revoke` for an
+   intentional owner action on the shared generation. A gateway replacement
+   can reuse the existing usable generation. [BSS manual login](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md#manual-login)
 
 Before the first V45 gateway rollout, stop and externally fence any predecessor
 build that lacks this guard. The same requirement applies when reverting to such

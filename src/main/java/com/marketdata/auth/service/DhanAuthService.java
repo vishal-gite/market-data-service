@@ -5,9 +5,7 @@ import java.util.Optional;
 /**
  * Dhan credential access for the DhanHQ v2 Live Market Feed.
  *
- * <p>Unlike Kite ({@link KiteAuthService}: login URL, request-token callback, token
- * exchange, encrypted persistence, daily expiry), Dhan has no OAuth/redirect flow: the
- * access token is generated manually in the Dhan web console and supplied, together with
+ * <p>The access token is generated manually in the Dhan web console and supplied, together with
  * the Dhan client id, as static configuration ({@code marketdata.provider.dhan.access-token}
  * / {@code client-id}). This is the same static token {@code DhanHistoricalClient} already
  * sends as its {@code access-token} header. This service therefore only validates and

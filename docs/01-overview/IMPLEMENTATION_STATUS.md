@@ -47,6 +47,16 @@ historical execution record) and direct source inspection. Status values:
 against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 **NOT STARTED** / **DEFERRED** / **BLOCKED**.
 
+## Kite session authority extraction
+
+MBDC consumes a scoped Kite session from BSS. Its live, historical and status paths use the bounded consumer cache. Its former Kite issuer, routes, token store wiring and profile scheduler have been removed. BSS and MBDC use separate database ownership. Existing retained S1 rows and V4 are migration history.
+
+The [source inventory](../07-implementation/BROKER_SESSION_EXTRACTION.md) links the packaged broker-free evidence and exact test populations. BSS-01L subsequently verified one owner-completed Kite login, shared session consumption by S1 and nine minutes of FULL delivery for the pinned 32 instruments. All 19,411 accepted Kafka identities matched TimescaleDB. The original Kafka power-loss, quote latency and downstream live gates remain in the current release boundary above. [Live connectivity report](../08-testing/BSS_LIVE_VERIFICATION.md)
+
+The recovery follow-up verified S1 socket replacement after reset, late closure and session rotation with the packaged BSS and independent Sentinel fixture. Unconfirmed transports keep their socket charge. See the [recovery evidence](../08-testing/BROKER_SESSION_RECOVERY.md).
+
+The verified extraction scope is frozen for ordinary development. The isolated live gateway drained and released its BSS socket allocation, with 93,823 committed Kafka identities matched to TimescaleDB after shutdown. The tested application pair, original 18 acceptance dispositions and retained release gates are recorded in the [engineering closure](../08-testing/BSS_RELEASE_CLOSURE.md).
+
 ## Live market data pipeline
 
 | Capability | Status | Notes |

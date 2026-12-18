@@ -7,7 +7,7 @@ package com.marketdata.connectivity.provider;
  * data right now?" without the caller needing to know which provider it is. This
  * contract is wired to real data: {@link KiteLiveMarketDataProvider} delegates directly
  * to {@code WebSocketConnectionManager} / {@code ConnectionHealthMonitor} /
- * {@code KiteAuthService} rather than returning fabricated or static values.</p>
+ * the broker session client rather than returning fabricated or static values.</p>
  */
 public interface ProviderHealthProvider {
 

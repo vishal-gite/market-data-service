@@ -1,12 +1,12 @@
 package com.marketdata.historical.client;
 
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.model.HistoricalCandleRecord;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.historical.rateLimit.HistoricalRateLimiter;
-import com.zerodhatech.kiteconnect.KiteConnect;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
+import com.zerodhatech.kiteconnect.kitehttp.exceptions.TokenException;
 import com.zerodhatech.models.HistoricalData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,18 +37,18 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
                     .toFormatter();
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
 
-    private final KiteAuthService authService;
+    private final BrokerSessionClient sessions;
     private final HistoricalRateLimiter rateLimiter;
     private final ApplicationProperties properties;
     private final HistoricalApiClientFactory historicalApiClientFactory;
 
     public KiteHistoricalClientImpl(
-            KiteAuthService authService,
+            BrokerSessionClient sessions,
             HistoricalRateLimiter rateLimiter,
             ApplicationProperties properties,
             HistoricalApiClientFactory historicalApiClientFactory
     ) {
-        this.authService = authService;
+        this.sessions = sessions;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
         this.historicalApiClientFactory = historicalApiClientFactory;
@@ -67,13 +67,9 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
             throw new HistoricalClientException("Kite historical data is disabled in application properties");
         }
 
-        String decryptedToken = authService.getValidDecryptedAccessToken()
-                .orElseThrow(() -> new HistoricalClientException("Cannot query Historical API: No valid active session token"));
-
         rateLimiter.acquirePermit();
-
-        KiteConnect kiteConnect = new KiteConnect(properties.provider().kite().apiKey());
-        kiteConnect.setAccessToken(decryptedToken);
+        var credentials = sessions.current()
+                .orElseThrow(() -> new HistoricalClientException("Cannot query Historical API: No valid active session token"));
 
         Date fromDate = toKiteDate(from);
         Date toDate = toKiteDate(to);
@@ -84,7 +80,7 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
                     instrumentToken, interval.getKiteValue(), from, to);
 
             HistoricalData rawData = historicalApiClientFactory.getHistoricalData(
-                    kiteConnect,
+                    credentials,
                     fromDate,
                     toDate,
                     tokenStr,
@@ -95,12 +91,15 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
 
             return mapToHistoricalCandles(instrumentToken, interval, rawData, fetchOpenInterest);
         } catch (KiteException ke) {
-            log.error("Kite API Exception while querying historical data: Code={}, Message={}", ke.code, ke.message);
+            if (ke instanceof TokenException && ke.code == 403) {
+                sessions.reportTokenRejection(credentials.generation());
+            }
+            log.warn("Kite historical request failed with HTTP status {}", ke.code);
             boolean retryable = ke.code == 429 || ke.code >= 500;
-            throw new HistoricalClientException(String.format("Broker rejected historical request (%d): %s", ke.code, ke.message), ke, retryable);
+            throw new HistoricalClientException("Broker rejected historical request (" + ke.code + ")", null, retryable);
         } catch (IOException ioe) {
-            log.error("Network IO Exception contacting Kite historical endpoint for token: {}", instrumentToken, ioe);
-            throw new HistoricalClientException("Network failure contacting broker historical endpoint: " + ioe.getMessage(), ioe, true);
+            log.warn("Network failure contacting Kite historical endpoint for instrument {}", instrumentToken);
+            throw new HistoricalClientException("Network failure contacting broker historical endpoint", null, true);
         }
     }
 
@@ -108,7 +107,7 @@ public class KiteHistoricalClientImpl implements HistoricalMarketDataProvider {
     public boolean isEntitlementActive() {
         return properties.historical().enabled()
                 && properties.provider().kite().historicalApiEnabled()
-                && authService.getValidDecryptedAccessToken().isPresent();
+                && sessions.current().isPresent();
     }
 
     @Override

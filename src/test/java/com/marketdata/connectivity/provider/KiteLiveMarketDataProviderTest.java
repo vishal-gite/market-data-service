@@ -1,6 +1,6 @@
 package com.marketdata.connectivity.provider;
 
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.health.ConnectionHealthMonitor;
@@ -24,7 +24,7 @@ class KiteLiveMarketDataProviderTest {
     @Test
     void providerIdIsStableKiteIdentifier() {
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), mock(WebSocketConnectionManager.class),
+                properties, mock(BrokerSessionClient.class), mock(WebSocketConnectionManager.class),
                 mock(ConnectionHealthMonitor.class));
 
         assertEquals("kite", provider.providerId());
@@ -39,7 +39,7 @@ class KiteLiveMarketDataProviderTest {
         when(connectionManager.getPrimaryConnection()).thenReturn(Optional.of(connection));
 
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), connectionManager, mock(ConnectionHealthMonitor.class));
+                properties, mock(BrokerSessionClient.class), connectionManager, mock(ConnectionHealthMonitor.class));
 
         assertTrue(provider.isConnected());
     }
@@ -50,15 +50,15 @@ class KiteLiveMarketDataProviderTest {
         when(connectionManager.getPrimaryConnection()).thenReturn(Optional.empty());
 
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), connectionManager, mock(ConnectionHealthMonitor.class));
+                properties, mock(BrokerSessionClient.class), connectionManager, mock(ConnectionHealthMonitor.class));
 
         assertFalse(provider.isConnected());
     }
 
     @Test
-    void isAuthenticatedDelegatesToRealKiteAuthService() {
-        KiteAuthService authService = mock(KiteAuthService.class);
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.of("token"));
+    void isAuthenticatedDelegatesToRealBrokerSessionClient() {
+        BrokerSessionClient authService = mock(BrokerSessionClient.class);
+        when(authService.current()).thenReturn(Optional.of(new BrokerSessionClient.Credentials("key", "token", 1, java.util.UUID.randomUUID())));
 
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
                 properties, authService, mock(WebSocketConnectionManager.class), mock(ConnectionHealthMonitor.class));
@@ -77,7 +77,7 @@ class KiteLiveMarketDataProviderTest {
                 Instant.now(), Instant.now(), 4200L, false));
 
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), connectionManager, healthMonitor);
+                properties, mock(BrokerSessionClient.class), connectionManager, healthMonitor);
 
         assertEquals(4200L, provider.millisSinceLastFrame());
     }
@@ -88,7 +88,7 @@ class KiteLiveMarketDataProviderTest {
         when(connectionManager.getPrimaryConnection()).thenReturn(Optional.empty());
 
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), connectionManager, mock(ConnectionHealthMonitor.class));
+                properties, mock(BrokerSessionClient.class), connectionManager, mock(ConnectionHealthMonitor.class));
 
         assertEquals(-1L, provider.millisSinceLastFrame());
     }
@@ -96,7 +96,7 @@ class KiteLiveMarketDataProviderTest {
     @Test
     void rateLimitPolicyReflectsRealConfiguredKiteLimits() {
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), mock(WebSocketConnectionManager.class),
+                properties, mock(BrokerSessionClient.class), mock(WebSocketConnectionManager.class),
                 mock(ConnectionHealthMonitor.class));
 
         assertEquals(properties.provider().kite().historicalMaxRequestsPerSecond(), provider.maxRequestsPerSecond());
@@ -107,7 +107,7 @@ class KiteLiveMarketDataProviderTest {
     @Test
     void capabilitiesAreSelfReportedFromRealConfiguration() {
         KiteLiveMarketDataProvider provider = new KiteLiveMarketDataProvider(
-                properties, mock(KiteAuthService.class), mock(WebSocketConnectionManager.class),
+                properties, mock(BrokerSessionClient.class), mock(WebSocketConnectionManager.class),
                 mock(ConnectionHealthMonitor.class));
 
         ProviderCapabilities capabilities = provider.capabilities();

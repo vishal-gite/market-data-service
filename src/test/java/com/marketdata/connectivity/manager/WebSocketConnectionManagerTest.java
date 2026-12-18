@@ -2,8 +2,7 @@ package com.marketdata.connectivity.manager;
 
 import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 
-import com.marketdata.auth.event.KiteSessionAuthenticatedEvent;
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.connectivity.connection.ConnectionRegistry;
 import com.marketdata.connectivity.connection.ConnectionStateManager;
 import com.marketdata.connectivity.connection.WebSocketConnection;
@@ -45,16 +44,18 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WebSocketConnectionManagerTest {
+    private static final BrokerSessionClient.Credentials SESSION =
+            new BrokerSessionClient.Credentials("fixture-key", "synthetic-test-token", 1, UUID.randomUUID());
 
     @Test
-    void startsConnectionWhenAuthenticatedSessionEventArrives() {
+    void startsConnectionWhenPollingDiscoversCommittedGeneration() {
         KiteWebSocketClient client = mock(KiteWebSocketClient.class);
         ConnectionRegistry registry = new ConnectionRegistry();
         ConnectionStateManager stateManager = mock(ConnectionStateManager.class);
-        KiteAuthService authService = mock(KiteAuthService.class);
+        BrokerSessionClient authService = mock(BrokerSessionClient.class);
         SubscriptionRepository repository = mock(SubscriptionRepository.class);
         WebSocketLivenessHealthIndicator livenessHealthIndicator = mock(WebSocketLivenessHealthIndicator.class);
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.empty());
+        when(authService.current()).thenReturn(Optional.empty());
 
         WebSocketConnectionManagerImpl manager = new WebSocketConnectionManagerImpl(
                 client, registry, stateManager, mock(ReconnectManager.class),
@@ -64,21 +65,23 @@ class WebSocketConnectionManagerTest {
         WebSocketConnection connection = registry.getPrimary();
 
         manager.startPrimaryConnection().join();
-        verify(client, never()).connect(any(), anyString());
+        verify(client, never()).connect(any(), any());
 
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.of("synthetic-test-token"));
+        when(authService.current()).thenReturn(Optional.of(SESSION));
+        when(authService.isUsable(SESSION.generation())).thenReturn(true);
+        when(authService.claimSockets(1)).thenReturn(true);
         doAnswer(invocation -> {
             WebSocketConnection connecting = invocation.getArgument(0);
             connecting.setSocket(mock(WebSocket.class));
             connecting.setState(ConnectionState.CONNECTED);
             return CompletableFuture.completedFuture(null);
-        }).when(client).connect(eq(connection), eq("synthetic-test-token"));
+        }).when(client).connect(eq(connection), eq(SESSION));
         when(repository.findAllActive()).thenReturn(List.of());
         when(repository.findByStatus(any())).thenReturn(List.of());
 
-        manager.onKiteSessionAuthenticated(new KiteSessionAuthenticatedEvent());
+        manager.reconcileBrokerSession();
 
-        verify(client).connect(connection, "synthetic-test-token");
+        verify(client).connect(connection, SESSION);
         assertEquals(ConnectionState.CONNECTED, connection.getState());
         verify(livenessHealthIndicator).updateConnectionState(true);
     }
@@ -102,7 +105,7 @@ class WebSocketConnectionManagerTest {
 
         WebSocketConnectionManagerImpl manager = new WebSocketConnectionManagerImpl(
                 client, registry, stateManager, mock(ReconnectManager.class),
-                mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class), repository,
+                mock(ConnectionHealthMonitor.class), mock(BrokerSessionClient.class), repository,
                 mock(WebSocketLivenessHealthIndicator.class), owner()
         );
 
@@ -144,7 +147,7 @@ class WebSocketConnectionManagerTest {
                 SubscriptionRecord.createInitial(bank(44), "WS_CONN_0")));
 
         var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
-                mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
+                mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(BrokerSessionClient.class),
                 repository, mock(WebSocketLivenessHealthIndicator.class), owner(), scope, selector);
         manager.replayActiveSubscriptions(connection.getConnectionId());
 
@@ -175,14 +178,26 @@ class WebSocketConnectionManagerTest {
             var connection = registry.getPrimary();
             var socket = mock(WebSocket.class);
             when(socket.sendText(any(), eq(true))).thenReturn(CompletableFuture.completedFuture(socket));
-            connection.setSocket(socket);
-            connection.setState(ConnectionState.CONNECTED);
+            var http = mock(java.net.http.HttpClient.class);
+            var builder = mock(WebSocket.Builder.class, org.mockito.Mockito.RETURNS_SELF);
+            when(http.newWebSocketBuilder()).thenReturn(builder);
+            when(builder.buildAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(socket));
+            var sessions = mock(BrokerSessionClient.class);
+            when(sessions.isUsable(SESSION.generation())).thenReturn(true);
+            when(sessions.claimSockets(1)).thenReturn(true);
+            var socketState = new ConnectionStateManager(mock(org.springframework.context.ApplicationEventPublisher.class));
             var application = mock(com.marketdata.config.application.ApplicationProperties.class,
                     org.mockito.Mockito.RETURNS_DEEP_STUBS);
             when(application.provider().kite().maxTokensPerConnection()).thenReturn(48);
             when(application.provider().kite().maxWebsocketConnections()).thenReturn(1);
             var client = new com.marketdata.connectivity.websocket.JavaNetKiteWebSocketClient(
-                    null, null, null, null, null, null, null, application, "ws://unused");
+                    http, null, null, socketState, null, null, null,
+                    new com.marketdata.connectivity.session.BrokerSessionProperties(null, "", "", "", "", "", true,
+                            java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(2),
+                            java.time.Duration.ofMinutes(1), java.time.Duration.ofSeconds(30),
+                            java.time.Duration.ZERO, java.time.Duration.ofSeconds(2)),
+                    sessions, owner(), "ws://127.0.0.1:8099", java.time.Duration.ofSeconds(10));
+            client.connect(connection, SESSION).join();
             var scope = mock(RestrictedLiveUniverse.class);
             when(scope.enabled()).thenReturn(true);
             var selector = mock(AdaptiveSubscriptionSelectionEngine.class);
@@ -199,7 +214,7 @@ class WebSocketConnectionManagerTest {
             when(selector.evaluate()).thenReturn(cold, warmed);
             var live = owner();
             var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
-                    mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
+                    mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), mock(BrokerSessionClient.class),
                     repository, mock(WebSocketLivenessHealthIndicator.class), live, scope, selector);
             var properties = new com.marketdata.subscription.selection.SelectionProperties();
             properties.setMode(com.marketdata.subscription.selection.SelectionMode.ADAPTIVE);
@@ -283,7 +298,7 @@ class WebSocketConnectionManagerTest {
         WebSocketConnection connection = registry.getPrimary();
         WebSocketConnectionManagerImpl manager = new WebSocketConnectionManagerImpl(
                 mock(KiteWebSocketClient.class), registry, mock(ConnectionStateManager.class),
-                reconnectManager, mock(ConnectionHealthMonitor.class), mock(KiteAuthService.class),
+                reconnectManager, mock(ConnectionHealthMonitor.class), mock(BrokerSessionClient.class),
                 mock(SubscriptionRepository.class), mock(WebSocketLivenessHealthIndicator.class), owner()
         );
 
@@ -308,17 +323,19 @@ class WebSocketConnectionManagerTest {
     void concurrentStartRequestsShareOneHandshake() {
         var client = mock(KiteWebSocketClient.class);
         var registry = new ConnectionRegistry();
-        var authService = mock(KiteAuthService.class);
+        var authService = mock(BrokerSessionClient.class);
         var handshake = new CompletableFuture<Void>();
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.of("synthetic-test-token"));
-        when(client.connect(any(), anyString())).thenReturn(handshake);
+        when(authService.current()).thenReturn(Optional.of(SESSION));
+        when(authService.isUsable(SESSION.generation())).thenReturn(true);
+        when(authService.claimSockets(1)).thenReturn(true);
+        when(client.connect(any(), any())).thenReturn(handshake);
         var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
                 mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), authService,
                 mock(SubscriptionRepository.class), mock(WebSocketLivenessHealthIndicator.class), owner());
 
         var first = manager.startPrimaryConnection();
         var second = manager.startPrimaryConnection();
-        verify(client).connect(registry.getPrimary(), "synthetic-test-token");
+        verify(client).connect(registry.getPrimary(), SESSION);
         handshake.complete(null);
         CompletableFuture.allOf(first, second).join();
     }
@@ -327,14 +344,14 @@ class WebSocketConnectionManagerTest {
     void historicalWorkerNeverReadsLiveTokenOrReplaysSubscriptions() {
         var client = mock(KiteWebSocketClient.class);
         var registry = new ConnectionRegistry();
-        var authService = mock(KiteAuthService.class);
+        var authService = mock(BrokerSessionClient.class);
         var subscriptions = mock(SubscriptionRepository.class);
         var manager = new WebSocketConnectionManagerImpl(client, registry, mock(ConnectionStateManager.class),
                 mock(ReconnectManager.class), mock(ConnectionHealthMonitor.class), authService,
                 subscriptions, mock(WebSocketLivenessHealthIndicator.class), mock(LiveGatewayOwnership.class));
 
         manager.init();
-        manager.onKiteSessionAuthenticated(new KiteSessionAuthenticatedEvent());
+        manager.reconcileBrokerSession();
         manager.replayActiveSubscriptions(registry.getPrimary().getConnectionId());
         verifyNoInteractions(client, authService, subscriptions);
     }

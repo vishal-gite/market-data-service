@@ -99,10 +99,8 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    AUTHSCHED[AuthSessionScheduler] --> KITEAUTH[KiteAuthServiceImpl]
-    KITEAUTH --> TOKENREPO[JdbcAccessTokenRepository]
-    KITEAUTH --> ENCRYPT[AesTokenEncryptionService]
-    KITEAUTH -.->|event: KiteSessionAuthenticatedEvent| WSMANAGER[WebSocketConnectionManagerImpl]
+    BSS[Broker Session Service] --> BSSCLIENT[HttpBrokerSessionClient]
+    WSMANAGER[WebSocketConnectionManagerImpl] --> BSSCLIENT
 
     WSMANAGER --> RECONNECT[ReconnectManager]
     WSMANAGER --> HEALTHMON[ConnectionHealthMonitorImpl]
@@ -116,7 +114,7 @@ flowchart TD
     LIVEREGISTRY[LiveProviderRegistry] --> KITEPROVIDER[KiteLiveMarketDataProvider]
     LIVEREGISTRY --> DHANPROVIDER[DhanLiveMarketDataProvider]
     LIVEREGISTRY --> AOPROVIDER[AngelOneLiveMarketDataProvider]
-    KITEPROVIDER --> KITEAUTH
+    KITEPROVIDER --> BSSCLIENT
     KITEPROVIDER --> WSMANAGER
 
     CALSCHED[HolidaySyncScheduler] --> CALSVC[TradingCalendarServiceImpl]
@@ -147,7 +145,7 @@ flowchart TD
     WORKER --> MANIFESTSVC[DatasetManifestService]
 
     DATAPROVIDER --> RATELIMITER[HistoricalRateLimiter]
-    DATAPROVIDER --> KITEAUTH2[KiteAuthService]
+    DATAPROVIDER --> BSSCLIENT[BrokerSessionClient]
 
     ARCHIVEPUB -->|same DB transaction| OUTBOXREPO[HistoricalArchiveOutboxRepository<br/>historical_archive_outbox, V38]
     OUTBOXREPO --> OUTBOXDISPATCH[HistoricalArchiveOutboxDispatcher]

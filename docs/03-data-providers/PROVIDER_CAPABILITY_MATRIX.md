@@ -102,10 +102,10 @@ Historical-provider selection is **independent** and configurable:
 
 | | Kite | Dhan | Angel One |
 |---|---|---|---|
-| Mechanism | OAuth-style: login URL → `request_token` → SDK `generateSession()` → `access_token` | Static, manually generated access token + client ID (no OAuth) | `loginByPassword` (client code + PIN + TOTP) → JWT + refresh token + feed token |
+| Mechanism | BSS starts owner-initiated manual login and exchanges the one-use callback request token. S1 consumes the authorized BSS generation. | Static, manually generated access token + client ID (no OAuth) | `loginByPassword` (client code + PIN + TOTP) → JWT + refresh token + feed token |
 | Refresh | None — requires fresh interactive login | None — static token must be manually regenerated in Dhan console | `refresh()` method exists but normal path re-logs-in; session expires at next IST midnight |
-| Token persistence | Encrypted (AES), persisted via `AccessTokenRepository`/Postgres | Held in configuration (static); no app-side rotation | **In-memory only**, no DB persistence |
-| Scheduled validity checks | `AuthSessionScheduler` (pre-market 08:30 IST + every 15 min 09:00–15:00 IST) | None found | None found beyond in-flow expiry checks |
+| Token persistence | BSS persists encrypted sessions in its dedicated PostgreSQL schema. S1 caches authorized credentials in memory. | Held in configuration (static); no app-side rotation | **In-memory only**, no DB persistence |
+| Scheduled validity checks | Central BSS profile validation and S1 generation polling | None found | None found beyond in-flow expiry checks |
 
 ## 6. Rate limits (as configured/documented in source)
 
@@ -113,7 +113,7 @@ Historical-provider selection is **independent** and configurable:
 |---|---|---|---|
 | Historical REST | 3 req/sec | Configurable (`max-requests-per-second`, default `0`) | n/a (no historical client) |
 | Live WebSocket subscribe pacing | Not separately rate-limited beyond token budget | Not separately rate-limited beyond token budget | Self-imposed conservative `1 req/sec` constant (`CONSERVATIVE_LIVE_REQUESTS_PER_SECOND`), explicitly **not** a documented Angel One limit |
-| Repository WS budgeting assumptions | 1 WS / 3000 tokens (configured) | 5 WS / 5000 tokens/connection | 3 WS / 1000 tokens/session (documented; configured conservatively as 1/1000) |
+| Repository WS budgeting assumptions | One active S1 socket by default with up to 3,000 tokens. BSS bounds the shared API-key allocation to three slots. | 5 WS / 5000 tokens/connection | 3 WS / 1000 tokens/session (documented; configured conservatively as 1/1000) |
 
 ## 7. Summary verdict
 

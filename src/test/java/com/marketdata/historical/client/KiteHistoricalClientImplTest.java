@@ -1,10 +1,9 @@
 package com.marketdata.historical.client;
 
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.historical.HistoricalTestProperties;
 import com.marketdata.historical.model.HistoricalInterval;
 import com.marketdata.historical.rateLimit.HistoricalRateLimiter;
-import com.zerodhatech.kiteconnect.KiteConnect;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import com.zerodhatech.models.HistoricalData;
 import org.junit.jupiter.api.Test;
@@ -22,14 +21,16 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class KiteHistoricalClientImplTest {
+    private static final BrokerSessionClient.Credentials SESSION =
+            new BrokerSessionClient.Credentials("fixture-key", "access-token", 1, java.util.UUID.randomUUID());
 
     @Test
     void parsesKiteOffsetTimestampAndPreservesUnavailableOiAsNull() throws KiteException, IOException {
-        KiteAuthService authService = mock(KiteAuthService.class);
+        BrokerSessionClient authService = mock(BrokerSessionClient.class);
         HistoricalRateLimiter rateLimiter = mock(HistoricalRateLimiter.class);
         HistoricalApiClientFactory apiFactory = mock(HistoricalApiClientFactory.class);
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.of("access-token"));
-        when(apiFactory.getHistoricalData(any(KiteConnect.class), any(), any(), eq("12345"), eq("minute"), eq(false), eq(false)))
+        when(authService.current()).thenReturn(Optional.of(SESSION));
+        when(apiFactory.getHistoricalData(eq(SESSION), any(), any(), eq("12345"), eq("minute"), eq(false), eq(false)))
                 .thenReturn(response("2024-01-02T09:15:00+0530", 12000.0, 12005.0, 11995.0, 12002.0, 500L, 0L));
         KiteHistoricalClientImpl client = new KiteHistoricalClientImpl(
                 authService, rateLimiter, HistoricalTestProperties.create(), apiFactory
@@ -49,18 +50,18 @@ class KiteHistoricalClientImplTest {
         assertNull(candles.getFirst().openInterest());
         verify(rateLimiter).acquirePermit();
         var fromArgument = org.mockito.ArgumentCaptor.forClass(Date.class);
-        verify(apiFactory).getHistoricalData(any(KiteConnect.class), fromArgument.capture(), any(),
+        verify(apiFactory).getHistoricalData(eq(SESSION), fromArgument.capture(), any(),
                 eq("12345"), eq("minute"), eq(false), eq(false));
         assertEquals("2024-01-02 09:15:00", new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(fromArgument.getValue()));
     }
 
     @Test
     void requestsOiWhenConfiguredForDerivativeData() throws KiteException, IOException {
-        KiteAuthService authService = mock(KiteAuthService.class);
+        BrokerSessionClient authService = mock(BrokerSessionClient.class);
         HistoricalRateLimiter rateLimiter = mock(HistoricalRateLimiter.class);
         HistoricalApiClientFactory apiFactory = mock(HistoricalApiClientFactory.class);
-        when(authService.getValidDecryptedAccessToken()).thenReturn(Optional.of("access-token"));
-        when(apiFactory.getHistoricalData(any(KiteConnect.class), any(), any(), eq("12345"), eq("minute"), eq(false), eq(true)))
+        when(authService.current()).thenReturn(Optional.of(SESSION));
+        when(apiFactory.getHistoricalData(eq(SESSION), any(), any(), eq("12345"), eq("minute"), eq(false), eq(true)))
                 .thenReturn(response("2024-01-02T09:15:00+0530", 100.0, 105.0, 99.0, 102.0, 300L, 9876L));
         KiteHistoricalClientImpl client = new KiteHistoricalClientImpl(
                 authService, rateLimiter, HistoricalTestProperties.create(), apiFactory
@@ -76,7 +77,7 @@ class KiteHistoricalClientImplTest {
         ).getFirst();
 
         assertEquals(9876L, candle.openInterest());
-        verify(apiFactory).getHistoricalData(any(KiteConnect.class), any(), any(), eq("12345"), eq("minute"), eq(false), eq(true));
+        verify(apiFactory).getHistoricalData(eq(SESSION), any(), any(), eq("12345"), eq("minute"), eq(false), eq(true));
     }
 
     private HistoricalData response(

@@ -1,6 +1,6 @@
 package com.marketdata.connectivity.provider;
 
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.health.ConnectionHealthMonitor;
@@ -17,7 +17,7 @@ import java.util.Set;
  * <p>This adapter does not duplicate any connectivity logic. It is a thin facade that
  * delegates every call to the existing, already-broker-agnostic connectivity
  * machinery ({@link WebSocketConnectionManager}, {@link ConnectionHealthMonitor},
- * {@link KiteAuthService}) and to validated Kite configuration
+ * {@link BrokerSessionClient}) and to validated Kite configuration
  * ({@code ApplicationProperties.Kite}). Nothing reported here is fabricated — every
  * value is read directly from the real, currently-running Kite connection(s).</p>
  *
@@ -33,18 +33,18 @@ public class KiteLiveMarketDataProvider implements LiveMarketDataProvider {
     public static final String PROVIDER_ID = "kite";
 
     private final ApplicationProperties properties;
-    private final KiteAuthService authService;
+    private final BrokerSessionClient sessions;
     private final WebSocketConnectionManager connectionManager;
     private final ConnectionHealthMonitor healthMonitor;
 
     public KiteLiveMarketDataProvider(
             ApplicationProperties properties,
-            KiteAuthService authService,
+            BrokerSessionClient sessions,
             WebSocketConnectionManager connectionManager,
             ConnectionHealthMonitor healthMonitor
     ) {
         this.properties = properties;
-        this.authService = authService;
+        this.sessions = sessions;
         this.connectionManager = connectionManager;
         this.healthMonitor = healthMonitor;
     }
@@ -70,7 +70,7 @@ public class KiteLiveMarketDataProvider implements LiveMarketDataProvider {
 
     @Override
     public boolean isAuthenticated() {
-        return authService.getValidDecryptedAccessToken().isPresent();
+        return sessions.current().isPresent();
     }
 
     @Override

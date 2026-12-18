@@ -2,6 +2,12 @@
 
 For separately authorized offline Service 3 development, use the [joint upstream inventory](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/architecture/SERVICE_3_UPSTREAM_CONTRACTS.md) to retain market, knowledge and consumer availability clocks plus canonical instrument and exact source coordinates. The interrupted live epoch cannot establish unavailable Kafka source coordinates from surviving SQL rows. See the [MBDC F.4/F.4R reconciliation](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md).
 
+## Broker session boundary
+
+BSS owns Kite authentication. MBDC uses the BSS session for its live and historical adapters and continues to serve the established REST, Kafka, reference and manifest contracts for QFAE and other downstream consumers. BSS session readiness and the actual MBDC feed each have their own status checks. [BSS extraction and S1 boundaries](../07-implementation/BROKER_SESSION_EXTRACTION.md) · [Live connectivity evidence](../08-testing/BSS_LIVE_VERIFICATION.md)
+
+The future NIFTY 50 Sentinel has a separate BSS service identity and socket allocation for its independently configured index-constituent cash-equity feed. The v1 contract covers exact binding, generation reconciliation, bounded cache use and process-level socket ownership. Its independent feed was exercised with a mock. An owner-authorized deployment needs TLS, provisioned identity and allocation, market-data egress and its own verified instrument scope. [Sentinel consumer handoff](https://github.com/vishal-gite/broker-session-service/blob/main/docs/API.md#sentinel-consumer-handoff)
+
 ## Restricted live scope pin
 
 The initial `SINGLE_UNDERLYING` policy requires one primary plus authoritative India VIX context. Both services validate the declared policy against effective scope and the shared manifest. NIFTY is the current qualification scope. Future BANKNIFTY activation needs external configuration, compatible manifest preparation, a controlled gateway replacement and its own qualification. [Deployment policy](../09-operations/CONFIGURATION_REFERENCE.md#single-underlying-deployment)

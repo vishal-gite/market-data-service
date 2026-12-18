@@ -1,6 +1,6 @@
 package com.marketdata.historical.client;
 
-import com.zerodhatech.kiteconnect.KiteConnect;
+import com.marketdata.connectivity.session.BrokerSessionClient.Credentials;
 import com.zerodhatech.kiteconnect.kitehttp.exceptions.KiteException;
 import com.zerodhatech.models.HistoricalData;
 
@@ -9,7 +9,7 @@ import java.util.Date;
 
 public interface HistoricalApiClientFactory {
     HistoricalData getHistoricalData(
-            KiteConnect kiteConnect,
+            Credentials credentials,
             Date from,
             Date to,
             String instrumentToken,

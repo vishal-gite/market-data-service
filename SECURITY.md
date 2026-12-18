@@ -18,17 +18,14 @@ These are tracked, not hidden — see
 for current detail and status:
 - **KI-01**: the service-API-token filter rejects all protected requests if
   the token is unset at runtime, rather than failing fast at startup.
-- **KI-03**: `/actuator/**` and the Kite auth status/revoke endpoints are
-  currently fully `permitAll()`.
+- **KI-03**: the S1 Actuator route family remains public under the existing deployment exposure controls. The retired Kite owner routes are no longer mapped.
 
 ## Secrets handling
 - Never commit real credentials, API keys, or tokens to source control.
-- All broker credentials (`KITE_API_KEY`, `KITE_API_SECRET`,
-  `DATALAKE_S3_ACCESS_KEY_ID`, etc.) and the shared service API token must be
+- The BSS consumer bearer, credentials for other providers, object-store credentials and the shared service API token must be
   supplied via untracked `.env` files or a production secret manager — see
   [`docs/09-operations/CONFIGURATION_REFERENCE.md`](docs/09-operations/CONFIGURATION_REFERENCE.md).
-- `TOKEN_ENCRYPTION_SECRET` protects stored broker access tokens at rest;
-  rotate it according to your organization's secret-rotation policy.
+- BSS owns the Kite secret and token encryption key. [BSS secret settings](https://github.com/vishal-gite/broker-session-service/blob/main/docs/CONFIGURATION.md)
 
 ## Supported versions
 This is an actively developed service; security fixes are applied to the

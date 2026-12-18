@@ -26,7 +26,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A["V45 singleton gateway ownership"] --> B["Manual Kite session and WebSocket"]
+    A["V45 singleton gateway ownership"] --> B["BSS credential and S1 WebSocket"]
     P["Profile, shared manifest and current identity"] --> S["Adaptive selection and exact expiry"]
     B --> R["Restore only matching saved identity and current mode"]
     S --> R
