@@ -55,6 +55,8 @@ The [source inventory](../07-implementation/BROKER_SESSION_EXTRACTION.md) links 
 
 The recovery follow-up verified S1 socket replacement after reset, late closure and session rotation with the packaged BSS and independent Sentinel fixture. Unconfirmed transports keep their socket charge. See the [recovery evidence](../08-testing/BROKER_SESSION_RECOVERY.md).
 
+The verified extraction scope is frozen for ordinary development. The isolated live gateway drained and released its BSS socket allocation, with 93,823 committed Kafka identities matched to TimescaleDB after shutdown. The tested application pair, original 18 acceptance dispositions and retained release gates are recorded in the [engineering closure](../08-testing/BSS_RELEASE_CLOSURE.md).
+
 ## Live market data pipeline
 
 | Capability | Status | Notes |

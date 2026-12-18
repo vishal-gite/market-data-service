@@ -1,5 +1,7 @@
 # MBDC documentation index
 
+The [BSS engineering closure](08-testing/BSS_RELEASE_CLOSURE.md) records the verified application pair, acceptance and isolated-gateway retirement. [Current release status](01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary) tracks the remaining production gates.
+
 | Domain | Authoritative entry points |
 | --- | --- |
 | Responsibilities and status | [Purpose](01-overview/SERVICE_PURPOSE.md), [requirements](01-overview/FUNCTIONAL_REQUIREMENTS.md), [scope](01-overview/SCOPE_AND_BOUNDARIES.md), [current release boundary](01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary), [F.4/F.4R qualification](01-overview/NIFTY_F4_F4R_QUALIFICATION.md) |

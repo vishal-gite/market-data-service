@@ -4,6 +4,8 @@ The current NIFTY boundary lives in the [published F.4/F.4R qualification](../01
 
 Kite session ownership is in [BSS](https://github.com/vishal-gite/broker-session-service). S1's consumer, socket and historical boundaries are listed in the [extraction inventory](../07-implementation/BROKER_SESSION_EXTRACTION.md).
 
+The verified BSS and S1 extraction scope is frozen for ordinary development. Start a resume or review with the [engineering closure](../08-testing/BSS_RELEASE_CLOSURE.md) and its exact application revisions. Live scope and socket changes require a new owner-authorized task. Use the [existing release gates](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary) for production qualification.
+
 MBDC owns generic provider connectivity, instrument identity, data qualification, normalization, distribution and historical data. It does not own analytics or predictions. Start with [AGENTS.md](../../AGENTS.md), [current release status](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary), [runtime flows](../02-architecture/KEY_FLOWS.md), and the [configuration reference](../09-operations/CONFIGURATION_REFERENCE.md).
 
 | Change | Start with |

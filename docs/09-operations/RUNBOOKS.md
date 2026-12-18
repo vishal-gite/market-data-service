@@ -139,6 +139,16 @@ Kite login, rotation and logout go through BSS. Use the protected S1 session sta
 
 After a terminal network error or close timeout the gateway stops using the affected transport and can open a replacement within its BSS allocation. If every granted slot is still charged, connectivity reports `SUSPENDED` pending peer confirmation or operator fencing. A late peer close lets the watchdog retry. Keep the old claim if closure is uncertain and the old process can still reach the broker. Check the current generation, fresh authorized subscriptions and the source coverage gap after recovery. [BSS consumer settings](CONFIGURATION_REFERENCE.md#broker-session-client)
 
+### Retire an isolated Kite gateway
+
+Confirm the exact isolated project and preserve its acceptance evidence. Compare the committed Kafka and SQL identity sets at a bounded ingress cutoff before stopping the gateway. Keep BSS, Kafka and TimescaleDB available during shutdown and the final reconciliation.
+
+```powershell
+docker container stop --signal SIGTERM --timeout=-1 <verified-gateway-container>
+```
+
+The stop waits for the application without a forced-kill timeout. Confirm the gateway exited and the SQL writer drained. Reconcile the final committed identities. Use BSS `GET /owner/v1/kite/socket-owners` to confirm the exact consumer claim is clear and `GET /owner/v1/kite/status` to read the retained generation. Keep an uncertain BSS claim fenced. The separate S1 database gateway claim remains until the fenced replacement procedure. Preserve all retained volumes and evidence. [Docker stop reference](https://docs.docker.com/reference/cli/docker/container/stop/) · [BSS-01C shutdown evidence](../08-testing/BSS_RELEASE_CLOSURE.md#isolated-gateway-retirement)
+
 ### NIFTY-first restricted gateway
 
 Use the [cross-service controlled NIFTY checklist](https://github.com/vishal-gite/market-analytics-service/blob/main/docs/09-operations/CONFIGURATION_REFERENCE.md#controlled-nifty-market-data-test) as the single session checklist. This runbook owns the MBDC-specific gateway, manual login and replacement steps.
