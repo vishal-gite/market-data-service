@@ -1,5 +1,7 @@
 # BSS-01L connectivity preflight, 18 December 2026
 
+The later owner-approved live run is recorded in the [BSS-01L live connectivity report](BSS_LIVE_VERIFICATION.md).
+
 **PARTIALLY VERIFIED — SPECIFIC GAPS REMAIN.** The owner directed the run to stop short of live authentication. The work verified an isolated startup, TLS, callback routing and S1's waiting-for-auth behavior. No live observation window started. [S1 PR #1](https://github.com/vishal-gite/market-data-service/pull/1)
 
 The tested S1 revision was `c8bdbbdc230139776f937e9f690af272dd237f43` and the tested BSS revision was `262ff301cb42f79fbd3e12494f56ce6cd3cbd65c`. Both matched their published refs before rebuilding. The S1 package used `mvn -o -DskipTests package` and BSS used `mvn -o -B -DskipTests package`. The prior broker-free regression evidence applies to those sources. [Recovery review](BROKER_SESSION_RECOVERY.md)

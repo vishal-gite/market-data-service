@@ -30,6 +30,6 @@ The fixture used three independent processes, real disposable Kafka and Timescal
 
 The S1 regression suite discovered 931 tests, passed 930 and skipped the opt-in standalone application context test. The packaged run verified full S1 startup. The seven added recovery tests had five failures on the published S1 baseline and passed after the fix. BSS Maven passed 3 of 3 and the final Sentinel fixture tests passed 4 of 4. The retained Flink test run applies to the unchanged module. The evidence package records interrupted attempts and exact test populations. [Commands and checksummed evidence](https://github.com/vishal-gite/broker-session-service/tree/main/verification/evidence/2026-12-18-recovery)
 
-**LIVE BROKER ACCEPTANCE NOT RUN.** The owner-approved Kite callback, live connection and subscription checks, Kafka power-loss durability, quote latency and downstream authority gates remain open. [Current release boundary](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary)
+The recovery run used a mock broker. The later BSS-01L run verified an owner-completed Kite callback and live S1 delivery on the pinned cohort. Kafka power-loss durability, quote latency and downstream authority remain release gates. [Live connectivity report](BSS_LIVE_VERIFICATION.md) · [Current release boundary](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary)
 
 The [BSS-01L preflight](BSS_LIVE_PREFLIGHT.md) verified the loopback TLS and callback path and S1 waiting for BSS authentication in a fresh namespace.

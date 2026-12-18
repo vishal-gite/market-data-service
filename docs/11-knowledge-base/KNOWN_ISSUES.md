@@ -107,3 +107,9 @@ boundary for this restructuring effort.
 | --- | --- | --- | --- |
 | KI-66 | Persisted late 1m repairs retained old close and cumulative volume, and rollups missed revisions. | Remediated on the retained accepted-capture clone | V48 reconstructed the affected and successor minutes and enclosing rollups. Live deployment and exchange-wide coverage remain separate gates. [Correction contract](../04-data-processing/CORRECTIONS_AND_RECONCILIATION.md#committed-live-candle-reconstruction) |
 | KI-67 | The retained NIFTY Kafka deployment stores partition and metadata logs on the broker writable layer. | Release blocker for the retained deployment | The durable overlay passed a disposable restore. Preserve the retained broker until separately authorized migration and verified rollback. |
+
+## BSS-01L observations
+
+| ID | Description | Status | Evidence |
+| --- | --- | --- | --- |
+| KI-68 | PostgreSQL detected a `market_ticks` insert deadlock during the 18 December live smoke. The async writer diverted a 34-tick batch to disk. | Recovered in the observation window. Recurrence has not been measured. | S1 replayed the same spool file about 18 seconds later. All 19,411 accepted identities were present in Kafka and TimescaleDB at the bounded cutoff. The affected persistence and replay source matched the pre-extraction baseline. [BSS-01L live report](../08-testing/BSS_LIVE_VERIFICATION.md#measurement-boundary-and-operations) |
