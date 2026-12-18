@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import java.net.http.WebSocket;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -53,8 +54,10 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final Map<ConnectionIdentifier, WebSocket> restoredSockets = new ConcurrentHashMap<>();
     private final Map<ConnectionIdentifier, CompletableFuture<Void>> connecting = new ConcurrentHashMap<>();
     private final Map<ConnectionIdentifier, Long> generations = new ConcurrentHashMap<>();
-    private volatile long startedGeneration;
+    private final Object lifecycle = new Object();
+    private CompletableFuture<Void> stopping = CompletableFuture.completedFuture(null);
     private volatile boolean stopped;
+    private volatile boolean shuttingDown;
 
     public WebSocketConnectionManagerImpl(
             KiteWebSocketClient webSocketClient,
@@ -98,7 +101,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     @Override
     public CompletableFuture<Void> startPrimaryConnection() {
         if (!ownership.acceptsLiveWork()) return CompletableFuture.completedFuture(null);
-        stopped = false;
+        if (!resume()) return CompletableFuture.failedFuture(new IllegalStateException("Kite feed is stopping"));
         var active = sessions.current();
         if (active.isEmpty()) {
             suspendForSession();
@@ -111,7 +114,6 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (!sessions.claimSockets(registry.getAll().size())) {
             return CompletableFuture.completedFuture(null);
         }
-        startedGeneration = credentials.generation();
         List<CompletableFuture<Void>> connections = registry.getAll().stream()
                 .map(connection -> connectConnection(connection, credentials, false))
                 .toList();
@@ -157,28 +159,31 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
             return;
         }
         long generation = active.get().generation();
-        if (generation != startedGeneration || registry.getAll().stream().anyMatch(connection ->
-                connection.getState() == ConnectionState.CONNECTED
+        if (registry.getAll().stream().anyMatch(connection ->
+                !connecting.containsKey(connection.getConnectionId())
                         && !Objects.equals(generations.get(connection.getConnectionId()), generation))) {
             start(active.get());
         }
     }
 
     private void suspendForSession() {
-        startedGeneration = 0;
         for (var connection : registry.getAll()) {
             var id = connection.getConnectionId();
             var attempt = new CompletableFuture<Void>();
-            if (connecting.putIfAbsent(id, attempt) != null) continue;
-            var closed = generations.containsKey(id) || connection.getSocket() != null
+            boolean needsClose;
+            synchronized (lifecycle) {
+                if (stopped || !ownership.acceptsLiveWork() || sessions.current().isPresent()) return;
+                if (connecting.putIfAbsent(id, attempt) != null) continue;
+                needsClose = generations.remove(id) != null || connection.getSocket() != null;
+            }
+            var closed = needsClose
                     ? webSocketClient.disconnect(connection, 1000, "Kite session unavailable")
                     : CompletableFuture.<Void>completedFuture(null);
             closed.whenComplete((ignored, failure) -> {
-                if (failure == null) {
-                    generations.remove(id);
+                if (ownership.acceptsLiveWork() && !stopped) {
+                    stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Waiting for usable BSS session");
+                    refreshWebSocketLiveness();
                 }
-                stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Waiting for usable BSS session");
-                refreshWebSocketLiveness();
                 connecting.remove(id, attempt);
                 attempt.complete(null);
             });
@@ -198,27 +203,34 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     }
 
     private CompletableFuture<Void> connectConnection(WebSocketConnection connection, Credentials credentials, boolean force) {
-        if (!ownership.acceptsLiveWork() || stopped) return CompletableFuture.completedFuture(null);
         var connectionId = connection.getConnectionId();
         var attempt = new CompletableFuture<Void>();
-        var previous = connecting.putIfAbsent(connectionId, attempt);
-        if (previous != null) return previous;
-        boolean connected = connection.getState() == ConnectionState.CONNECTED && connection.getSocket() != null
-                && !connection.getSocket().isOutputClosed();
+        synchronized (lifecycle) {
+            if (!ownership.acceptsLiveWork() || stopped || !sessions.isUsable(credentials.generation())) {
+                return CompletableFuture.completedFuture(null);
+            }
+            var previous = connecting.putIfAbsent(connectionId, attempt);
+            if (previous != null) return previous;
+        }
+        var installed = connection.getSocket();
+        boolean connected = connection.getState() == ConnectionState.CONNECTED && installed != null
+                && !installed.isOutputClosed();
         if (!force && connected && Objects.equals(generations.get(connectionId), credentials.generation())) {
             connecting.remove(connectionId, attempt);
             attempt.complete(null);
             return attempt;
         }
         try {
-            var close = force || connected
+            // This generation is attempted only after this connection's previous operation releases its place.
+            generations.put(connectionId, credentials.generation());
+            var close = force || installed != null
                     ? webSocketClient.disconnect(connection, 1000, "Kite socket replacement")
                     : CompletableFuture.<Void>completedFuture(null);
-            close.thenCompose(ignored -> {
+            close.handle((ignored, failure) -> null)
+                    .thenCompose(ignored -> {
                         if (!ownership.acceptsLiveWork() || stopped || !sessions.isUsable(credentials.generation())) {
                             return CompletableFuture.failedFuture(new IllegalStateException("Kite session unavailable"));
                         }
-                        generations.put(connectionId, credentials.generation());
                         return webSocketClient.connect(connection, credentials);
                     })
                     .thenCompose(ignored -> {
@@ -230,23 +242,36 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
                         replayActiveSubscriptions(connectionId);
                         return CompletableFuture.completedFuture(null);
                     })
-                    .whenComplete((ignored, failure) -> {
-                        connecting.remove(connectionId, attempt);
-                        if (failure != null) {
-                            if (ownership.acceptsLiveWork() && !stopped) {
-                                log.warn("Connection attempt failed for [{}]", connectionId);
-                                reconnectManager.scheduleReconnect(connection, this::executeReconnect);
-                            }
-                            attempt.completeExceptionally(new IllegalStateException("Kite socket attempt did not complete"));
-                        } else {
-                            attempt.complete(null);
-                        }
-                    });
+                    .whenComplete((ignored, failure) -> finishAttempt(connection, credentials, attempt, failure));
         } catch (RuntimeException failure) {
-            connecting.remove(connectionId, attempt);
-            attempt.completeExceptionally(failure);
+            finishAttempt(connection, credentials, attempt, failure);
         }
         return attempt;
+    }
+
+    private void finishAttempt(WebSocketConnection connection, Credentials credentials,
+                               CompletableFuture<Void> attempt, Throwable failure) {
+        var id = connection.getConnectionId();
+        try {
+            if (failure != null && ownership.acceptsLiveWork() && !stopped && sessions.isUsable(credentials.generation())) {
+                var cause = failure instanceof CompletionException ? failure.getCause() : failure;
+                if (cause instanceof KiteWebSocketClient.NoSocketSlotException) {
+                    // A late peer close may free a slot after the normal reconnect budget would have been exhausted.
+                    generations.remove(id, credentials.generation());
+                    stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Waiting for a permitted Kite socket slot");
+                } else {
+                    log.warn("Connection attempt failed for [{}]", id);
+                    reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+                }
+            }
+        } finally {
+            connecting.remove(id, attempt);
+            if (failure == null) {
+                attempt.complete(null);
+            } else {
+                attempt.completeExceptionally(new IllegalStateException("Kite socket attempt did not complete"));
+            }
+        }
     }
 
     private void refreshWebSocketLiveness() {
@@ -361,12 +386,21 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (active.isEmpty() || !sessions.claimSockets(registry.getAll().size())) {
             return CompletableFuture.failedFuture(new IllegalStateException("Kite session or socket allocation unavailable"));
         }
-        stopped = false;
+        if (!resume()) return CompletableFuture.failedFuture(new IllegalStateException("Kite feed is stopping"));
         return connectConnection(conn, active.get(), true);
+    }
+
+    private boolean resume() {
+        synchronized (lifecycle) {
+            if (shuttingDown || !stopping.isDone()) return false;
+            stopped = false;
+            return true;
+        }
     }
 
     @PreDestroy
     public void stopAllConnections() {
+        shuttingDown = true;
         stopAllConnections("Application shutdown").exceptionally(failure -> {
             log.warn("Stopped local Kite feed with a retained socket allocation");
             return null;
@@ -375,14 +409,33 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @Override
     public CompletableFuture<Void> stopAllConnections(String reason) {
-        stopped = true;
+        CompletableFuture<Void> stop;
+        synchronized (lifecycle) {
+            stopped = true;
+            if (!stopping.isDone()) return stopping.copy();
+            stop = new CompletableFuture<>();
+            stopping = stop;
+        }
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (WebSocketConnection conn : registry.getAll()) {
             var attempt = connecting.getOrDefault(conn.getConnectionId(), CompletableFuture.completedFuture(null));
-            futures.add(attempt.handle((ignored, failure) -> null)
-                    .thenCompose(ignored -> webSocketClient.disconnect(conn, 1000, reason)));
+            var close = webSocketClient.disconnect(conn, 1000, reason);
+            futures.add(close.handle((ignored, failure) -> null)
+                    .thenCombine(attempt.handle((ignored, failure) -> null), (closed, completed) -> null)
+                    .thenCompose(ignored -> webSocketClient.disconnect(conn, 1000, reason))
+                    .handle((ignored, failure) -> null));
         }
-        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenRunAsync(sessions::releaseSockets);
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+                .thenRunAsync(() -> {
+                    if (webSocketClient.hasUnconfirmedSockets()) {
+                        throw new IllegalStateException("Kite socket closure unconfirmed; BSS ownership remains reserved");
+                    }
+                    sessions.releaseSockets();
+                }).whenComplete((ignored, failure) -> {
+                    if (failure == null) stop.complete(null);
+                    else stop.completeExceptionally(failure);
+                });
+        return stop.copy();
     }
 
     @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")
@@ -393,6 +446,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (restrictedReplay()) {
             for (var connection : registry.getAll()) {
                 if (connection.getState() == ConnectionState.CONNECTED
+                        && !connecting.containsKey(connection.getConnectionId())
                         && restoredSockets.get(connection.getConnectionId()) != connection.getSocket()) {
                     try {
                         restoreRestrictedSocket(connection);

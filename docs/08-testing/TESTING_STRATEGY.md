@@ -70,8 +70,7 @@ alone.
 
 ```powershell
 mvn test                              # main module unit + Postgres-backed tests (Docker required for Testcontainers tests)
-mvn -pl flink-datalake test            # flink-datalake module only
-mvn test -pl flink-datalake -am        # flink-datalake plus its dependency (main module build)
+mvn -f flink-datalake/pom.xml test      # standalone data-lake module
 ```
 
 Tests requiring Docker abort gracefully (not fail) when no Docker daemon is

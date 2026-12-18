@@ -53,6 +53,8 @@ MBDC consumes a scoped Kite session from BSS. Its live, historical and status pa
 
 The [source inventory](../07-implementation/BROKER_SESSION_EXTRACTION.md) links the packaged broker-free evidence and exact test populations. **LIVE BROKER ACCEPTANCE NOT RUN** for BSS. The original Kafka power-loss, quote latency and downstream live gates remain in the current release boundary above.
 
+The recovery follow-up verified S1 socket replacement after reset, late closure and session rotation with the packaged BSS and independent Sentinel fixture. Unconfirmed transports keep their socket charge. See the [recovery evidence](../08-testing/BROKER_SESSION_RECOVERY.md).
+
 ## Live market data pipeline
 
 | Capability | Status | Notes |

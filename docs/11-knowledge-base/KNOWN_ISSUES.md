@@ -2,6 +2,8 @@
 
 ## F.4R actual power interruption and live reconnect evidence
 
+The broker-free BSS-01R follow-up fixed local terminal handling, deferred peer-close accounting, and generation reconciliation on the replacement S1 branch. The original deployed F.4R result remains retained. See the [recovery review and live gates](../08-testing/BROKER_SESSION_RECOVERY.md).
+
 The [full qualification and aggregate evidence](../01-overview/NIFTY_F4_F4R_QUALIFICATION.md) include exact sample definitions, the real power-loss chronology, duplicate-accounting scopes, archive checkpoint 105, and the dispositions of all interrupted checks.
 
 | Issue | Severity | Verified result |

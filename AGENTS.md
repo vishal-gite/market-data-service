@@ -53,7 +53,7 @@ and [`docs/13-ai-enablement/CODEBASE_NAVIGATION.md`](docs/13-ai-enablement/CODEB
 
 ## After changing code
 1. Run the relevant tests (`mvn test` for the main module,
-   `mvn -pl flink-datalake test` for the data-lake module) — see
+   `mvn -f flink-datalake/pom.xml test` for the standalone data-lake module) — see
    [`docs/08-testing/TESTING_STRATEGY.md`](docs/08-testing/TESTING_STRATEGY.md).
 2. Update directly affected documentation — see
    [`docs/13-ai-enablement/DOCUMENTATION_MAINTENANCE.md`](docs/13-ai-enablement/DOCUMENTATION_MAINTENANCE.md).
@@ -64,7 +64,7 @@ and [`docs/13-ai-enablement/CODEBASE_NAVIGATION.md`](docs/13-ai-enablement/CODEB
 
 ```powershell
 mvn test                              # main module unit + Postgres-backed tests
-mvn -pl flink-datalake test            # flink-datalake module only
+mvn -f flink-datalake/pom.xml test      # standalone data-lake module
 mvn -f flink-datalake/pom.xml package -DskipTests   # build the Flink job jar
 docker compose up -d postgres redis kafka
 ```

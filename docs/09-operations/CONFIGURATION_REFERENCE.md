@@ -15,7 +15,7 @@ Use the [base application YAML](../../src/main/resources/application.yml), [NIFT
 | `marketdata.subscription.selection.anti-churn.*` | Two-minute cooldown, five-minute minimum dwell and two repeated evaluations by default. Default promotion/demotion scores are 0.75/0.45. In restricted mode out-of-scope targets never use dwell or cooldown as an exception. |
 | `marketdata.subscription.selection.modes.*` | Default core benchmarks `QUOTE`, core options `FULL`, extended `QUOTE`, monitoring `LTP`, futures `FULL`. The NIFTY-first profile overrides benchmarks, core/extended options and futures to `FULL`. The pinned selector does not enroll monitoring strikes. |
 | `marketdata.subscription.reconciliation-interval-ms` | Periodic lifecycle check defaults to 30,000 ms. Lifecycle scheduling also includes Asia/Kolkata warmup, intraday and close checks. The singleton gate controls writes. |
-| `marketdata.provider.kite.*` | Configured cap one WebSocket and 3,000 tokens per connection. Historical request setting 3/s, separate from the WebSocket. The session validity buffer is 30 minutes. Use manual Kite auth in a controlled run. See provider-specific notes for Dhan and Angel One. |
+| `marketdata.provider.kite.*` | Defaults to one active WebSocket and 3,000 tokens per connection. The historical request setting is 3/s. See the BSS consumer settings below for session deadlines and socket recovery. |
 | `marketdata.provider.dhan.*` and `marketdata.provider.angel-one.*` | Live feeds default off. Dhan accepts `TICKER`, `QUOTE` or `FULL`. Angel One accepts `LTP`, `QUOTE` or `SNAP_QUOTE`. Leave both feeds off for the controlled Kite deployment. Their configured socket and token limits apply to separate provider integrations. |
 | `marketdata.ingestion.*` | Bounded frame inbox 65,536, one decode worker, four ordering lanes via `worker-threads`, lane capacity 4,096 and 50 ms submit timeout. Idle timeout 5 s and heartbeat audit interval 2,000 ms. Saturation rejection is measured explicitly. |
 | `marketdata.health.*`, `marketdata.buffer.*` | Stale tick threshold 15 s. Reconnect backoff 500 ms–10 s and zero configured attempt cap means retry without a count limit under the existing reconnect policy. Base persistence-buffer settings are 1,000 rows and 1,000 ms flush interval. |
@@ -75,11 +75,13 @@ events before Flink consumption.
 | `BSS_URL` | HTTPS BSS origin. A blank value leaves S1 waiting for BSS configuration. |
 | `BSS_CONSUMER` and `BSS_CONSUMER_TOKEN` | Separate service identity and bearer. The gateway uses `mbdc`. A historical replica can use `mbdc-history`. |
 | `BSS_PLATFORM_OWNER`, `BSS_KITE_ACCOUNT`, `BSS_APPLICATION` | Expected owner, Kite account and application binding. |
-| `KITE_WS_CONNECTIONS` | S1 connection count, default 1. Keep it within the BSS allocation. |
+| `KITE_WS_CONNECTIONS` | Desired active S1 connections, default 1. BSS caps the sum of active, pending and unconfirmed sockets for the gateway process. |
 | `KITE_WS_CONNECT_TIMEOUT` | Kite socket handshake timeout, default 10 seconds. |
 | `BSS_REQUEST_TIMEOUT`, `BSS_POLL_INTERVAL` | Remote request budget and polling cadence, default 2 seconds each. |
 | `BSS_VALIDATION_MAX_AGE`, `BSS_MAX_OUTAGE`, `BSS_EXPIRY_MARGIN` | Local limits of 3 minutes from validation, 30 seconds from last authorized BSS contact and a 15-second expiry margin. The earlier BSS deadline also applies. |
-| `BSS_SOCKET_CLOSE_TIMEOUT` | Peer close confirmation budget, default 3 seconds. An ambiguous close keeps the socket allocation reserved. |
+| `BSS_SOCKET_CLOSE_TIMEOUT` | Time to wait for a peer close before retiring the transport from local use, default 3 seconds. The slot remains charged pending a peer close or the fenced replacement procedure. |
+
+For one gateway socket and one Sentinel socket, BSS can assign two slots to `mbdc` and one to `sentinel`. Keep `KITE_WS_CONNECTIONS=1` in the gateway to reserve the second slot for an unconfirmed transport. The default one-slot BSS allocation waits for confirmation if its only slot is charged. Follow the BSS procedure for changing an existing persisted allocation. [BSS configuration](https://github.com/vishal-gite/broker-session-service/blob/main/docs/CONFIGURATION.md)
 
 The authenticated `/api/v1/broker-session/kite/status` reports local session availability. Check datasource readiness and `/api/v1/connectivity/status` separately. [BSS configuration](https://github.com/vishal-gite/broker-session-service/blob/main/docs/CONFIGURATION.md) · [Dhan and Angel One settings](../03-data-providers/)
 

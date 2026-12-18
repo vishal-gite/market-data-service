@@ -14,6 +14,7 @@ import com.marketdata.connectivity.session.BrokerSessionProperties;
 import com.marketdata.ingestion.service.MarketDataIngestionService;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
 import com.marketdata.observability.metrics.MarketDataMetricsFacade;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,10 +32,13 @@ import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import javax.net.ssl.SSLHandshakeException;
 
@@ -56,11 +60,19 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
     private final BrokerSessionClient sessions;
     private final LiveGatewayOwnership ownership;
     private final ConcurrentHashMap<ConnectionIdentifier, Transport> transports = new ConcurrentHashMap<>();
+    // Includes in-flight upgrades and retired transports whose peer never confirmed closure.
+    // The size and transport registrations are changed together under this set's lock.
+    private final Set<Transport> outstanding = new HashSet<>();
 
-    private record Transport(long generation, CompletableFuture<WebSocket> opened, CompletableFuture<Void> peerClosed,
-                             AtomicBoolean closing) {
+    private static final class Transport {
+        final long generation;
+        final CompletableFuture<WebSocket> opened = new CompletableFuture<>();
+        final CompletableFuture<Void> terminal = new CompletableFuture<>();
+        volatile boolean closing;
+        CompletableFuture<Void> closeWait;
+
         Transport(long generation) {
-            this(generation, new CompletableFuture<>(), new CompletableFuture<>(), new AtomicBoolean());
+            this.generation = generation;
         }
     }
 
@@ -97,102 +109,160 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
 
     @Override
     public CompletableFuture<Void> connect(WebSocketConnection connection, Credentials credentials) {
-        if (!sessions.isUsable(credentials.generation())) {
+        if (!ownership.acceptsLiveWork() || !sessions.isUsable(credentials.generation())) {
             return CompletableFuture.failedFuture(new ConnectionFailedException("Kite session unavailable"));
-        }
-        var id = connection.getConnectionId();
-        var transport = new Transport(credentials.generation());
-        if (transports.putIfAbsent(id, transport) != null) {
-            return CompletableFuture.failedFuture(new ConnectionFailedException("Prior Kite socket closure is unconfirmed"));
         }
         URI uri = URI.create(wsBaseUrl + "?api_key=" + encode(credentials.apiKey())
                 + "&access_token=" + encode(credentials.accessToken()));
-
-        stateManager.transitionState(connection, ConnectionState.CONNECTING, "Initiating socket handshake");
+        var id = connection.getConnectionId();
+        var transport = new Transport(credentials.generation());
+        synchronized (connection) {
+            synchronized (outstanding) {
+                if (transports.containsKey(id) || !sessions.claimSockets(outstanding.size() + 1)) {
+                    return CompletableFuture.failedFuture(new NoSocketSlotException());
+                }
+                outstanding.add(transport);
+                transports.put(id, transport);
+            }
+            stateManager.transitionState(connection, ConnectionState.CONNECTING, "Initiating socket handshake");
+        }
 
         WebSocketFrameListener listener = new WebSocketFrameListener(
                 connection,
                 ingestionService,
                 heartbeatMonitor,
                 livenessHealthIndicator,
-                () -> {
-                    // Spring may be destroying event listeners while the HTTP client receives a close.
-                    if (ownership.acceptsLiveWork()) {
-                        stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error");
-                    }
-                },
                 rustForwardingBridge,
                 metrics,
-                () -> ownership.acceptsLiveWork() && !transport.closing().get() && sessions.isUsable(credentials.generation()),
-                () -> confirmClosure(id, transport)
+                () -> usable(transport),
+                (socket, peerClosed) -> finishTransport(connection, transport, peerClosed, ConnectionState.DISCONNECTED,
+                        "Kite socket ended")
         );
 
-        return httpClient.newWebSocketBuilder()
-                .connectTimeout(connectTimeout)
-                .subprotocols("binary")
-                .buildAsync(uri, listener)
-                .thenAccept(ws -> {
+        CompletableFuture<WebSocket> handshake;
+        if (!usable(transport)) {
+            finishTransport(connection, transport, true, ConnectionState.DISCONNECTED, "Kite socket attempt superseded");
+            return CompletableFuture.failedFuture(new ConnectionFailedException("Kite socket no longer current"));
+        }
+        try {
+            handshake = httpClient.newWebSocketBuilder().connectTimeout(connectTimeout)
+                    .subprotocols("binary").buildAsync(uri, listener);
+        } catch (RuntimeException failure) {
+            handshake = CompletableFuture.failedFuture(failure);
+        }
+        return handshake.handle((socket, error) -> {
+                    if (error != null) {
+                        var failure = new ConnectionFailedException("Kite WebSocket handshake failed");
+                        finishTransport(connection, transport, noUpgrade(error), ConnectionState.FAILED, failure.getMessage());
+                        transport.opened.completeExceptionally(failure);
+                        throw failure;
+                    }
+                    return socket;
+                })
+                .thenCompose(socket -> {
+                    boolean installed;
                     synchronized (connection) {
-                        if (transports.get(id) == transport && !transport.closing().get()) {
-                            connection.setSocket(ws);
+                        installed = transports.get(id) == transport && usable(transport);
+                        if (installed) {
+                            connection.setSocket(socket);
                             stateManager.transitionState(connection, ConnectionState.CONNECTED, "Handshake successful");
                         }
                     }
-                    transport.opened().complete(ws);
-                })
-                .exceptionally(ex -> {
-                    if (noUpgrade(ex)) {
-                        confirmClosure(id, transport);
-                    }
-                    var failure = new ConnectionFailedException("Kite WebSocket handshake failed");
-                    transport.opened().completeExceptionally(failure);
-                    stateManager.transitionState(connection, ConnectionState.FAILED, "Kite WebSocket handshake failed");
-                    throw failure;
+                    transport.opened.complete(socket);
+                    if (installed) return CompletableFuture.completedFuture(null);
+                    return close(connection, transport, 1000, "Kite socket no longer current").thenCompose(ignored ->
+                            CompletableFuture.failedFuture(new ConnectionFailedException("Kite socket no longer current")));
                 });
     }
 
     @Override
     public CompletableFuture<Void> disconnect(WebSocketConnection connection, int statusCode, String reason) {
-        var id = connection.getConnectionId();
-        var transport = transports.get(id);
-        if (transport == null) {
-            if (ownership.acceptsLiveWork()) {
-                stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket already closed");
-            }
-            return CompletableFuture.completedFuture(null);
+        synchronized (connection) {
+            var transport = transports.get(connection.getConnectionId());
+            return transport == null ? CompletableFuture.completedFuture(null) : close(connection, transport, statusCode, reason);
         }
-        if (transport.closing().compareAndSet(false, true)) {
-            transport.opened().thenAccept(socket -> {
-                if (transport.peerClosed().isCompletedExceptionally()) {
-                    socket.abort();
-                } else if (!socket.isOutputClosed()) {
-                    socket.sendClose(statusCode, reason);
-                }
-            });
-            transport.peerClosed().orTimeout(closeTimeout.toMillis(), TimeUnit.MILLISECONDS).exceptionally(failure -> {
-                transport.opened().thenAccept(WebSocket::abort);
-                log.warn("Kite socket [{}] did not confirm closure; its allocation remains reserved", id);
-                if (ownership.acceptsLiveWork()) {
-                    stateManager.transitionState(connection, ConnectionState.FAILED, "Kite socket closure unconfirmed");
-                }
-                return null;
-            });
-        }
-        return transport.peerClosed();
     }
 
-    private void confirmClosure(ConnectionIdentifier id, Transport transport) {
-        if (!transport.peerClosed().isCompletedExceptionally()) {
-            transports.remove(id, transport);
-            transport.peerClosed().complete(null);
+    private CompletableFuture<Void> close(WebSocketConnection connection, Transport transport, int status, String reason) {
+        synchronized (connection) {
+            if (transport.closeWait == null) {
+                transport.closing = true;
+                // A caller deadline leaves the actual termination signal and the slot charge intact.
+                transport.closeWait = transport.terminal.copy().orTimeout(closeTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                        .whenComplete((ignored, failure) -> {
+                            if (failure != null && detach(connection, transport, ConnectionState.FAILED,
+                                    "Kite socket closure unconfirmed")) {
+                                log.warn("Kite socket [{}] did not confirm closure; its slot remains reserved",
+                                        connection.getConnectionId());
+                            }
+                        });
+                transport.opened.thenAccept(socket -> {
+                    if (!socket.isOutputClosed()) socket.sendClose(status, reason);
+                });
+            }
+            return transport.closeWait.copy();
         }
+    }
+
+    private void finishTransport(WebSocketConnection connection, Transport transport, boolean confirmed,
+                                 ConnectionState state, String reason) {
+        synchronized (connection) {
+            synchronized (outstanding) {
+                if (confirmed) outstanding.remove(transport);
+            }
+            detach(connection, transport, state, reason);
+        }
+        if (confirmed) {
+            transport.terminal.complete(null);
+        } else {
+            log.warn("Kite socket [{}] ended without peer confirmation; its slot remains reserved",
+                    connection.getConnectionId());
+            transport.terminal.completeExceptionally(new ConnectionFailedException("Kite socket closure unconfirmed"));
+        }
+    }
+
+    private boolean detach(WebSocketConnection connection, Transport transport, ConnectionState state, String reason) {
+        synchronized (connection) {
+            transport.closing = true;
+            synchronized (outstanding) {
+                if (!transports.remove(connection.getConnectionId(), transport)) return false;
+            }
+            connection.setSocket(null);
+            // An HTTP callback can outlive the Spring listeners during shutdown.
+            if (ownership.acceptsLiveWork()) stateManager.transitionState(connection, state, reason);
+            return true;
+        }
+    }
+
+    @Override
+    public boolean hasUnconfirmedSockets() {
+        synchronized (outstanding) {
+            return !outstanding.isEmpty();
+        }
+    }
+
+    @PreDestroy
+    void abortUnconfirmedSockets() {
+        List<Transport> retained;
+        synchronized (outstanding) {
+            retained = List.copyOf(outstanding);
+        }
+        for (var transport : retained) transport.opened.thenAccept(WebSocket::abort);
+    }
+
+    private boolean usable(Transport transport) {
+        return !transport.closing && ownership.acceptsLiveWork() && sessions.isUsable(transport.generation);
     }
 
     private boolean noUpgrade(Throwable failure) {
-        var cause = failure.getCause() == null ? failure : failure.getCause();
-        return cause instanceof WebSocketHandshakeException || cause instanceof ConnectException
-                || cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException
-                || cause instanceof HttpConnectTimeoutException || cause instanceof SSLHandshakeException;
+        var cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
+        if (cause instanceof WebSocketHandshakeException rejected) {
+            // A malformed 101 response can still mean the peer upgraded.
+            return rejected.getResponse() != null && rejected.getResponse().statusCode() != 101;
+        }
+        return cause instanceof ConnectException || cause instanceof UnknownHostException
+                || cause instanceof UnresolvedAddressException || cause instanceof HttpConnectTimeoutException
+                || cause instanceof SSLHandshakeException;
     }
 
     private String encode(String value) {
@@ -202,37 +272,28 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
     @Override
     public void sendSubscribe(WebSocketConnection connection, Collection<Long> instrumentTokens) {
         if (instrumentTokens == null || instrumentTokens.isEmpty()) return;
-        WebSocket socket = requireConnectedSocket(connection, "subscribe");
-
         String tokensJson = instrumentTokens.stream().map(String::valueOf).collect(Collectors.joining(","));
         String payload = String.format("{\"a\":\"subscribe\",\"v\":[%s]}", tokensJson);
 
-        log.debug("Dispatching subscribe message to [{}]: {}", connection.getConnectionId(), payload);
-        dispatchTextSync(socket, connection, payload, "subscribe");
+        dispatchTextSync(connection, payload, "subscribe");
     }
 
     @Override
     public void sendUnsubscribe(WebSocketConnection connection, Collection<Long> instrumentTokens) {
         if (instrumentTokens == null || instrumentTokens.isEmpty()) return;
-        WebSocket socket = requireConnectedSocket(connection, "unsubscribe");
-
         String tokensJson = instrumentTokens.stream().map(String::valueOf).collect(Collectors.joining(","));
         String payload = String.format("{\"a\":\"unsubscribe\",\"v\":[%s]}", tokensJson);
 
-        log.debug("Dispatching unsubscribe message to [{}]: {}", connection.getConnectionId(), payload);
-        dispatchTextSync(socket, connection, payload, "unsubscribe");
+        dispatchTextSync(connection, payload, "unsubscribe");
     }
 
     @Override
     public void sendSetMode(WebSocketConnection connection, String mode, Collection<Long> instrumentTokens) {
         if (instrumentTokens == null || instrumentTokens.isEmpty()) return;
-        WebSocket socket = requireConnectedSocket(connection, "mode");
-
         String tokensJson = instrumentTokens.stream().map(String::valueOf).collect(Collectors.joining(","));
         String payload = String.format("{\"a\":\"mode\",\"v\":[\"%s\",[%s]]}", mode.toLowerCase(), tokensJson);
 
-        log.debug("Dispatching setMode message to [{}]: {}", connection.getConnectionId(), payload);
-        dispatchTextSync(socket, connection, payload, "mode");
+        dispatchTextSync(connection, payload, "mode");
     }
 
     private WebSocket requireConnectedSocket(WebSocketConnection connection, String operation) {
@@ -242,7 +303,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         WebSocket socket = connection.getSocket();
         var transport = transports.get(connection.getConnectionId());
         if (socket == null || connection.getState() != ConnectionState.CONNECTED || socket.isOutputClosed()
-                || transport != null && (transport.closing().get() || !sessions.isUsable(transport.generation()))) {
+                || transport == null || !usable(transport)) {
             throw new IllegalStateException(
                     "Cannot send " + operation + ": Socket [" + connection.getConnectionId() + "] is not CONNECTED"
             );
@@ -250,12 +311,22 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         return socket;
     }
 
-    private void dispatchTextSync(WebSocket socket, WebSocketConnection connection, String payload, String operation) {
+    private void dispatchTextSync(WebSocketConnection connection, String payload, String operation) {
+        if (connection == null) throw new IllegalStateException("Cannot send " + operation + " without a connection");
+        CompletableFuture<WebSocket> sent;
+        synchronized (connection) {
+            var socket = requireConnectedSocket(connection, operation);
+            log.debug("Dispatching {} on [{}]: {}", operation, connection.getConnectionId(), payload);
+            sent = socket.sendText(payload, true);
+        }
         try {
-            socket.sendText(payload, true).get(5, TimeUnit.SECONDS);
-        } catch (Exception e) {
+            sent.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while transmitting " + operation + " on [" + connection.getConnectionId() + "]");
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
             throw new IllegalStateException(
-                    "Failed to transmit " + operation + " frame over socket [" + connection.getConnectionId() + "]", e
+                    "Failed to transmit " + operation + " frame over socket [" + connection.getConnectionId() + "]"
             );
         }
     }

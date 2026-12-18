@@ -15,7 +15,7 @@ The Spring Boot 3.3.2 / Java 21 application that is the system-of-record runtime
 - Persistence of normalized data (JDBC/Timescale-style batch writers) and Redis-backed quote caching.
 - Instrument master and provider-instrument-mapping synchronization, canonical instrument identity resolution.
 - Subscription lifecycle management (what instruments/strategies are actively subscribed on which provider feed), including a dynamic ATM option strategy.
-- Broker authentication/session lifecycle (Kite OAuth-style callback flow, session refresh scheduling).
+- Scoped Kite session discovery and bounded credential caching through BSS for live and historical market data.
 - Market calendar (trading holidays/sessions) and market-state transition scheduling.
 - The full **historical data subsystem**: REST APIs, backfill/chunking against provider historical APIs (rate-limited), archival to Kafka for Flink/Iceberg consumption, coverage-gap detection, dataset/revision/publication lifecycle, Flink job orchestration (via REST client) and derivation-status polling, and export job management.
 - Cross-cutting observability (metrics facade, tracing, MDC logging context) and recovery/reconciliation schedulers.

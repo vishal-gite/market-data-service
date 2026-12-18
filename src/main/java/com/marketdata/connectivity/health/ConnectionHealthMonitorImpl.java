@@ -66,13 +66,14 @@ public class ConnectionHealthMonitorImpl implements ConnectionHealthMonitor {
     @Override
     public void auditLiveness() {
         for (WebSocketConnection conn : registry.getAll()) {
-            if (conn.getState() != ConnectionState.CONNECTED
+            var suspectSocket = conn.getSocket();
+            if (suspectSocket == null || conn.getState() != ConnectionState.CONNECTED
                     || !heartbeatMonitor.isStalled(conn.getConnectionId(), silenceTolerance)) {
                 continue;
             }
-            var suspectSocket = conn.getSocket();
             synchronized (conn) {
-                if (conn.getState() == ConnectionState.CONNECTED && conn.getSocket() == suspectSocket) {
+                if (conn.getState() == ConnectionState.CONNECTED && conn.getSocket() == suspectSocket
+                        && heartbeatMonitor.isStalled(conn.getConnectionId(), silenceTolerance)) {
                     log.warn("Kite socket [{}] stalled for {}ms", conn.getConnectionId(),
                             heartbeatMonitor.getSilenceDuration(conn.getConnectionId()).toMillis());
                     webSocketClient.disconnect(conn, 1000, "Stalled Kite socket");

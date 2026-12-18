@@ -178,19 +178,26 @@ class WebSocketConnectionManagerTest {
             var connection = registry.getPrimary();
             var socket = mock(WebSocket.class);
             when(socket.sendText(any(), eq(true))).thenReturn(CompletableFuture.completedFuture(socket));
-            connection.setSocket(socket);
-            connection.setState(ConnectionState.CONNECTED);
+            var http = mock(java.net.http.HttpClient.class);
+            var builder = mock(WebSocket.Builder.class, org.mockito.Mockito.RETURNS_SELF);
+            when(http.newWebSocketBuilder()).thenReturn(builder);
+            when(builder.buildAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(socket));
+            var sessions = mock(BrokerSessionClient.class);
+            when(sessions.isUsable(SESSION.generation())).thenReturn(true);
+            when(sessions.claimSockets(1)).thenReturn(true);
+            var socketState = new ConnectionStateManager(mock(org.springframework.context.ApplicationEventPublisher.class));
             var application = mock(com.marketdata.config.application.ApplicationProperties.class,
                     org.mockito.Mockito.RETURNS_DEEP_STUBS);
             when(application.provider().kite().maxTokensPerConnection()).thenReturn(48);
             when(application.provider().kite().maxWebsocketConnections()).thenReturn(1);
             var client = new com.marketdata.connectivity.websocket.JavaNetKiteWebSocketClient(
-                    null, null, null, null, null, null, null,
-                    new com.marketdata.connectivity.session.BrokerSessionProperties(null, "", "", "", "", "", false,
+                    http, null, null, socketState, null, null, null,
+                    new com.marketdata.connectivity.session.BrokerSessionProperties(null, "", "", "", "", "", true,
                             java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(2),
                             java.time.Duration.ofMinutes(1), java.time.Duration.ofSeconds(30),
                             java.time.Duration.ZERO, java.time.Duration.ofSeconds(2)),
-                    mock(BrokerSessionClient.class), owner(), "wss://ws.kite.trade", java.time.Duration.ofSeconds(10));
+                    sessions, owner(), "ws://127.0.0.1:8099", java.time.Duration.ofSeconds(10));
+            client.connect(connection, SESSION).join();
             var scope = mock(RestrictedLiveUniverse.class);
             when(scope.enabled()).thenReturn(true);
             var selector = mock(AdaptiveSubscriptionSelectionEngine.class);

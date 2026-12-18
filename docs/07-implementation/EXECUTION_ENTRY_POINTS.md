@@ -27,7 +27,7 @@ Key operations per controller (see [`CLASS_CATALOG.md`](./CLASS_CATALOG.md) for 
 - **ExportController**: async Parquet export request + status.
 - **DatasetLineageController**: read-only revision lineage.
 
-The scheduled BSS poll discovers the session on startup and reconciles generations during operation. `runWatchdogAudit()` applies those observations to S1 sockets.
+The scheduled BSS poll discovers the session on startup and reconciles generations during operation. `runWatchdogAudit()` retries when the current generation has yet to be attempted or a previous transport still occupies the available slots. Only the current generation can restore saved subscriptions, subject to the gateway claim and manifest.
 
 ## 2. Kafka consumers (`@KafkaListener`)
 

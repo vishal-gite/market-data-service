@@ -17,6 +17,8 @@
 
 The old login, login URL, callback, status and revoke mappings under `/api/v1/auth/kite` are retired. Remove or disable their old routing during migration and register the BSS callback. Decommission use of the old S1 API-secret and encryption-key environment settings after rollback retention requirements are met. V4 and the retained `auth_session_tokens` table and rows stay in the database. BSS has new, independent migrations.
 
+The [BSS-01R recovery review](../08-testing/BROKER_SESSION_RECOVERY.md) covers socket replacement, generation reconciliation and replay of current manifest subscriptions.
+
 ## Retained consumer and provider code
 
 - `BrokerSessionClient`, `HttpBrokerSessionClient` and `BrokerSessionProperties` consume scoped generations from BSS. `BrokerSessionStatusController` exposes metadata with the existing service REST bearer.

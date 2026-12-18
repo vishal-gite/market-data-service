@@ -426,7 +426,7 @@ Retained legacy Kite records from V4. BSS uses a new schema and the S1 runtime h
 | `id` | UUID | NOT NULL | — | **PK** |
 | `provider` | VARCHAR(32) | NOT NULL | — | e.g. KITE/DHAN/ANGEL_ONE (enumeration not enforced by CHECK) |
 | `api_key` | TEXT | NOT NULL | — | |
-| `encrypted_access_token` | TEXT | NOT NULL | — | AES-encrypted at rest (see `AesTokenEncryptionService`) |
+| `encrypted_access_token` | TEXT | NOT NULL | — | Legacy encrypted payload retained as deployment history |
 | `encrypted_public_token` | TEXT | NULL | — | |
 | `user_id` | TEXT | NULL | — | |
 | `user_name` | TEXT | NULL | — | |
