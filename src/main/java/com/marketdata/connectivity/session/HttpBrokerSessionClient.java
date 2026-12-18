@@ -13,11 +13,14 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
 final class HttpBrokerSessionClient implements BrokerSessionClient {
+    private static final Logger log = LoggerFactory.getLogger(HttpBrokerSessionClient.class);
     private static final String PATH = "/internal/v1/kite";
 
     private final BrokerSessionProperties settings;
@@ -248,6 +251,8 @@ final class HttpBrokerSessionClient implements BrokerSessionClient {
                 claimedSlots = 0;
             } catch (Unavailable unavailable) {
                 // Durable ownership remains held. Operations can compare and release it after fencing this process.
+                log.warn("BSS socket allocation release not confirmed for instance {} (HTTP status {})",
+                        instanceId, unavailable.status);
             }
         }
     }

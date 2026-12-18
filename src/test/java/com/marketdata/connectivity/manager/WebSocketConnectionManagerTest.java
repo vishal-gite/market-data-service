@@ -190,7 +190,7 @@ class WebSocketConnectionManagerTest {
                             java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(2),
                             java.time.Duration.ofMinutes(1), java.time.Duration.ofSeconds(30),
                             java.time.Duration.ZERO, java.time.Duration.ofSeconds(2)),
-                    mock(BrokerSessionClient.class), "wss://ws.kite.trade", java.time.Duration.ofSeconds(10));
+                    mock(BrokerSessionClient.class), owner(), "wss://ws.kite.trade", java.time.Duration.ofSeconds(10));
             var scope = mock(RestrictedLiveUniverse.class);
             when(scope.enabled()).thenReturn(true);
             var selector = mock(AdaptiveSubscriptionSelectionEngine.class);

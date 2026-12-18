@@ -382,7 +382,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
             futures.add(attempt.handle((ignored, failure) -> null)
                     .thenCompose(ignored -> webSocketClient.disconnect(conn, 1000, reason)));
         }
-        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenRun(sessions::releaseSockets);
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenRunAsync(sessions::releaseSockets);
     }
 
     @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")

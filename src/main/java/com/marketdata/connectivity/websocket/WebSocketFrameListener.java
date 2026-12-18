@@ -221,8 +221,11 @@ public class WebSocketFrameListener implements WebSocket.Listener {
         log.info("WebSocket channel closed by remote server on [{}]: status={}", connection.getConnectionId(), statusCode);
         fragmentBuffer.reset();
         discardingOversizedMessage = false;
-        notifyClosedIfCurrentSocket(webSocket);
-        peerClosed.run();
+        try {
+            notifyClosedIfCurrentSocket(webSocket);
+        } finally {
+            peerClosed.run();
+        }
         return null;
     }
 

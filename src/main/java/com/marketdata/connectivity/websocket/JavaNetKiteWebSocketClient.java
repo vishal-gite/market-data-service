@@ -6,6 +6,7 @@ import com.marketdata.connectivity.exception.ConnectionFailedException;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
+import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
 import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.connectivity.session.BrokerSessionClient.Credentials;
@@ -53,6 +54,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
     private final Duration connectTimeout;
     private final Duration closeTimeout;
     private final BrokerSessionClient sessions;
+    private final LiveGatewayOwnership ownership;
     private final ConcurrentHashMap<ConnectionIdentifier, Transport> transports = new ConcurrentHashMap<>();
 
     private record Transport(long generation, CompletableFuture<WebSocket> opened, CompletableFuture<Void> peerClosed,
@@ -72,6 +74,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
             MarketDataMetricsFacade metrics,
             BrokerSessionProperties properties,
             BrokerSessionClient sessions,
+            LiveGatewayOwnership ownership,
             @Value("${marketdata.provider.kite.websocket-url:wss://ws.kite.trade}") String wsBaseUrl,
             @Value("${marketdata.provider.kite.websocket-connect-timeout:PT10S}") Duration connectTimeout
     ) {
@@ -89,6 +92,7 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         this.connectTimeout = connectTimeout;
         this.closeTimeout = properties.socketCloseTimeout();
         this.sessions = sessions;
+        this.ownership = ownership;
     }
 
     @Override
@@ -111,10 +115,15 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
                 ingestionService,
                 heartbeatMonitor,
                 livenessHealthIndicator,
-                () -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error"),
+                () -> {
+                    // Spring may be destroying event listeners while the HTTP client receives a close.
+                    if (ownership.acceptsLiveWork()) {
+                        stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error");
+                    }
+                },
                 rustForwardingBridge,
                 metrics,
-                () -> !transport.closing().get() && sessions.isUsable(credentials.generation()),
+                () -> ownership.acceptsLiveWork() && !transport.closing().get() && sessions.isUsable(credentials.generation()),
                 () -> confirmClosure(id, transport)
         );
 
@@ -147,7 +156,9 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         var id = connection.getConnectionId();
         var transport = transports.get(id);
         if (transport == null) {
-            stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket already closed");
+            if (ownership.acceptsLiveWork()) {
+                stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket already closed");
+            }
             return CompletableFuture.completedFuture(null);
         }
         if (transport.closing().compareAndSet(false, true)) {
@@ -160,8 +171,10 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
             });
             transport.peerClosed().orTimeout(closeTimeout.toMillis(), TimeUnit.MILLISECONDS).exceptionally(failure -> {
                 transport.opened().thenAccept(WebSocket::abort);
-                stateManager.transitionState(connection, ConnectionState.FAILED, "Kite socket closure unconfirmed");
                 log.warn("Kite socket [{}] did not confirm closure; its allocation remains reserved", id);
+                if (ownership.acceptsLiveWork()) {
+                    stateManager.transitionState(connection, ConnectionState.FAILED, "Kite socket closure unconfirmed");
+                }
                 return null;
             });
         }
