@@ -234,12 +234,6 @@ public record ApplicationProperties(
             @NotBlank
             @Pattern(regexp = "^[^\\s'\"]+$", message = "must not contain whitespace or quote characters")
             String apiKey,
-            @NotBlank
-            @Pattern(regexp = "^[^\\s'\"]+$", message = "must not contain whitespace or quote characters")
-            String apiSecret,
-            @NotBlank String redirectUrl,
-            @NotBlank String encryptionKey,
-            @NotNull Duration sessionValidityBuffer,
             @Min(1) @Max(3) int maxWebsocketConnections,
             @Min(100) @Max(3000) int maxTokensPerConnection,
             boolean historicalApiEnabled,

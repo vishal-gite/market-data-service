@@ -2,7 +2,7 @@ package com.marketdata.connectivity.health;
 
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.connectivity.connection.ConnectionRegistry;
-import com.marketdata.connectivity.connection.ConnectionStateManager;
+import com.marketdata.connectivity.websocket.KiteWebSocketClient;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
 import com.marketdata.connectivity.model.ConnectionIdentifier;
@@ -18,23 +18,16 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * Regression coverage for the Phase 1 P0 fix: a dead/stalled socket must result in an explicit
- * {@link ConnectionStateManager} transition, not merely {@link WebSocket#abort()}. Prior to this
- * fix, {@code abort()} alone left {@link ConnectionState#CONNECTED} in place forever (per the
- * JDK contract, {@code abort()} never invokes the Listener's onClose/onError), so
- * {@code ReconnectManager} - which is wired off state-change events - never ran and the audit
- * loop re-detected + re-aborted the same dead socket indefinitely.
- */
+/** Regression coverage for stalled-socket detection and its replacement race. */
 class ConnectionHealthMonitorImplTest {
 
     private final ApplicationProperties properties = HistoricalTestProperties.create();
 
     @Test
-    void deadSocketDetectionAbortsSocketAndTransitionsStateToDisconnected() {
+    void deadSocketDetectionRequestsPeerCloseBeforeReplacement() {
         ConnectionRegistry registry = new ConnectionRegistry();
         HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
-        ConnectionStateManager stateManager = mock(ConnectionStateManager.class);
+        KiteWebSocketClient webSockets = mock(KiteWebSocketClient.class);
         WebSocketConnection connection = registry.getPrimary();
         WebSocket socket = mock(WebSocket.class);
         connection.setSocket(socket);
@@ -46,23 +39,18 @@ class ConnectionHealthMonitorImplTest {
                 .thenReturn(Duration.ofSeconds(20));
 
         ConnectionHealthMonitorImpl monitor =
-                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, stateManager, properties);
+                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, webSockets, properties);
 
         monitor.auditLiveness();
 
-        verify(socket).abort();
-        verify(stateManager).transitionState(
-                org.mockito.ArgumentMatchers.eq(connection),
-                org.mockito.ArgumentMatchers.eq(ConnectionState.DISCONNECTED),
-                org.mockito.ArgumentMatchers.anyString()
-        );
+        verify(webSockets).disconnect(connection, 1000, "Stalled Kite socket");
     }
 
     @Test
-    void healthyConnectionIsNeitherAbortedNorTransitioned() {
+    void healthyConnectionKeepsItsTransport() {
         ConnectionRegistry registry = new ConnectionRegistry();
         HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
-        ConnectionStateManager stateManager = mock(ConnectionStateManager.class);
+        KiteWebSocketClient webSockets = mock(KiteWebSocketClient.class);
         WebSocketConnection connection = registry.getPrimary();
         WebSocket socket = mock(WebSocket.class);
         connection.setSocket(socket);
@@ -72,45 +60,38 @@ class ConnectionHealthMonitorImplTest {
                 .thenReturn(false);
 
         ConnectionHealthMonitorImpl monitor =
-                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, stateManager, properties);
+                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, webSockets, properties);
 
         monitor.auditLiveness();
 
         verify(socket, never()).abort();
-        verify(stateManager, never()).transitionState(
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verifyNoInteractions(webSockets);
     }
 
     @Test
     void nonConnectedConnectionIsSkippedEvenIfSilenceWouldOtherwiseBreachThreshold() {
         ConnectionRegistry registry = new ConnectionRegistry();
         HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
-        ConnectionStateManager stateManager = mock(ConnectionStateManager.class);
+        KiteWebSocketClient webSockets = mock(KiteWebSocketClient.class);
         WebSocketConnection connection = registry.getPrimary();
         connection.setState(ConnectionState.RECONNECTING);
 
         ConnectionHealthMonitorImpl monitor =
-                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, stateManager, properties);
+                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, webSockets, properties);
 
         monitor.auditLiveness();
 
         verify(heartbeatMonitor, never()).isStalled(
                 org.mockito.ArgumentMatchers.any(ConnectionIdentifier.class), org.mockito.ArgumentMatchers.any());
-        verify(stateManager, never()).transitionState(
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verifyNoInteractions(webSockets);
     }
 
     @Test
-    void raceWhereConnectionIsReconnectedBetweenStalenessCheckAndAbortDecisionSkipsTheAbort() {
-        // Models the TOCTOU race identified in review: the health monitor observes staleness
-        // against an old socket, but a concurrent reconnect (synchronized on the same connection,
-        // see JavaNetKiteWebSocketClient#connect) installs a new socket and transitions back to
-        // CONNECTED before this monitor's synchronized abort-decision block actually runs. The
-        // re-validated socket-identity check inside that block must then skip the abort rather
-        // than tearing down the freshly reconnected, healthy connection.
+    void replacementBetweenStalenessCheckAndCloseDecisionKeepsTheNewSocket() {
+        // The captured suspect socket must still be the current socket at the close decision.
         ConnectionRegistry registry = new ConnectionRegistry();
         HeartbeatMonitor heartbeatMonitor = mock(HeartbeatMonitor.class);
-        ConnectionStateManager stateManager = mock(ConnectionStateManager.class);
+        KiteWebSocketClient webSockets = mock(KiteWebSocketClient.class);
         WebSocketConnection realConnection = registry.getPrimary();
         WebSocket oldSocket = mock(WebSocket.class);
         WebSocket newSocket = mock(WebSocket.class);
@@ -130,13 +111,12 @@ class ConnectionHealthMonitorImplTest {
                 .thenReturn(Duration.ofSeconds(20));
 
         ConnectionHealthMonitorImpl monitor =
-                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, stateManager, properties);
+                new ConnectionHealthMonitorImpl(registry, heartbeatMonitor, webSockets, properties);
 
         monitor.auditLiveness();
 
         verify(oldSocket, never()).abort();
         verify(newSocket, never()).abort();
-        verify(stateManager, never()).transitionState(
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verifyNoInteractions(webSockets);
     }
 }

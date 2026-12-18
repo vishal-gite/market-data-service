@@ -23,7 +23,6 @@ and [`ServiceApiTokenFilter.java`](../../src/main/java/com/marketdata/config/sec
 | Path pattern | Rule |
 |---|---|
 | `/actuator/**` | `permitAll()` — health/metrics/prometheus exposed without auth |
-| `/api/v1/auth/kite/**` | `permitAll()` — Kite OAuth login/callback must be reachable unauthenticated |
 | `/v3/api-docs/**`, `/swagger-ui/**` | `permitAll()` |
 | everything else | `.anyRequest().authenticated()`, enforced by `ServiceApiTokenFilter` |
 
@@ -45,9 +44,7 @@ $BaseUrl = "http://localhost:8080"
 ```
 
 ### Error handling / status codes
-There is **no global `@ControllerAdvice`/`@RestControllerAdvice`** for business
-exceptions (only `KiteAuthExceptionHandler`, scoped to `KiteAuthController`). Status
-codes come from per-exception `@ResponseStatus` annotations:
+Business exception status codes come from per-exception `@ResponseStatus` annotations.
 
 | Exception | `@ResponseStatus` | Used by |
 |---|---|---|
@@ -612,71 +609,10 @@ Invoke-RestMethod -Uri "$BaseUrl/api/v1/historical/research-datasets/22222222-22
 
 ---
 
-## 9. Broker Authentication (Kite)
+## 9. Broker session consumer status
 
-Controller: [`KiteAuthController`](../../src/main/java/com/marketdata/auth/controller/KiteAuthController.java)
-— base path `/api/v1/auth/kite`. **Entirely `permitAll()`** (see Global conventions)
-because the OAuth login/callback flow must be reachable without a pre-existing
-service token.
+`GET /api/v1/broker-session/kite/status` requires the S1 service API bearer. The no-store JSON response includes `state`, `generation`, `expiresAt` and `usable`. Use this with `GET /api/v1/connectivity/status` to distinguish feed connectivity from an authorized cache. The previous S1 owner routes under `/api/v1/auth/kite` are retired. Owner login, callback and logout run in [BSS](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md).
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/api/v1/auth/kite/login` | Redirects browser to Zerodha/Kite login |
-| `GET` | `/api/v1/auth/kite/login-url` | Returns the login URL as JSON |
-| `GET` | `/api/v1/auth/kite/callback` | Kite OAuth redirect target |
-| `GET` | `/api/v1/auth/kite/status` | Current session status |
-| `POST` | `/api/v1/auth/kite/revoke` | Revoke the current session |
-
-### `GET /api/v1/auth/kite/login`
-Response: `302` redirect (`RedirectView`) to the Kite login URL.
-```bash
-curl -i "$BaseUrl/api/v1/auth/kite/login"
-```
-```powershell
-Invoke-WebRequest -Uri "$BaseUrl/api/v1/auth/kite/login" -MaximumRedirection 0 -SkipHttpErrorCheck
-```
-
-### `GET /api/v1/auth/kite/login-url`
-Response: `200 OK`, `LoginUrlResponse` (`loginUrl`, `message`).
-```bash
-curl "$BaseUrl/api/v1/auth/kite/login-url"
-```
-```powershell
-Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/kite/login-url"
-```
-
-### `GET /api/v1/auth/kite/callback`
-Query params (all optional, broker-supplied): `request_token`, `status`, `action`. Response: `200 OK`, `AuthStatusResponse` (`provider`, `status`, `userId`, `expiresAt`, `isHealthy`). On `KiteTokenExchangeException`, `KiteAuthExceptionHandler` returns `502 Bad Gateway` with `AuthFailureResponse` (`category`, `diagnosticMessage`, `errorType`, `upstreamStatus`).
-```bash
-curl "$BaseUrl/api/v1/auth/kite/callback?request_token=abc123&status=success"
-```
-```powershell
-Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/kite/callback?request_token=abc123&status=success"
-```
-
-### `GET /api/v1/auth/kite/status`
-Response: `200 OK`, `AuthStatusResponse`.
-```bash
-curl "$BaseUrl/api/v1/auth/kite/status"
-```
-```powershell
-Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/kite/status"
-```
-
-### `POST /api/v1/auth/kite/revoke`
-Response: `204 No Content`.
-```bash
-curl -X POST "$BaseUrl/api/v1/auth/kite/revoke"
-```
-```powershell
-Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/v1/auth/kite/revoke"
-```
-
-**Known issue:** because `/api/v1/auth/kite/**` is entirely `permitAll()`, the
-`status` and `revoke` endpoints (which are not inherently part of the OAuth redirect
-flow) are reachable by any unauthenticated caller, not just the broker callback path.
-
----
 
 ## 10. Health / Metrics (Spring Boot Actuator)
 
@@ -729,6 +665,6 @@ Invoke-RestMethod -Uri "$BaseUrl/actuator/prometheus"
 | Research datasets | 8 |
 | Exports | 2 |
 | Dataset lineage | 1 |
-| Kite auth | 5 |
+| Kite session consumer status | 1 |
 | Actuator (framework-provided) | 4 |
-| **Total** | **52** |
+| **Total** | **48** |

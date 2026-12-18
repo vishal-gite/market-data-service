@@ -47,6 +47,12 @@ historical execution record) and direct source inspection. Status values:
 against live Docker infra) > **IMPLEMENTED** (present, minimally tested) >
 **NOT STARTED** / **DEFERRED** / **BLOCKED**.
 
+## Kite session authority extraction
+
+MBDC consumes a scoped Kite session from BSS. Its live, historical and status paths use the bounded consumer cache. Its former Kite issuer, routes, token store wiring and profile scheduler have been removed. BSS and MBDC use separate database ownership. Existing retained S1 rows and V4 are migration history.
+
+The [source inventory](../07-implementation/BROKER_SESSION_EXTRACTION.md) links the packaged broker-free evidence and exact test populations. **LIVE BROKER ACCEPTANCE NOT RUN** for BSS. The original Kafka power-loss, quote latency and downstream live gates remain in the current release boundary above.
+
 ## Live market data pipeline
 
 | Capability | Status | Notes |

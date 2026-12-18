@@ -2,7 +2,7 @@ package com.marketdata.historical.dhan;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.marketdata.auth.service.KiteAuthService;
+import com.marketdata.connectivity.session.BrokerSessionClient;
 import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.historical.HistoricalTestProperties;
 import com.marketdata.historical.client.HistoricalClientException;
@@ -119,10 +119,6 @@ class DhanHistoricalClientTest {
                 .withPropertyValues(
                         "marketdata.provider.historical-selection=dhan",
                         "marketdata.provider.kite.api-key=placeholder",
-                        "marketdata.provider.kite.api-secret=placeholder",
-                        "marketdata.provider.kite.redirect-url=http://localhost/callback",
-                        "marketdata.provider.kite.encryption-key=placeholder",
-                        "marketdata.provider.kite.session-validity-buffer=30m",
                         "marketdata.provider.kite.max-websocket-connections=1",
                         "marketdata.provider.kite.max-tokens-per-connection=1000",
                         "marketdata.provider.kite.historical-max-requests-per-second=3",
@@ -517,7 +513,7 @@ class DhanHistoricalClientTest {
     @Configuration
     @Import({KiteHistoricalClientImpl.class, DhanHistoricalClient.class, DhanRequestRateLimiter.class})
     static class ProviderConditions {
-        @Bean KiteAuthService authService() { return mock(KiteAuthService.class); }
+        @Bean BrokerSessionClient authService() { return mock(BrokerSessionClient.class); }
         @Bean HistoricalRateLimiter kiteLimiter() { return mock(HistoricalRateLimiter.class); }
         @Bean HistoricalApiClientFactory apiFactory() { return mock(HistoricalApiClientFactory.class); }
         @Bean DhanHistoricalHttpTransport dhanTransport() { return mock(DhanHistoricalHttpTransport.class); }

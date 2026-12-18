@@ -6,7 +6,7 @@ This document lists every way external stimuli enter the running system: REST en
 
 | Base path | Controller | File |
 |---|---|---|
-| `/api/v1/auth/kite` | `KiteAuthController` | [`auth/controller/KiteAuthController.java`](../../src/main/java/com/marketdata/auth/controller/KiteAuthController.java) |
+| `/api/v1/broker-session/kite/status` | `BrokerSessionStatusController` | [Consumer status source](../../src/main/java/com/marketdata/connectivity/session/BrokerSessionStatusController.java) |
 | `/api/v1/calendar` | `TradingCalendarController` | [`calendar/controller/TradingCalendarController.java`](../../src/main/java/com/marketdata/calendar/controller/TradingCalendarController.java) |
 | `/api/v1/connectivity` | `ConnectivityController` | [`connectivity/controller/ConnectivityController.java`](../../src/main/java/com/marketdata/connectivity/controller/ConnectivityController.java) |
 | `/api/v1/instruments` | `InstrumentController` | [`instrument/controller/InstrumentController.java`](../../src/main/java/com/marketdata/instrument/controller/InstrumentController.java) |
@@ -17,7 +17,7 @@ This document lists every way external stimuli enter the running system: REST en
 | `/api/v1/historical/research-datasets/{datasetId}/revisions/{revisionId}/lineage` | `DatasetLineageController` | [`historical/lineage/DatasetLineageController.java`](../../src/main/java/com/marketdata/historical/lineage/DatasetLineageController.java) |
 
 Key operations per controller (see [`CLASS_CATALOG.md`](./CLASS_CATALOG.md) for full method lists):
-- **KiteAuthController**: login redirect/URL, OAuth callback handling, session status, revoke.
+- **BrokerSessionStatusController** reports local Kite session usability and generation.
 - **TradingCalendarController**: market status, schedule lookup, expiry resolution, holiday listing, forced sync.
 - **ConnectivityController**: connection status, operator-triggered reconnect.
 - **InstrumentController**: manual master sync, active-master status, token/symbol lookup, option chain, rollback.
@@ -26,6 +26,8 @@ Key operations per controller (see [`CLASS_CATALOG.md`](./CLASS_CATALOG.md) for 
 - **ResearchDatasetController**: paginated dataset/revision/constituent browsing, coverage/quality views, bounded revision-pinned historical queries.
 - **ExportController**: async Parquet export request + status.
 - **DatasetLineageController**: read-only revision lineage.
+
+The scheduled BSS poll discovers the session on startup and reconciles generations during operation. `runWatchdogAudit()` applies those observations to S1 sockets.
 
 ## 2. Kafka consumers (`@KafkaListener`)
 
@@ -41,8 +43,6 @@ All other inter-subsystem Kafka traffic (normalized ticks, candles, DLQs, archiv
 
 | Class | Schedule | Purpose |
 |---|---|---|
-| `AuthSessionScheduler` | cron `0 30 8 * * MON-FRI` (Asia/Kolkata) | Pre-market Kite session verification. |
-| `AuthSessionScheduler` | cron `0 0/15 9-15 * * MON-FRI` (Asia/Kolkata) | Intraday session liveness check. |
 | `HolidaySyncScheduler` | cron `0 1 0 * * *` (Asia/Kolkata) | Nightly holiday/special-session refresh. |
 | `MarketStateTransitionScheduler` | fixed rate `30000` ms | Detects market segment state transitions. |
 | `WebSocketConnectionManagerImpl` | fixed delay `${marketdata.ingestion.heartbeat-interval:2000}` | Kite connection liveness watchdog audit. |
@@ -79,7 +79,7 @@ All other inter-subsystem Kafka traffic (normalized ticks, candles, DLQs, archiv
 | `CandleCorrectionPublishingListener.onCandleCorrectionCommitted` | `CandleCorrectionRecord` | `@TransactionalEventListener(AFTER_COMMIT)` — low-latency nudge to publish a committed correction. |
 | `MarketDataPublishingServiceImpl.onCandleClosedEvent` | `CandleBar` | Persists then publishes a finalized candle (skips publication for synthetic candles). |
 | `PersistenceEventListener.onNormalizedMarketEvent` | `EnrichedNormalizedEvent` | Routes a normalized tick to batch DB writer / Redis quote cache. |
-| `WebSocketConnectionManagerImpl.onConnectionStateChanged` / `.onKiteSessionAuthenticated` | `ConnectionStateChangedEvent` / `KiteSessionAuthenticatedEvent` | Refreshes health, schedules recovery, starts connections after auth. |
+| `WebSocketConnectionManagerImpl.onConnectionStateChanged` | `ConnectionStateChangedEvent` | Refreshes socket health and schedules recovery. |
 | `DhanWebSocketConnectionManager.onApplicationReady` / `AngelOneWebSocketConnectionManager.onApplicationReady` | `ApplicationReadyEvent` | Starts the respective feed's connections if enabled. |
 | `GapRecoveryEventListener.onConnectionStateChanged` | `ConnectionStateChangedEvent` | Triggers gap recovery after reconnection. |
 | `KiteInstrumentMappingSyncService.onInstrumentMasterSynced` | `InstrumentMasterSyncedEvent` | Registers Kite instruments/derivatives with canonical mapping after a master sync. |

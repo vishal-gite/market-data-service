@@ -96,7 +96,7 @@ limiting (no token-bucket/sliding-window Redis keys exist anywhere in the source
 
 Based on the grep across the full source tree, Redis in this service does **not** provide:
 
-- **Session storage** — `auth_session_tokens` (Postgres, see [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md#8-auth--subscriptions))
+- **Kite session storage** belongs to BSS's dedicated PostgreSQL schema. S1 keeps a bounded in-memory consumer cache.
   is the system of record for auth sessions; no `spring-session-data-redis` usage was found.
 - **Rate limiting** — `HistoricalRateLimiter` and `ProviderRateLimitPolicy`/`DhanRequestRateLimiter` exist in
   the codebase but do not reference Redis in their imports; they appear to be in-process rate limiters, not

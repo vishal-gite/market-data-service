@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
 public class WebSocketFrameListener implements WebSocket.Listener {
 
@@ -31,6 +32,8 @@ public class WebSocketFrameListener implements WebSocket.Listener {
     private final Runnable onClosedCallback;
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final MarketDataMetricsFacade metrics;
+    private final BooleanSupplier sessionUsable;
+    private final Runnable peerClosed;
 
     private final ByteArrayOutputStream fragmentBuffer = new ByteArrayOutputStream(4096);
     // A3 remediation: see DhanWebSocketFrameListener for rationale.
@@ -76,6 +79,14 @@ public class WebSocketFrameListener implements WebSocket.Listener {
             RustFrameForwardingBridge rustForwardingBridge,
             MarketDataMetricsFacade metrics
     ) {
+        this(connection, ingestionService, heartbeatMonitor, livenessHealthIndicator, onClosedCallback,
+                rustForwardingBridge, metrics, () -> true, () -> { });
+    }
+
+    WebSocketFrameListener(WebSocketConnection connection, MarketDataIngestionService ingestionService,
+                           HeartbeatMonitor heartbeatMonitor, WebSocketLivenessHealthIndicator livenessHealthIndicator,
+                           Runnable onClosedCallback, RustFrameForwardingBridge rustForwardingBridge,
+                           MarketDataMetricsFacade metrics, BooleanSupplier sessionUsable, Runnable peerClosed) {
         this.connection = connection;
         this.ingestionService = ingestionService;
         this.heartbeatMonitor = heartbeatMonitor;
@@ -83,6 +94,8 @@ public class WebSocketFrameListener implements WebSocket.Listener {
         this.onClosedCallback = onClosedCallback;
         this.rustForwardingBridge = rustForwardingBridge;
         this.metrics = metrics;
+        this.sessionUsable = sessionUsable;
+        this.peerClosed = peerClosed;
     }
 
     @Override
@@ -101,6 +114,12 @@ public class WebSocketFrameListener implements WebSocket.Listener {
             // has already installed a newer socket on this connection: it must not be forwarded to
             // ingestion, must not update heartbeat/activity, and must not affect connection state.
             log.debug("Ignoring binary frame from a stale, superseded socket on [{}]", connection.getConnectionId());
+            return null;
+        }
+        if (!sessionUsable.getAsBoolean()) {
+            fragmentBuffer.reset();
+            discardingOversizedMessage = !last;
+            webSocket.request(1);
             return null;
         }
         int length = data.remaining();
@@ -162,31 +181,19 @@ public class WebSocketFrameListener implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-        String text = data.toString();
-
         connection.recordActivity();
         heartbeatMonitor.recordActivity(connection.getConnectionId());
 
-        // Kite's market-data WebSocket has no formal subscribe/unsubscribe acknowledgement
-        // frame: a successful subscribe simply starts producing binary ticks. The only
-        // explicit text-frame signal is an error report (e.g. invalid token, auth
-        // failure, rate limit) shaped as {"type":"error","data":"..."}. We parse just
-        // enough structure to surface that distinction in logs/metrics without treating
-        // every other text message (e.g. order postbacks on shared connections) as an error.
+        // A provider error can echo credential fields. Classify the frame without logging its contents.
         try {
-            JsonNode node = TEXT_FRAME_MAPPER.readTree(text);
-            String type = node.path("type").asText(null);
-            if ("error".equalsIgnoreCase(type)) {
-                log.error("WebSocket control-plane ERROR reported by provider on [{}]: {}",
-                        connection.getConnectionId(), node.path("data").asText(text));
+            JsonNode node = TEXT_FRAME_MAPPER.readTree(data.toString());
+            if ("error".equalsIgnoreCase(node.path("type").asText())) {
+                log.warn("Kite reported a WebSocket control error on [{}]", connection.getConnectionId());
             } else {
-                log.info("WebSocket text control frame received on [{}] (type={}): {}",
-                        connection.getConnectionId(), type, text);
+                log.debug("Kite WebSocket control frame on [{}]", connection.getConnectionId());
             }
         } catch (Exception parseFailure) {
-            // Not JSON, or not the shape we expect - log raw and continue; a parse
-            // failure on a text control frame must never tear down the connection.
-            log.info("WebSocket text control frame received on [{}]: {}", connection.getConnectionId(), text);
+            log.debug("Unreadable Kite WebSocket control frame on [{}]", connection.getConnectionId());
         }
 
         webSocket.request(1);
@@ -211,17 +218,17 @@ public class WebSocketFrameListener implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        log.warn("WebSocket channel CLOSED gracefully by remote server on [{}]: status={}, reason='{}'",
-                connection.getConnectionId(), statusCode, reason);
+        log.info("WebSocket channel closed by remote server on [{}]: status={}", connection.getConnectionId(), statusCode);
         fragmentBuffer.reset();
         discardingOversizedMessage = false;
         notifyClosedIfCurrentSocket(webSocket);
+        peerClosed.run();
         return null;
     }
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
-        log.error("WebSocket transport error occurred on channel [{}]", connection.getConnectionId(), error);
+        log.warn("WebSocket transport error occurred on channel [{}]", connection.getConnectionId());
         fragmentBuffer.reset();
         discardingOversizedMessage = false;
         notifyClosedIfCurrentSocket(webSocket);

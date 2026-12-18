@@ -18,71 +18,21 @@ provider-selectable independently via `marketdata.provider.historical-selection`
 | Open interest (live) | Supported for F&O (full packets) | `KiteBinaryPacketDecoder.parseFullPacket` |
 | Open interest (historical) | Supported via `fetchOpenInterest` flag | `KiteHistoricalClientImpl` |
 | Multiple simultaneous live sockets | Not exercised in config | `max-websocket-connections: 1` |
-| Automatic token refresh | **Not supported** — requires a fresh login (`request_token` flow) each expiry | `AuthSessionScheduler` only *checks* validity, does not refresh |
+| Automatic token refresh | **Not supported** — requires a fresh login (`request_token` flow) each expiry | BSS requires fresh manual login after expiry |
 
-## 2. Authentication flow
+## 2. Broker Session Service
 
-Controller: `KiteAuthController` (`../../src/main/java/com/marketdata/auth/controller/KiteAuthController.java`),
-base path `/api/v1/auth/kite`:
+The [Broker Session Service](https://github.com/vishal-gite/broker-session-service) owns Kite login, exchange, encrypted storage, validation and revocation. S1 polls the v1 contract with its own bearer, checks the configured owner, Kite account, application and API key, and caches the authorized generation within the published and local deadlines. The WebSocket manager reconciles locally on startup, rotation and withdrawal. S1 retains its independent historical adapter and market-data sockets.
 
-| Endpoint | Method | Purpose |
+Register BSS's HTTPS `/callback/v1/kite` using the owner runbook. The former S1 `/api/v1/auth/kite` routes are retired. Kite expiry uses 06:00 India time the next day. Follow the [BSS manual-login procedure](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md#manual-login) and the [S1 settings](../09-operations/CONFIGURATION_REFERENCE.md#broker-session-client).
+
+| Setting | Default | Purpose |
 |---|---|---|
-| `/login` | GET | Redirects browser to the Kite Connect login URL |
-| `/login-url` | GET | Returns the login URL as JSON (`LoginUrlResponse`) without redirecting |
-| `/callback` | GET | Accepts Kite's redirect (`request_token`, `status`, `action`), exchanges the token, returns `AuthStatusResponse` |
-| `/status` | GET | Reports current session status |
-| `/revoke` | POST | Revokes the stored session (204) |
-
-Flow:
-1. `KiteConnectAuthProvider` (`../../src/main/java/com/marketdata/auth/provider/KiteConnectAuthProvider.java`)
-   wraps the official Kite Connect SDK, constructed with the configured API key.
-   `getLoginUrl()` delegates to the SDK's `getLoginURL()` — the service does not hand-build the
-   query string.
-2. User authenticates on Zerodha's site; Zerodha redirects to the configured `redirect-url` with
-   `request_token`/`status`/`action`.
-3. `AuthCallbackValidator` (`../../src/main/java/com/marketdata/auth/validator/AuthCallbackValidator.java`)
-   rejects a missing/malformed `request_token` or a non-`login` `action`. **No independent
-   application-side checksum/signature re-verification was found** beyond this parameter
-   validation — the actual `request_token` → `access_token` exchange (which is where Kite's
-   SDK performs the SHA-256 checksum handshake internally) happens in
-   `KiteConnectAuthProvider.exchangeToken()`, calling the SDK's `generateSession(requestToken,
-   apiSecret)`.
-4. `KiteAuthServiceImpl` (`../../src/main/java/com/marketdata/auth/service/KiteAuthServiceImpl.java`)
-   encrypts the returned access token (and optional public token) via
-   `AesTokenEncryptionService` (`../../src/main/java/com/marketdata/auth/service/AesTokenEncryptionService.java`,
-   AES with Base64-encoded IV+ciphertext), builds an `AuthSession`
-   (`../../src/main/java/com/marketdata/auth/model/AuthSession.java`), and persists it through
-   `AccessTokenRepository`/`JdbcAccessTokenRepository`.
-5. `KiteSessionAuthenticatedEvent` (`../../src/main/java/com/marketdata/auth/event/KiteSessionAuthenticatedEvent.java`)
-   is published on successful authentication so other components (e.g. WebSocket connection
-   startup) can react.
-
-**Session validity / refresh:**
-- `AuthSession.isExpired(now)` treats a session as expired if past `expiresAt` or not `ACTIVE`.
-- `AuthSessionScheduler` (`../../src/main/java/com/marketdata/auth/scheduler/AuthSessionScheduler.java`)
-  runs `runPreMarketAuthVerification()` weekdays at 08:30 IST and `runIntradaySessionCheck()` every
-  15 minutes from 09:00–15:00 IST, both calling `validateCurrentSession()` (which re-validates the
-  decrypted access token against Kite's profile endpoint via `KiteConnectAuthProvider.getProfile()`).
-  **These are health checks, not refreshes** — Kite Connect access tokens cannot be silently
-  refreshed; expiry requires a new interactive login via `/login`.
-- `session-validity-buffer: 30m` (`marketdata.provider.kite.session-validity-buffer`) is declared
-  in `ApplicationProperties.Kite`; its exact arithmetic use should be confirmed directly in
-  `KiteAuthServiceImpl` before being quoted as a precise cutover rule — treat the 30-minute figure
-  as a configured buffer, not a verified formula, beyond what is stated here.
-
-### Configuration properties (`marketdata.provider.kite.*`)
-
-| Property | Env var | Default | Purpose |
-|---|---|---|---|
-| `api-key` | `KITE_API_KEY` | — (required) | Kite Connect app API key |
-| `api-secret` | `KITE_API_SECRET` | — (required) | Kite Connect app API secret |
-| `redirect-url` | `KITE_REDIRECT_URL` | — (required) | OAuth redirect/callback URL |
-| `encryption-key` | `TOKEN_ENCRYPTION_SECRET` | — (required) | AES key for at-rest token encryption |
-| `session-validity-buffer` | — | `30m` | Buffer before expiry treated as "still valid" (see caveat above) |
-| `max-websocket-connections` | — | `1` | Max concurrent Kite WS connections (`@Max(3)` in `ApplicationProperties.Kite`) |
-| `max-tokens-per-connection` | — | `3000` | Max instruments subscribed per WS connection (`@Max(3000)`) |
-| `historical-api-enabled` | — | `true` | Gate for `KiteHistoricalClientImpl.fetchHistoricalData()` |
-| `historical-max-requests-per-second` | — | `3` | Historical REST rate limit (`HistoricalRateLimiter`), bounded 1–10 |
+| `KITE_API_KEY` | Required | Expected public Kite application key |
+| `KITE_WS_CONNECTIONS` | 1 | S1 sockets within the BSS allocation |
+| `marketdata.provider.kite.max-tokens-per-connection` | 3000 | Per-socket instrument capacity |
+| `marketdata.provider.kite.historical-api-enabled` | true | Historical adapter entitlement switch |
+| `marketdata.provider.kite.historical-max-requests-per-second` | 3 | Historical rate limit |
 
 ## 3. Live WebSocket protocol and binary tick decoding
 
@@ -127,11 +77,7 @@ Decoder tests: `../../src/test/java/com/marketdata/ingestion/parser/KiteBinaryPa
 
 ### Connection limits
 
-`max-websocket-connections: 1` / `max-tokens-per-connection: 3000` are declared/validated in
-`ApplicationProperties.Kite` and consumed by `SubscriptionBudgetManager`, which computes the total
-subscribable-token budget as `max-tokens-per-connection × max-websocket-connections`. The current
-configuration provisions a single connection; nothing in the inspected manager code forces
-single-connection behavior structurally, it is simply what's configured today.
+Kite allows up to three concurrent sockets per API key and 3000 instruments per socket. BSS pins allocations for the shared application. Configure the S1 registry within the slots assigned to its authenticated service identity. S1 serializes replacement handshakes and requires a peer close or definitive failed upgrade before reusing a slot. Follow the BSS socket recovery procedure after an ambiguous closure or a crash. [Kite WebSocket documentation](https://kite.trade/docs/connect/v3/websocket/)
 
 ### Reconnect / health
 
@@ -149,14 +95,8 @@ selected when `marketdata.provider.historical-selection=kite` (the default). `fe
 1. Checks `historical-api-enabled`.
 2. Acquires a permit from `HistoricalRateLimiter` (reads `historical-max-requests-per-second: 3`).
 3. Converts the requested instants to Kite's date format.
-4. Delegates to the Kite Connect SDK's `getHistoricalData(from, to, instrumentToken, interval,
-   continuous, fetchOpenInterest)` via `DefaultHistoricalApiClientFactory`
-   (`../../src/main/java/com/marketdata/historical/client/DefaultHistoricalApiClientFactory.java`).
-   Because this call goes through the SDK rather than a literal REST URL in this codebase, the
-   underlying Kite REST route is **not independently assertable from this source alone**
-   (SDK-internal).
-5. Broker/network failures become `HistoricalClientException`; network errors are marked
-   retryable.
+4. Uses the current BSS credential for `GET /instruments/historical/{instrument_token}/{interval}`, preserving Kite's timestamp, continuous and OI parameters. The SDK's `HistoricalData` parser supplies the same candle mapping.
+5. Converts broker and network errors to `HistoricalClientException`. A typed token rejection is scoped to the generation used for that request.
 
 Date-range chunking is handled by shared infrastructure, not Kite-specific:
 `HistoricalDateChunker.partitionIntoChunks()` (`../../src/main/java/com/marketdata/historical/chunk/HistoricalDateChunker.java`)
@@ -187,57 +127,9 @@ not re-confirmed against a live Kite account in this pass:
   this pass — verify directly in `KiteInstrumentProvider` before stating a specific URL/schedule
   as fact.
 
-## 6. Error handling and retries
+## 6. Error handling and verification
 
-| Failure | Representation | Location |
-|---|---|---|
-| Token exchange failure | `KiteTokenExchangeException` | `../../src/main/java/com/marketdata/auth/controller/exception/KiteTokenExchangeException.java`, handled by `KiteAuthExceptionHandler` |
-| Invalid callback checksum/params | `InvalidChecksumException` | `../../src/main/java/com/marketdata/auth/controller/exception/InvalidChecksumException.java` |
-| Expired token | `TokenExpiredException` | `../../src/main/java/com/marketdata/auth/controller/exception/TokenExpiredException.java` |
-| Historical broker/network error | `HistoricalClientException` | `KiteHistoricalClientImpl` |
-| WebSocket reconnect | Shared `ReconnectManager`/`ReconnectPolicy` with configured backoff | — |
-
-`CircuitBreakerException`/`RateLimitExceededException` (`../../src/main/java/com/marketdata/common/exceptions/`)
-exist as shared types but were **not confirmed to be Kite-specific call sites** in this pass.
-
-## 7. Relevant tests
-
-- `../../src/test/java/com/marketdata/auth/controller/KiteAuthControllerTest.java`
-- `../../src/test/java/com/marketdata/auth/controller/exception/KiteTokenExchangeExceptionTest.java`
-- `../../src/test/java/com/marketdata/connectivity/provider/KiteLiveMarketDataProviderTest.java`
-- `../../src/test/java/com/marketdata/historical/client/KiteHistoricalClientImplTest.java`
-- `../../src/test/java/com/marketdata/ingestion/parser/KiteBinaryPacketDecoderTest.java`
-- `../../src/test/java/com/marketdata/instrument/kite/KiteInstrumentMappingSyncServiceTest.java`
-- `../../src/test/java/com/marketdata/instrument/kite/KiteInstrumentMappingSyncServiceSnapshotTest.java`
-- `../../src/test/java/com/marketdata/historical/chunk/HistoricalDateChunkerTest.java` (shared, not Kite-only)
-
-## 8. Runtime verification status
-
-Per `../service-1-phase5/EXECUTION_TRACKER.md` and `../service-1-phase5/SESSION_EVIDENCE_SUMMARY.md`
-(Docker-runtime verification pass):
-- The stale pre-session `app` container booted end-to-end against real Postgres/Kafka/Redis,
-  successfully hot-reloading 121,085 instruments via the Instrument Resolver — this exercises the
-  shared instrument-master pipeline, not Kite-specific live-tick flow.
-- `/actuator/health` reported `DOWN` due to **the expected absence of a live Kite session** (no
-  credentials configured in that environment) plus an unrelated spool-directory permission issue
-  — i.e., **no live Kite WebSocket session has actually been runtime-verified against production
-  Kite credentials in the evidence reviewed**; verification to date is code-level/unit-test level
-  (`KiteBinaryPacketDecoderTest`, `KiteLiveMarketDataProviderTest`, `KiteHistoricalClientImplTest`),
-  not an authenticated production feed.
-- The full 667/667 main-module regression (and 68/68 `flink-datalake` regression) passed, but this
-  covers unit/integration-level correctness, not a live Kite feed/API exercise.
-
-## 9. Known issues / open items
-
-- No application-level checksum re-verification was located independent of the Kite SDK's internal
-  exchange call — if a defense-in-depth check is required, confirm whether one exists elsewhere or
-  needs to be added.
-- `session-validity-buffer`'s precise arithmetic effect is undocumented in code comments reviewed;
-  confirm the exact buffer semantics in `KiteAuthServiceImpl` before relying on it operationally.
-- The literal Kite historical REST endpoint path is hidden behind the SDK and was not independently
-  confirmed.
-- No live-credentialed runtime verification of the Kite WebSocket feed was found in the evidence
-  reviewed — only unit/code-level verification and a stale-image boot with no active Kite session.
+Historical retries retain the existing rate and backfill policies. WebSocket retries use `ReconnectManager` and its configured backoff. The S1 client withholds a credential on a confirmed rejection or expiry. BSS handles temporary profile failures and revocation outcomes. See [the extraction inventory and verification boundary](../07-implementation/BROKER_SESSION_EXTRACTION.md) and [the BSS verification ledger](https://github.com/vishal-gite/broker-session-service/blob/main/docs/VERIFICATION.md). The original live qualification and open gates appear in [implementation status](../01-overview/IMPLEMENTATION_STATUS.md#current-release-boundary).
 
 ## Configurable live universe
 

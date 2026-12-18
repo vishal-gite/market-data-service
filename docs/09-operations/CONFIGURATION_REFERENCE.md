@@ -66,12 +66,22 @@ fallback when Kafka is unavailable.
 `MARKETDATA_ARCHIVE_STAGING_DIR` — staging directory for historical archive
 events before Flink consumption.
 
-## Broker credentials
-`KITE_API_KEY`, `KITE_API_SECRET`, `KITE_REDIRECT_URL`,
-`TOKEN_ENCRYPTION_SECRET` (encrypts stored broker access tokens at rest).
-Dhan/Angel One credentials: see
-[`../03-data-providers/`](../03-data-providers/) for the specific property
-names per provider.
+## Broker session client
+
+`KITE_API_KEY` is the public application binding S1 checks against the BSS response. BSS owns the Kite secret, registered callback and token encryption key.
+
+| Setting | Purpose |
+|---|---|
+| `BSS_URL` | HTTPS BSS origin. A blank value leaves S1 waiting for BSS configuration. |
+| `BSS_CONSUMER` and `BSS_CONSUMER_TOKEN` | Separate service identity and bearer. The gateway uses `mbdc`. A historical replica can use `mbdc-history`. |
+| `BSS_PLATFORM_OWNER`, `BSS_KITE_ACCOUNT`, `BSS_APPLICATION` | Expected owner, Kite account and application binding. |
+| `KITE_WS_CONNECTIONS` | S1 connection count, default 1. Keep it within the BSS allocation. |
+| `KITE_WS_CONNECT_TIMEOUT` | Kite socket handshake timeout, default 10 seconds. |
+| `BSS_REQUEST_TIMEOUT`, `BSS_POLL_INTERVAL` | Remote request budget and polling cadence, default 2 seconds each. |
+| `BSS_VALIDATION_MAX_AGE`, `BSS_MAX_OUTAGE`, `BSS_EXPIRY_MARGIN` | Local limits of 3 minutes from validation, 30 seconds from last authorized BSS contact and a 15-second expiry margin. The earlier BSS deadline also applies. |
+| `BSS_SOCKET_CLOSE_TIMEOUT` | Peer close confirmation budget, default 3 seconds. An ambiguous close keeps the socket allocation reserved. |
+
+The authenticated `/api/v1/broker-session/kite/status` reports local session availability. Check datasource readiness and `/api/v1/connectivity/status` separately. [BSS configuration](https://github.com/vishal-gite/broker-session-service/blob/main/docs/CONFIGURATION.md) · [Dhan and Angel One settings](../03-data-providers/)
 
 ## Security
 `MARKETDATA_SECURITY_SERVICE_API_TOKEN` (env: `SERVICE1_API_TOKEN`) — shared

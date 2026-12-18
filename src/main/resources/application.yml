@@ -77,15 +77,29 @@ spring:
 marketdata:
   live:
     role: ${MBDC_LIVE_ROLE:GATEWAY}
+  broker-session:
+    base-url: ${BSS_URL:}
+    consumer: ${BSS_CONSUMER:mbdc}
+    bearer-token: ${BSS_CONSUMER_TOKEN:}
+    owner: ${BSS_PLATFORM_OWNER:}
+    account: ${BSS_KITE_ACCOUNT:}
+    application: ${BSS_APPLICATION:}
+    allow-insecure-mock: ${BSS_ALLOW_INSECURE_MOCK:false}
+    request-timeout: ${BSS_REQUEST_TIMEOUT:PT2S}
+    poll-interval: ${BSS_POLL_INTERVAL:PT2S}
+    max-validation-age: ${BSS_VALIDATION_MAX_AGE:PT3M}
+    max-outage: ${BSS_MAX_OUTAGE:PT30S}
+    expiry-margin: ${BSS_EXPIRY_MARGIN:PT15S}
+    socket-close-timeout: ${BSS_SOCKET_CLOSE_TIMEOUT:PT3S}
   provider:
     historical-selection: ${HISTORICAL_PROVIDER:kite}
     kite:
       api-key: ${KITE_API_KEY}
-      api-secret: ${KITE_API_SECRET}
-      redirect-url: ${KITE_REDIRECT_URL}
-      encryption-key: ${TOKEN_ENCRYPTION_SECRET}
-      session-validity-buffer: 30m
-      max-websocket-connections: 1
+      max-websocket-connections: ${KITE_WS_CONNECTIONS:1}
+      websocket-url: ${KITE_WEBSOCKET_URL:wss://ws.kite.trade}
+      websocket-connect-timeout: ${KITE_WS_CONNECT_TIMEOUT:PT10S}
+      historical-base-url: ${KITE_HISTORICAL_BASE_URL:https://api.kite.trade}
+      historical-request-timeout: ${KITE_HISTORICAL_REQUEST_TIMEOUT:PT10S}
       max-tokens-per-connection: 3000
       historical-api-enabled: true
       historical-max-requests-per-second: 3

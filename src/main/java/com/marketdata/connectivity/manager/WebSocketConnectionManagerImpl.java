@@ -1,7 +1,5 @@
 package com.marketdata.connectivity.manager;
 
-import com.marketdata.auth.event.KiteSessionAuthenticatedEvent;
-import com.marketdata.auth.service.KiteAuthService;
 import com.marketdata.connectivity.connection.ConnectionRegistry;
 import com.marketdata.connectivity.connection.ConnectionStateManager;
 import com.marketdata.connectivity.connection.WebSocketConnection;
@@ -10,6 +8,8 @@ import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
 import com.marketdata.connectivity.ownership.LiveGatewayOwnership;
 import com.marketdata.connectivity.reconnect.ReconnectManager;
+import com.marketdata.connectivity.session.BrokerSessionClient;
+import com.marketdata.connectivity.session.BrokerSessionClient.Credentials;
 import com.marketdata.connectivity.websocket.KiteWebSocketClient;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
 import com.marketdata.subscription.model.SubscriptionMode;
@@ -44,7 +44,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final ConnectionStateManager stateManager;
     private final ReconnectManager reconnectManager;
     private final ConnectionHealthMonitor healthMonitor;
-    private final KiteAuthService authService;
+    private final BrokerSessionClient sessions;
     private final SubscriptionRepository subscriptionRepository;
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
     private final LiveGatewayOwnership ownership;
@@ -52,6 +52,9 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
     private final AdaptiveSubscriptionSelectionEngine adaptive;
     private final Map<ConnectionIdentifier, WebSocket> restoredSockets = new ConcurrentHashMap<>();
     private final Map<ConnectionIdentifier, CompletableFuture<Void>> connecting = new ConcurrentHashMap<>();
+    private final Map<ConnectionIdentifier, Long> generations = new ConcurrentHashMap<>();
+    private volatile long startedGeneration;
+    private volatile boolean stopped;
 
     public WebSocketConnectionManagerImpl(
             KiteWebSocketClient webSocketClient,
@@ -59,19 +62,19 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
             ConnectionStateManager stateManager,
             ReconnectManager reconnectManager,
             ConnectionHealthMonitor healthMonitor,
-            KiteAuthService authService,
+            BrokerSessionClient sessions,
             SubscriptionRepository subscriptionRepository,
             WebSocketLivenessHealthIndicator livenessHealthIndicator,
             LiveGatewayOwnership ownership
     ) {
-        this(webSocketClient, registry, stateManager, reconnectManager, healthMonitor, authService,
+        this(webSocketClient, registry, stateManager, reconnectManager, healthMonitor, sessions,
                 subscriptionRepository, livenessHealthIndicator, ownership, null, null);
     }
 
     @Autowired
     public WebSocketConnectionManagerImpl(KiteWebSocketClient webSocketClient, ConnectionRegistry registry,
             ConnectionStateManager stateManager, ReconnectManager reconnectManager, ConnectionHealthMonitor healthMonitor,
-            KiteAuthService authService, SubscriptionRepository subscriptionRepository,
+            BrokerSessionClient sessions, SubscriptionRepository subscriptionRepository,
             WebSocketLivenessHealthIndicator livenessHealthIndicator, LiveGatewayOwnership ownership,
             RestrictedLiveUniverse restricted, AdaptiveSubscriptionSelectionEngine adaptive) {
         this.webSocketClient = webSocketClient;
@@ -79,7 +82,7 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         this.stateManager = stateManager;
         this.reconnectManager = reconnectManager;
         this.healthMonitor = healthMonitor;
-        this.authService = authService;
+        this.sessions = sessions;
         this.subscriptionRepository = subscriptionRepository;
         this.livenessHealthIndicator = livenessHealthIndicator;
         this.ownership = ownership;
@@ -89,31 +92,30 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
 
     @PostConstruct
     public void init() {
-        if (!ownership.acceptsLiveWork()) return;
-        log.info("Bootstrapping WebSocket Connection Manager...");
-        startPrimaryConnection().whenComplete((res, ex) -> {
-            if (ex != null) {
-                log.warn("Initial connection attempt failed. Scheduled reconnect loop will handle recovery.");
-            }
-        });
+        reconcileBrokerSession();
     }
 
     @Override
     public CompletableFuture<Void> startPrimaryConnection() {
         if (!ownership.acceptsLiveWork()) return CompletableFuture.completedFuture(null);
-        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
-
-        if (tokenOpt.isEmpty()) {
-            log.error("CANNOT START WEBSOCKET CONNECTIONS: No valid Kite access token found. Awaiting user login callback.");
-            registry.getAll().forEach(conn ->
-                    stateManager.transitionState(conn, ConnectionState.SUSPENDED, "No active access token"));
+        stopped = false;
+        var active = sessions.current();
+        if (active.isEmpty()) {
+            suspendForSession();
             return CompletableFuture.completedFuture(null);
         }
+        return start(active.get());
+    }
 
+    private CompletableFuture<Void> start(Credentials credentials) {
+        if (!sessions.claimSockets(registry.getAll().size())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        startedGeneration = credentials.generation();
         List<CompletableFuture<Void>> connections = registry.getAll().stream()
-                .map(connection -> connectConnection(connection, tokenOpt.get()))
+                .map(connection -> connectConnection(connection, credentials, false))
                 .toList();
-        return CompletableFuture.allOf(connections.toArray(new CompletableFuture[0]));
+        return CompletableFuture.allOf(connections.toArray(CompletableFuture[]::new));
     }
 
     @Override
@@ -141,57 +143,104 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         if (event.newState() == ConnectionState.DISCONNECTED || event.newState() == ConnectionState.FAILED) {
             restoredSockets.remove(event.connectionId());
             WebSocketConnection conn = registry.get(event.connectionId()).orElse(null);
-            if (conn != null) {
+            if (conn != null && !stopped && !connecting.containsKey(event.connectionId())) {
                 reconnectManager.scheduleReconnect(conn, this::executeReconnect);
             }
         }
     }
 
-    @EventListener
-    public void onKiteSessionAuthenticated(KiteSessionAuthenticatedEvent event) {
-        log.info("Kite session persisted; starting primary WebSocket connection.");
-        startPrimaryConnection();
+    public void reconcileBrokerSession() {
+        if (!ownership.acceptsLiveWork() || stopped) return;
+        var active = sessions.current();
+        if (active.isEmpty()) {
+            suspendForSession();
+            return;
+        }
+        long generation = active.get().generation();
+        if (generation != startedGeneration || registry.getAll().stream().anyMatch(connection ->
+                connection.getState() == ConnectionState.CONNECTED
+                        && !Objects.equals(generations.get(connection.getConnectionId()), generation))) {
+            start(active.get());
+        }
+    }
+
+    private void suspendForSession() {
+        startedGeneration = 0;
+        for (var connection : registry.getAll()) {
+            var id = connection.getConnectionId();
+            var attempt = new CompletableFuture<Void>();
+            if (connecting.putIfAbsent(id, attempt) != null) continue;
+            var closed = generations.containsKey(id) || connection.getSocket() != null
+                    ? webSocketClient.disconnect(connection, 1000, "Kite session unavailable")
+                    : CompletableFuture.<Void>completedFuture(null);
+            closed.whenComplete((ignored, failure) -> {
+                if (failure == null) {
+                    generations.remove(id);
+                }
+                stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Waiting for usable BSS session");
+                refreshWebSocketLiveness();
+                connecting.remove(id, attempt);
+                attempt.complete(null);
+            });
+        }
     }
 
     private void executeReconnect(WebSocketConnection connection) {
-        if (!ownership.acceptsLiveWork()) return;
-        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
-        if (tokenOpt.isEmpty()) {
-            log.error("Reconnect aborted on [{}]: Access token expired or invalid", connection.getConnectionId());
-            stateManager.transitionState(connection, ConnectionState.SUSPENDED, "Access token expired");
+        if (!ownership.acceptsLiveWork() || stopped) return;
+        var active = sessions.current();
+        if (active.isEmpty()) {
+            suspendForSession();
             return;
         }
-
-        connectConnection(connection, tokenOpt.get());
+        if (sessions.claimSockets(registry.getAll().size())) {
+            connectConnection(connection, active.get(), false);
+        }
     }
 
-    private CompletableFuture<Void> connectConnection(WebSocketConnection connection, String accessToken) {
-        if (!ownership.acceptsLiveWork()) return CompletableFuture.completedFuture(null);
+    private CompletableFuture<Void> connectConnection(WebSocketConnection connection, Credentials credentials, boolean force) {
+        if (!ownership.acceptsLiveWork() || stopped) return CompletableFuture.completedFuture(null);
         var connectionId = connection.getConnectionId();
         var attempt = new CompletableFuture<Void>();
         var previous = connecting.putIfAbsent(connectionId, attempt);
         if (previous != null) return previous;
-        if (connection.getState() == ConnectionState.CONNECTED && connection.getSocket() != null
-                && !connection.getSocket().isOutputClosed()) {
+        boolean connected = connection.getState() == ConnectionState.CONNECTED && connection.getSocket() != null
+                && !connection.getSocket().isOutputClosed();
+        if (!force && connected && Objects.equals(generations.get(connectionId), credentials.generation())) {
             connecting.remove(connectionId, attempt);
             attempt.complete(null);
             return attempt;
         }
         try {
-            webSocketClient.connect(connection, accessToken)
-                    .thenRun(() -> {
-                        if (!ownership.acceptsLiveWork()) return;
+            var close = force || connected
+                    ? webSocketClient.disconnect(connection, 1000, "Kite socket replacement")
+                    : CompletableFuture.<Void>completedFuture(null);
+            close.thenCompose(ignored -> {
+                        if (!ownership.acceptsLiveWork() || stopped || !sessions.isUsable(credentials.generation())) {
+                            return CompletableFuture.failedFuture(new IllegalStateException("Kite session unavailable"));
+                        }
+                        generations.put(connectionId, credentials.generation());
+                        return webSocketClient.connect(connection, credentials);
+                    })
+                    .thenCompose(ignored -> {
+                        if (!ownership.acceptsLiveWork() || stopped || !sessions.isUsable(credentials.generation())) {
+                            return webSocketClient.disconnect(connection, 1000, "Kite session no longer usable");
+                        }
                         refreshWebSocketLiveness();
                         log.info("Connection ready for [{}]. Restoring subscriptions.", connectionId);
                         replayActiveSubscriptions(connectionId);
+                        return CompletableFuture.completedFuture(null);
                     })
                     .whenComplete((ignored, failure) -> {
                         connecting.remove(connectionId, attempt);
-                        if (failure != null && ownership.acceptsLiveWork()) {
-                            log.warn("Connection attempt failed for [{}]: {}", connectionId, failure.getMessage());
-                            reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+                        if (failure != null) {
+                            if (ownership.acceptsLiveWork() && !stopped) {
+                                log.warn("Connection attempt failed for [{}]", connectionId);
+                                reconnectManager.scheduleReconnect(connection, this::executeReconnect);
+                            }
+                            attempt.completeExceptionally(new IllegalStateException("Kite socket attempt did not complete"));
+                        } else {
+                            attempt.complete(null);
                         }
-                        attempt.complete(null);
                     });
         } catch (RuntimeException failure) {
             connecting.remove(connectionId, attempt);
@@ -308,38 +357,38 @@ public class WebSocketConnectionManagerImpl implements WebSocketConnectionManage
         WebSocketConnection conn = registry.get(id).orElseThrow();
         log.warn("OPERATOR TRIGGER: Force reconnect requested for [{}]", id);
 
-        Optional<String> tokenOpt = authService.getValidDecryptedAccessToken();
-        if (tokenOpt.isEmpty()) {
-            return CompletableFuture.failedFuture(new IllegalStateException("No valid Kite access token for reconnect"));
+        var active = sessions.current();
+        if (active.isEmpty() || !sessions.claimSockets(registry.getAll().size())) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Kite session or socket allocation unavailable"));
         }
-        return webSocketClient.disconnect(conn, 1000, "Operator forced reconnect")
-                .thenCompose(v -> connectConnection(conn, tokenOpt.get()));
+        stopped = false;
+        return connectConnection(conn, active.get(), true);
     }
 
     @PreDestroy
     public void stopAllConnections() {
-        String reason = "Application shutdown";
-        log.info("Stopping all active WebSocket links (Reason: {})", reason);
-        List<CompletableFuture<Void>> futures = new ArrayList<>();
-        for (WebSocketConnection conn : registry.getAll()) {
-            futures.add(webSocketClient.disconnect(conn, 1000, reason));
-        }
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+        stopAllConnections("Application shutdown").exceptionally(failure -> {
+            log.warn("Stopped local Kite feed with a retained socket allocation");
+            return null;
+        }).join();
     }
 
     @Override
     public CompletableFuture<Void> stopAllConnections(String reason) {
-        log.info("Stopping all active WebSocket links (Reason: {})", reason);
+        stopped = true;
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (WebSocketConnection conn : registry.getAll()) {
-            futures.add(webSocketClient.disconnect(conn, 1000, reason));
+            var attempt = connecting.getOrDefault(conn.getConnectionId(), CompletableFuture.completedFuture(null));
+            futures.add(attempt.handle((ignored, failure) -> null)
+                    .thenCompose(ignored -> webSocketClient.disconnect(conn, 1000, reason)));
         }
-        return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenRun(sessions::releaseSockets);
     }
 
     @Scheduled(fixedDelayString = "${marketdata.ingestion.heartbeat-interval:2000}")
     public void runWatchdogAudit() {
         if (!ownership.acceptsLiveWork()) return;
+        reconcileBrokerSession();
         healthMonitor.auditLiveness();
         if (restrictedReplay()) {
             for (var connection : registry.getAll()) {

@@ -1,12 +1,15 @@
 package com.marketdata.connectivity.websocket;
 
-import com.marketdata.config.application.ApplicationProperties;
 import com.marketdata.connectivity.connection.ConnectionStateManager;
 import com.marketdata.connectivity.connection.WebSocketConnection;
 import com.marketdata.connectivity.exception.ConnectionFailedException;
 import com.marketdata.connectivity.heartbeat.HeartbeatMonitor;
+import com.marketdata.connectivity.model.ConnectionIdentifier;
 import com.marketdata.connectivity.model.ConnectionState;
 import com.marketdata.connectivity.rust.RustFrameForwardingBridge;
+import com.marketdata.connectivity.session.BrokerSessionClient;
+import com.marketdata.connectivity.session.BrokerSessionClient.Credentials;
+import com.marketdata.connectivity.session.BrokerSessionProperties;
 import com.marketdata.ingestion.service.MarketDataIngestionService;
 import com.marketdata.observability.health.WebSocketLivenessHealthIndicator;
 import com.marketdata.observability.metrics.MarketDataMetricsFacade;
@@ -15,14 +18,24 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
+import java.nio.channels.UnresolvedAddressException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import javax.net.ssl.SSLHandshakeException;
 
 @Component
 public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
@@ -36,8 +49,18 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
     private final WebSocketLivenessHealthIndicator livenessHealthIndicator;
     private final RustFrameForwardingBridge rustForwardingBridge;
     private final MarketDataMetricsFacade metrics;
-    private final String wsBaseUrl;
-    private final String apiKey;
+    private final URI wsBaseUrl;
+    private final Duration connectTimeout;
+    private final Duration closeTimeout;
+    private final BrokerSessionClient sessions;
+    private final ConcurrentHashMap<ConnectionIdentifier, Transport> transports = new ConcurrentHashMap<>();
+
+    private record Transport(long generation, CompletableFuture<WebSocket> opened, CompletableFuture<Void> peerClosed,
+                             AtomicBoolean closing) {
+        Transport(long generation) {
+            this(generation, new CompletableFuture<>(), new CompletableFuture<>(), new AtomicBoolean());
+        }
+    }
 
     public JavaNetKiteWebSocketClient(
             HttpClient wsHttpClient,
@@ -47,8 +70,10 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
             WebSocketLivenessHealthIndicator livenessHealthIndicator,
             RustFrameForwardingBridge rustForwardingBridge,
             MarketDataMetricsFacade metrics,
-            ApplicationProperties properties,
-            @Value("${marketdata.provider.kite.websocket-url:wss://ws.kite.trade}") String wsBaseUrl
+            BrokerSessionProperties properties,
+            BrokerSessionClient sessions,
+            @Value("${marketdata.provider.kite.websocket-url:wss://ws.kite.trade}") String wsBaseUrl,
+            @Value("${marketdata.provider.kite.websocket-connect-timeout:PT10S}") Duration connectTimeout
     ) {
         this.httpClient = wsHttpClient;
         this.ingestionService = ingestionService;
@@ -57,20 +82,27 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
         this.livenessHealthIndicator = livenessHealthIndicator;
         this.rustForwardingBridge = rustForwardingBridge;
         this.metrics = metrics;
-        this.wsBaseUrl = wsBaseUrl;
-        this.apiKey = properties.provider().kite().apiKey();
+        this.wsBaseUrl = properties.kiteEndpoint(wsBaseUrl, true);
+        if (connectTimeout.isNegative() || connectTimeout.isZero() || connectTimeout.compareTo(Duration.ofSeconds(30)) > 0) {
+            throw new IllegalArgumentException("Invalid Kite WebSocket connect timeout");
+        }
+        this.connectTimeout = connectTimeout;
+        this.closeTimeout = properties.socketCloseTimeout();
+        this.sessions = sessions;
     }
 
     @Override
-    public CompletableFuture<Void> connect(WebSocketConnection connection, String accessToken) {
-        if (accessToken == null || accessToken.isBlank()) {
-            return CompletableFuture.failedFuture(
-                    new ConnectionFailedException("Cannot connect: Decrypted access token is empty or null")
-            );
+    public CompletableFuture<Void> connect(WebSocketConnection connection, Credentials credentials) {
+        if (!sessions.isUsable(credentials.generation())) {
+            return CompletableFuture.failedFuture(new ConnectionFailedException("Kite session unavailable"));
         }
-
-        String fullUrl = String.format("%s?api_key=%s&access_token=%s", wsBaseUrl, apiKey, accessToken);
-        URI uri = URI.create(fullUrl);
+        var id = connection.getConnectionId();
+        var transport = new Transport(credentials.generation());
+        if (transports.putIfAbsent(id, transport) != null) {
+            return CompletableFuture.failedFuture(new ConnectionFailedException("Prior Kite socket closure is unconfirmed"));
+        }
+        URI uri = URI.create(wsBaseUrl + "?api_key=" + encode(credentials.apiKey())
+                + "&access_token=" + encode(credentials.accessToken()));
 
         stateManager.transitionState(connection, ConnectionState.CONNECTING, "Initiating socket handshake");
 
@@ -81,48 +113,77 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
                 livenessHealthIndicator,
                 () -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket closed or encountered error"),
                 rustForwardingBridge,
-                metrics
+                metrics,
+                () -> !transport.closing().get() && sessions.isUsable(credentials.generation()),
+                () -> confirmClosure(id, transport)
         );
 
         return httpClient.newWebSocketBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
+                .connectTimeout(connectTimeout)
                 .subprotocols("binary")
                 .buildAsync(uri, listener)
                 .thenAccept(ws -> {
-                    // Synchronized to pair with ConnectionHealthMonitorImpl's matching synchronized
-                    // re-validation block: prevents the health monitor from aborting this brand-new
-                    // socket based on a stale liveness observation of the connection's previous one.
                     synchronized (connection) {
-                        connection.setSocket(ws);
-                        stateManager.transitionState(connection, ConnectionState.CONNECTED, "Handshake successful");
+                        if (transports.get(id) == transport && !transport.closing().get()) {
+                            connection.setSocket(ws);
+                            stateManager.transitionState(connection, ConnectionState.CONNECTED, "Handshake successful");
+                        }
                     }
+                    transport.opened().complete(ws);
                 })
                 .exceptionally(ex -> {
-                    log.error("Failed to establish WebSocket handshake with Kite at {}", wsBaseUrl, ex);
-                    stateManager.transitionState(connection, ConnectionState.FAILED, ex.getMessage());
-                    throw new ConnectionFailedException("WebSocket handshake failed: " + ex.getMessage(), ex);
+                    if (noUpgrade(ex)) {
+                        confirmClosure(id, transport);
+                    }
+                    var failure = new ConnectionFailedException("Kite WebSocket handshake failed");
+                    transport.opened().completeExceptionally(failure);
+                    stateManager.transitionState(connection, ConnectionState.FAILED, "Kite WebSocket handshake failed");
+                    throw failure;
                 });
     }
 
     @Override
     public CompletableFuture<Void> disconnect(WebSocketConnection connection, int statusCode, String reason) {
-        WebSocket socket = connection.getSocket();
-        if (socket == null || socket.isInputClosed() || socket.isOutputClosed()) {
+        var id = connection.getConnectionId();
+        var transport = transports.get(id);
+        if (transport == null) {
             stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Socket already closed");
             return CompletableFuture.completedFuture(null);
         }
-
-        log.info("Gracefully disconnecting socket [{}] with code: {}, reason: '{}'",
-                connection.getConnectionId(), statusCode, reason);
-
-        return socket.sendClose(statusCode, reason)
-                .thenRun(() -> stateManager.transitionState(connection, ConnectionState.DISCONNECTED, reason))
-                .exceptionally(ex -> {
-                    log.warn("Error during graceful sendClose. Forcing socket abort on [{}]", connection.getConnectionId());
+        if (transport.closing().compareAndSet(false, true)) {
+            transport.opened().thenAccept(socket -> {
+                if (transport.peerClosed().isCompletedExceptionally()) {
                     socket.abort();
-                    stateManager.transitionState(connection, ConnectionState.DISCONNECTED, "Aborted");
-                    return null;
-                });
+                } else if (!socket.isOutputClosed()) {
+                    socket.sendClose(statusCode, reason);
+                }
+            });
+            transport.peerClosed().orTimeout(closeTimeout.toMillis(), TimeUnit.MILLISECONDS).exceptionally(failure -> {
+                transport.opened().thenAccept(WebSocket::abort);
+                stateManager.transitionState(connection, ConnectionState.FAILED, "Kite socket closure unconfirmed");
+                log.warn("Kite socket [{}] did not confirm closure; its allocation remains reserved", id);
+                return null;
+            });
+        }
+        return transport.peerClosed();
+    }
+
+    private void confirmClosure(ConnectionIdentifier id, Transport transport) {
+        if (!transport.peerClosed().isCompletedExceptionally()) {
+            transports.remove(id, transport);
+            transport.peerClosed().complete(null);
+        }
+    }
+
+    private boolean noUpgrade(Throwable failure) {
+        var cause = failure.getCause() == null ? failure : failure.getCause();
+        return cause instanceof WebSocketHandshakeException || cause instanceof ConnectException
+                || cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException
+                || cause instanceof HttpConnectTimeoutException || cause instanceof SSLHandshakeException;
+    }
+
+    private String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     @Override
@@ -166,7 +227,9 @@ public class JavaNetKiteWebSocketClient implements KiteWebSocketClient {
             throw new IllegalStateException("Cannot send " + operation + ": WebSocketConnection is null");
         }
         WebSocket socket = connection.getSocket();
-        if (socket == null || connection.getState() != ConnectionState.CONNECTED || socket.isOutputClosed()) {
+        var transport = transports.get(connection.getConnectionId());
+        if (socket == null || connection.getState() != ConnectionState.CONNECTED || socket.isOutputClosed()
+                || transport != null && (transport.closing().get() || !sessions.isUsable(transport.generation()))) {
             throw new IllegalStateException(
                     "Cannot send " + operation + ": Socket [" + connection.getConnectionId() + "] is not CONNECTED"
             );

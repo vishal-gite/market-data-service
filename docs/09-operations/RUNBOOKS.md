@@ -57,7 +57,7 @@ The F.3A isolated legacy repair reconciled all 32 missing identities on a copy, 
 
 Keep the preceding run and evidence in their existing namespace. Initialize the next qualification in a separate labelled Compose project with its own durable broker, PostgreSQL, Redis, Garage, Flink checkpoints and gateway spools. The Garage image is shell-less. Its readiness probe invokes /garage status directly. Initialize new named application log and spool mounts for the configured non-root application UID before starting the app.
 
-On the first deployment, wait for the instrument master and all selected canonical mappings. Verify that the registered loopback callback, fresh database session state, committed source pin and the single restricted gateway are correct. The owner authenticates manually after both services pass pre-feed. Broker operations in the qualification path cover session establishment and read-only market data.
+On the first deployment, wait for the instrument master and all selected canonical mappings. Verify the BSS callback registration, the BSS session state, the committed source pin and the single restricted gateway. The owner authenticates manually after both services pass pre-feed. [BSS migration and manual login](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md)
 
 ## Kafka data directory verification
 
@@ -134,6 +134,8 @@ production tables. See [`../02-architecture/flink-iceberg/`](../02-architecture/
 for the maintenance job details before enabling.
 
 ## Single live gateway and historical replicas
+
+Kite login, rotation and logout go through BSS. Use the protected S1 session status to check credential usability independently of WebSocket connectivity and database readiness. Gateway replacement still requires the exact S1 database fence. If a process also left a BSS socket allocation held, clear that claim through BSS after confirming the old process and transports are fenced. [BSS socket recovery](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md#socket-recovery)
 
 ### NIFTY-first restricted gateway
 

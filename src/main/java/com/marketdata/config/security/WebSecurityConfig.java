@@ -28,8 +28,6 @@ public class WebSecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // Actuator Health & Metrics endpoints for Prometheus
                         .requestMatchers("/actuator/**").permitAll()
-                        // Kite Auth Callback Endpoint
-                        .requestMatchers("/api/v1/auth/kite/**").permitAll()
                         // Swagger / API documentation
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**").permitAll()
                         // All other internal REST API management calls

@@ -21,14 +21,16 @@ All host port bindings are loopback-only (`127.0.0.1:...`) by default.
 Fail-fast required (compose uses `${VAR:?message}` — `docker compose up` will
 refuse to start without these set): `MARKET_DATA_DB_PASSWORD`,
 `POSTGRES_ADMIN_PASSWORD`, `REDIS_PASSWORD`, `KITE_API_KEY`,
-`KITE_API_SECRET`, `TOKEN_ENCRYPTION_SECRET`, `SERVICE1_API_TOKEN` (shared
+`SERVICE1_API_TOKEN` (shared
 with the downstream service(s) consuming the REST API — see
 [`CONFIGURATION_REFERENCE.md`](CONFIGURATION_REFERENCE.md)),
 `DATALAKE_S3_ACCESS_KEY_ID`, `DATALAKE_S3_SECRET_ACCESS_KEY`.
 
 Optional with defaults: `APP_PORT`, `LOG_LEVEL`, `APP_ENVIRONMENT`,
-`KITE_REDIRECT_URL`, `POSTGRES_PORT`, `REDIS_PORT`, `KAFKA_PORT`,
+`POSTGRES_PORT`, `REDIS_PORT`, `KAFKA_PORT`,
 `GARAGE_S3_PORT`, `GARAGE_ADMIN_PORT`, `FLINK_UI_PORT`, `DATALAKE_S3_BUCKET`.
+
+Kite deployments supply the BSS origin, consumer bearer and exact identity binding. BSS runs independently with its own PostgreSQL schema and owner credentials. [S1 configuration](CONFIGURATION_REFERENCE.md#broker-session-client) · [BSS deployment](https://github.com/vishal-gite/broker-session-service/blob/main/docs/OPERATIONS.md)
 
 ## Data lake path details
 

@@ -417,6 +417,8 @@ exchange_segment, dhan_instrument)`. **Constraints:** `ck_dhan_identity_type`, `
 ## 8. Auth & subscriptions
 
 ### `auth_session_tokens`
+
+Retained legacy Kite records from V4. BSS uses a new schema and the S1 runtime has no session-store callers.
 *Added in [V4](../../src/main/resources/db/migration/V4__auth_subscriptions_and_calendar.sql).*
 
 | Column | Type | Nullable | Default | Notes |

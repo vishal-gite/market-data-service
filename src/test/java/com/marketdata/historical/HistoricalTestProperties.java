@@ -12,8 +12,7 @@ public final class HistoricalTestProperties {
     public static ApplicationProperties create() {
         return new ApplicationProperties(
                 new ApplicationProperties.Provider("kite", new ApplicationProperties.Kite(
-                        "key", "secret", "http://localhost/callback", "encryption",
-                        Duration.ofMinutes(30), 1, 1000, true, 3
+                        "key", 1, 1000, true, 3
                 ), new ApplicationProperties.Dhan(false, "", "", "", "", "", 0,
                         false, "", "", 0, 0, "", "", false)),
                 new ApplicationProperties.Ingestion(1, 1024, Duration.ofSeconds(5), Duration.ofSeconds(2), 256, Duration.ofMillis(50)),

@@ -105,7 +105,7 @@ Historical-provider selection is **independent** and configurable:
 | Mechanism | OAuth-style: login URL → `request_token` → SDK `generateSession()` → `access_token` | Static, manually generated access token + client ID (no OAuth) | `loginByPassword` (client code + PIN + TOTP) → JWT + refresh token + feed token |
 | Refresh | None — requires fresh interactive login | None — static token must be manually regenerated in Dhan console | `refresh()` method exists but normal path re-logs-in; session expires at next IST midnight |
 | Token persistence | Encrypted (AES), persisted via `AccessTokenRepository`/Postgres | Held in configuration (static); no app-side rotation | **In-memory only**, no DB persistence |
-| Scheduled validity checks | `AuthSessionScheduler` (pre-market 08:30 IST + every 15 min 09:00–15:00 IST) | None found | None found beyond in-flow expiry checks |
+| Scheduled validity checks | Central BSS profile validation and S1 generation polling | None found | None found beyond in-flow expiry checks |
 
 ## 6. Rate limits (as configured/documented in source)
 
